@@ -107,6 +107,17 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun removeListeners(count: Int) = Unit
 
+    /** The Guest Host's settle repaint. On the embedded path it recovers the
+     *  surface when the host recreated it, and otherwise forces the pending
+     *  Guest frame to present — the renderer process has no Activity driving
+     *  vsync, so a Fabric commit can mount without ever reaching the screen.
+     *  On the Activity-window path it asks the window to lay out and draw the
+     *  new content. */
+    @ReactMethod
+    fun requestSurfaceReconfigure(tabId: String) {
+        RendererService.requestSurfaceReconfigure(tabId)
+    }
+
     @ReactMethod
     fun getGuestCode(tabId: String, frontRevision: String, promise: Promise) {
         val code = RendererGuestHolder.guestPackage(tabId, frontRevision)?.code

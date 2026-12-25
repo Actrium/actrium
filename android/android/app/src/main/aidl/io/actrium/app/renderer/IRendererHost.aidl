@@ -13,6 +13,12 @@ interface IRendererHost {
      *  Asynchronous: sent once per touch, when it goes down. */
     oneway void onGuestWindowTouched(String tabId);
 
+    /** The user pressed Back while the tab's window held window focus. The
+     *  Guest's window is its own window, so the system hands Back to it
+     *  rather than to the host; the host runs its normal Back handling
+     *  (history, closing the app) in response. Asynchronous. */
+    oneway void onGuestWindowBack(String tabId);
+
     /** The fd contains a UTF-8 JSON input and is closed by the host. */
     void onCapabilityRequest(
         String tabId,

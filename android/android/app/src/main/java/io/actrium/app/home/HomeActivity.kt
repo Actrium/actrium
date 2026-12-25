@@ -16,6 +16,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -52,6 +53,7 @@ import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.GuestPresentation
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
@@ -403,17 +405,22 @@ class HomeActivity : AppCompatActivity() {
         setContentView(binding.root)
         configureKeyboardAvoidance()
 
-        // The content area reserves the space for the renderer process's
-        // window; the guest itself lives in a window owned by that process.
-        val guestPlaceholder = View(this)
+        // The content area hosts the guest: on API 33+ the renderer's surface
+        // is embedded in a SurfaceView; below that the guest lives in a window
+        // of the renderer process over a placeholder view.
+        val guestHostView: View = if (GuestPresentation.useEmbeddedSurface) {
+            SurfaceView(this)
+        } else {
+            View(this)
+        }
         binding.flGuestContent.addView(
-            guestPlaceholder,
+            guestHostView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(guestPlaceholder, rendererPool) { tabId ->
+        guestSurfaceController = GuestSurfaceController(guestHostView, rendererPool) { tabId ->
             guestFileImporter.showVideosFor(tabId)
             // The bar names whatever page the content area shows, so a surface
             // commit or a blank switch repaints it.
@@ -424,9 +431,14 @@ class HomeActivity : AppCompatActivity() {
         // the user is done with the address bar, so leave editing before the
         // touch is handled: otherwise tapping a Guest field would only move
         // the address bar's caret and typing would go to the address bar.
+        // Both listeners are no-ops on the embedded path.
         guestSurfaceController.onGuestWindowTouched {
             if (isEditingAddress) exitAddressEditing(hideKeyboard = false)
         }
+        // The Guest's window holds the window focus while a Guest tab is
+        // displayed, so the system delivers Back to that window, not to this
+        // Activity. Run the usual Back handling in the host.
+        guestSurfaceController.onGuestWindowBack { onBackRequested() }
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -973,11 +985,18 @@ class HomeActivity : AppCompatActivity() {
             if (keyboardShowing) {
                 cancelAddressKeyboardDismissalCheck()
             } else if (hadKeyboard && isEditingAddress) {
-                // Window focus moving between the Guest's window and the
-                // address bar makes the IME drop the keyboard for a moment
-                // before showing it again. Only a keyboard that stays down
-                // means the user dismissed it.
-                scheduleAddressKeyboardDismissalCheck()
+                if (GuestPresentation.useEmbeddedSurface) {
+                    // Embedded path: the keyboard is not shared with a second
+                    // window, so leaving editing can follow the keyboard at
+                    // once.
+                    exitAddressEditing()
+                } else {
+                    // Window focus moving between the Guest's window and the
+                    // address bar makes the IME drop the keyboard for a moment
+                    // before showing it again. Only a keyboard that stays down
+                    // means the user dismissed it.
+                    scheduleAddressKeyboardDismissalCheck()
+                }
             }
         }
     }
@@ -2286,10 +2305,12 @@ class HomeActivity : AppCompatActivity() {
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
-        // The Guest lives in a window of its own. While the address bar is
-        // edited, that window must not hold window focus, or the keyboard
-        // would stay with the Guest instead of the address bar.
-        guestSurfaceController.setGuestFocusable(!focused)
+        if (!GuestPresentation.useEmbeddedSurface) {
+            // The Guest lives in a window of its own. While the address bar
+            // is edited, that window must not hold window focus, or the
+            // keyboard would stay with the Guest instead of the address bar.
+            guestSurfaceController.setGuestFocusable(!focused)
+        }
         if (focused) {
             // The resting bar names the page on screen; editing needs the
             // address itself. Rendered here, not from the resting text, so the
@@ -2299,20 +2320,23 @@ class HomeActivity : AppCompatActivity() {
                 binding.etAddress.setText(address)
                 binding.etAddress.setSelection(address.length)
             }
-            // The IME shows itself for a window that gains focus with a
-            // focused field, but only when that window does not ask it to
-            // stay hidden, and it treats a window that was not its client as
-            // asking exactly that. Mark the window as wanting the keyboard
-            // until it has regained the focus; the IME reads this when the
-            // focus arrives and the window then goes back to normal.
-            window.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-            )
-            restoreSoftInputModeWhenFocused = true
-            if (binding.root.hasWindowFocus()) restoreAddressSoftInputMode()
+            if (!GuestPresentation.useEmbeddedSurface) {
+                // The IME shows itself for a window that gains focus with a
+                // focused field, but only when that window does not ask it to
+                // stay hidden, and it treats a window that was not its client
+                // as asking exactly that. Mark the window as wanting the
+                // keyboard until it has regained the focus; the IME reads this
+                // when the focus arrives and the window then goes back to
+                // normal.
+                window.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                )
+                restoreSoftInputModeWhenFocused = true
+                if (binding.root.hasWindowFocus()) restoreAddressSoftInputMode()
+            }
         } else {
-            restoreAddressSoftInputMode()
+            if (!GuestPresentation.useEmbeddedSurface) restoreAddressSoftInputMode()
             renderAddressBarText()
         }
         updateAddressBarMode()
@@ -2323,7 +2347,13 @@ class HomeActivity : AppCompatActivity() {
     private fun restoreAddressSoftInputMode() {
         if (!restoreSoftInputModeWhenFocused) return
         restoreSoftInputModeWhenFocused = false
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED)
+        // Keep adjustResize: setSoftInputMode() replaces the whole field, and
+        // dropping the adjust bits would stop the window shrinking for the
+        // keyboard.
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

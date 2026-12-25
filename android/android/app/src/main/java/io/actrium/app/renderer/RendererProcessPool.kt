@@ -12,7 +12,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.graphics.Rect
+import android.view.SurfaceControlViewHost
+import android.view.SurfaceView
 import android.view.View
+import androidx.core.os.BundleCompat
 import io.actrium.app.core.log.AppLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -85,7 +88,8 @@ class RendererProcessPool(
     private val closed = AtomicBoolean(false)
 
     /** The host area each displayed tab's renderer window covers, with the
-     *  token its window was added under. Main thread only. */
+     *  token its window was added under. Main thread only. Activity-window
+     *  path only. */
     private class DisplayHost(val hostView: View, val token: IBinder?)
 
     private val displayHostViews = mutableMapOf<String, DisplayHost>()
@@ -97,6 +101,16 @@ class RendererProcessPool(
      *  runs on the main thread with the touched tab's ID. */
     fun addGuestWindowTouchedListener(listener: (String) -> Unit) {
         guestWindowTouchedListeners.add(listener)
+    }
+
+    /** Notified on the main thread when Back is pressed while a tab's window
+     *  holds the window focus. */
+    private val guestWindowBackListeners = mutableListOf<(String) -> Unit>()
+
+    /** Registers a listener for Back pressed while one of the tabs' windows
+     *  holds the focus. The listener runs on the main thread with that tab's ID. */
+    fun addGuestWindowBackListener(listener: (String) -> Unit) {
+        guestWindowBackListeners.add(listener)
     }
 
     private class PendingAttachment(
@@ -153,9 +167,11 @@ class RendererProcessPool(
 
     /**
      * Attaches [tabId] to its fingerprint's process, feeds the verified
-     * package, then has the renderer show the Guest in a window laid out over
-     * [hostView]. Blocking work happens on the pool executor; hostView is read
-     * on the main thread after [shouldEmbed] confirms the selection is current.
+     * package, then has the renderer present the Guest: in an embedded
+     * SurfacePackage on [hostView] (API 33+), or in a window laid out over
+     * [hostView] on older versions (see [GuestPresentation]). Blocking work
+     * happens on the pool executor; hostView is read on the main thread after
+     * [shouldEmbed] confirms the selection is current.
      *
      * With [reuseLoaded] the feed is skipped when the slot still holds this
      * tab's package — the renderer keeps the guest's live state, so switching
@@ -204,29 +220,48 @@ class RendererProcessPool(
                 val pendingAttachment = PendingAttachment(tabId, frontRevision, profileJson, packageBytes)
                 slot.pendingAttachments[attachmentId] = pendingAttachment
                 val service = slot.service ?: error("renderer slot unavailable")
-                // The content-area placement is read on the main thread: the
-                // placeholder is attached to the window by then.
-                var placement = Rect()
-                val attachLatch = CountDownLatch(1)
-                mainHandler.post {
-                    placement = onScreenRect(hostView)
-                    attachLatch.countDown()
-                }
-                check(attachLatch.await(5, TimeUnit.SECONDS)) { "host view placement unavailable" }
-                val width = placement.width()
-                val height = placement.height()
                 val config = Bundle().apply {
                     putString("fingerprint", fingerprint)
                     putString("frontRevision", frontRevision)
                 }
-                service.attachTab(
-                    tabId,
-                    placement.left,
-                    placement.top,
-                    placement.width(),
-                    placement.height(),
-                    config,
-                )
+                val embeddedSurfaceView = if (GuestPresentation.useEmbeddedSurface) hostView as? SurfaceView else null
+                val surfacePackage: SurfaceControlViewHost.SurfacePackage? = if (embeddedSurfaceView != null) {
+                    val width = embeddedSurfaceView.width.takeIf { it > 0 }
+                        ?: embeddedSurfaceView.holder.surfaceFrame.width()
+                    val height = embeddedSurfaceView.height.takeIf { it > 0 }
+                        ?: embeddedSurfaceView.holder.surfaceFrame.height()
+                    val result = service.attachTabEmbedded(
+                        tabId,
+                        embeddedSurfaceView.hostToken,
+                        width,
+                        height,
+                        config,
+                    )
+                    BundleCompat.getParcelable(
+                        result,
+                        RendererService.KEY_SURFACE_PACKAGE,
+                        SurfaceControlViewHost.SurfacePackage::class.java,
+                    ) ?: error("renderer returned no SurfacePackage")
+                } else {
+                    // The content-area placement is read on the main thread:
+                    // the placeholder is attached to the window by then.
+                    var placement = Rect()
+                    val attachLatch = CountDownLatch(1)
+                    mainHandler.post {
+                        placement = onScreenRect(hostView)
+                        attachLatch.countDown()
+                    }
+                    check(attachLatch.await(5, TimeUnit.SECONDS)) { "host view placement unavailable" }
+                    service.attachTab(
+                        tabId,
+                        placement.left,
+                        placement.top,
+                        placement.width(),
+                        placement.height(),
+                        config,
+                    )
+                    null
+                }
                 val packageReplaced = (packageBytes != null || isSystemPage) && !alreadyLoaded
                 if (packageReplaced) {
                     val stageError = if (isSystemPage) {
@@ -378,9 +413,16 @@ class RendererProcessPool(
                                 // flight, keep this revision as the owner but
                                 // let that newer navigation own the embedding.
                                 if (shouldEmbed()) {
-                                    // The renderer's window appears above the
-                                    // host only once its placement is known.
-                                    showRendererWindow(service, tabId, hostView, activityToken)
+                                    if (embeddedSurfaceView != null) {
+                                        embeddedSurfaceView.setChildSurfacePackage(
+                                            surfacePackage ?: error("renderer returned no SurfacePackage"),
+                                        )
+                                    } else {
+                                        // The renderer's window appears above
+                                        // the host only once its placement is
+                                        // known.
+                                        showRendererWindow(service, tabId, hostView, activityToken)
+                                    }
                                     afterCommit()
                                 }
                                 // An in-place adoption can replace the root
@@ -869,7 +911,7 @@ class RendererProcessPool(
         }
 
     /** Moves and resizes the renderer's window to the displayed tab's content
-     *  area. The placement is read on the main thread. */
+     *  area. The placement is read on the main thread. Activity-window path. */
     fun setViewport(tabId: String) {
         mainHandler.post {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@post
@@ -880,23 +922,48 @@ class RendererProcessPool(
         }
     }
 
+    /** Resizes the tab's embedded surface host. SurfacePackage path. */
+    fun setViewportEmbedded(tabId: String, width: Int, height: Int) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.setViewportEmbedded(tabId, width, height) }
+        }
+    }
+
     /** Has the renderer re-add its window to the current host window. A
-     *  recreated host Activity supplies a new window token. */
-    fun surfaceRecreated(tabId: String) {
+     *  recreated host Activity supplies a new window token. Activity-window
+     *  path. */
+    fun surfaceRecreated(tabId: String, activityToken: IBinder? = null) {
         mainHandler.post {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@post
             val display = displayHostViews[tabId] ?: return@post
+            // The recreated Activity yields a new token; the stored one would
+            // be stale and the renderer's showTab would treat it as unchanged
+            // and skip re-adding the window.
+            val token = activityToken ?: display.token
+            displayHostViews[tabId] = DisplayHost(display.hostView, token)
             val bounds = onScreenRect(display.hostView)
             runCatching {
                 slot.service?.surfaceRecreated(
-                    tabId, display.token, bounds.left, bounds.top, bounds.width(), bounds.height(),
+                    tabId, token, bounds.left, bounds.top, bounds.width(), bounds.height(),
                 )
             }.onFailure { AppLog.w(TAG, it) { "failed to re-attach renderer window for $tabId" } }
         }
     }
 
+    /** Tells the renderer the host surface recreated its surface, so the tab's
+     *  next settled Guest commit re-configures the embedded child.
+     *  SurfacePackage path. */
+    fun surfaceRecreatedEmbedded(tabId: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.surfaceRecreatedEmbedded(tabId) }
+        }
+    }
+
     /** Removes the tab's renderer window while the host shows another content
-     *  layer (a blank tab, the start page or a WebView). The Guest keeps running. */
+     *  layer (a blank tab, the start page or a WebView). The Guest keeps running.
+     *  Activity-window path. */
     fun hideTab(tabId: String) {
         mainHandler.post {
             displayHostViews.remove(tabId)
@@ -907,7 +974,8 @@ class RendererProcessPool(
     }
 
     /** Whether the tab's renderer window takes window focus and the IME.
-     *  The host turns this off while the user edits one of its own fields. */
+     *  The host turns this off while the user edits one of its own fields.
+     *  Activity-window path. */
     fun setTabFocusable(tabId: String, focusable: Boolean) {
         mainHandler.post {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@post
@@ -1211,6 +1279,10 @@ class RendererProcessPool(
             // A binder thread: the listeners read host state, so they run on
             // the main thread.
             mainHandler.post { guestWindowTouchedListeners.forEach { it(tabId) } }
+        }
+
+        override fun onGuestWindowBack(tabId: String) {
+            mainHandler.post { guestWindowBackListeners.forEach { it(tabId) } }
         }
 
         override fun onCapabilityRequest(
