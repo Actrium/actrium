@@ -3050,28 +3050,37 @@ async fn oversized_envelope_returns_invalid_argument_without_closing_socket() {
 }
 
 #[tokio::test]
-async fn exceeding_max_host_requests_per_invocation_closes_socket() {
+async fn exceeding_max_host_requests_returns_unavailable_and_keeps_concurrent_inference_alive() {
     let (service, peer, claims, mut env, gate) = fixture();
     env.timeout_ms = 5_000;
     let (_, deps) = search_deps();
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected_service = service.clone();
     let server_task = tokio::spawn(async move {
-        acknowledge_start(&mut server, &expected_service).await;
-        let frame = oci::read_frame(&mut server).await.unwrap();
-        let session = frame.session.clone();
-        let Some(Body::Invoke(inv)) = frame.body else {
-            panic!("expected Invoke");
+        acknowledge_start_with_max_inflight(&mut server, &expected_service, 64).await;
+        let frame1 = oci::read_frame(&mut server).await.unwrap();
+        let frame2 = oci::read_frame(&mut server).await.unwrap();
+        let session = frame1.session.clone();
+        let (inv_a_seq, inv_a, inv_b_seq) = match (&frame1.body, &frame2.body) {
+            (Some(Body::Invoke(a)), Some(Body::Invoke(_))) if a.request_id == "one" => {
+                (frame1.sequence, a.clone(), frame2.sequence)
+            }
+            (Some(Body::Invoke(_)), Some(Body::Invoke(a))) if a.request_id == "one" => {
+                (frame2.sequence, a.clone(), frame1.sequence)
+            }
+            _ => panic!("expected two Invoke frames for one and two"),
         };
-        // Send MAX_HOST_REQUESTS + 1 concurrent HostRequests without waiting for replies.
+
+        // Send MAX_HOST_REQUESTS + 1 concurrent HostRequests for invocation A
+        // without waiting for replies.
         for seq in 1..=(oci::MAX_HOST_REQUESTS as u64 + 1) {
-            let write = oci::write_frame(
+            oci::write_frame(
                 &mut server,
                 &Frame {
                     session: session.clone(),
                     sequence: seq,
                     body: Some(Body::HostRequest(HostRequest {
-                        token: inv.token.clone(),
+                        token: inv_a.token.clone(),
                         operation: HostOperation::Call as i32,
                         alias: "search".into(),
                         route: "actrium.websearch.v1.WebSearchService.Search".into(),
@@ -3079,14 +3088,59 @@ async fn exceeding_max_host_requests_per_invocation_closes_socket() {
                     })),
                 },
             )
-            .await;
-            if write.is_err() {
-                break;
-            }
+            .await
+            .unwrap();
         }
-        let mut byte = [0; 1];
-        assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+
+        // The 33rd (excess) HostRequest immediately receives Unavailable while
+        // the IPC connection stays open.
+        let excess_reply = oci::read_frame(&mut server).await.unwrap();
+        assert_eq!(excess_reply.sequence, oci::MAX_HOST_REQUESTS as u64 + 1);
+        let Some(Body::HostResult(op)) = excess_reply.body else {
+            panic!("expected HostResult for excess request");
+        };
+        assert!(matches!(
+            op.into_actr_result(),
+            Err(ActrError::Unavailable(_))
+        ));
+
+        // Unrelated concurrent invocation B completes cleanly on the same Guest.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: inv_b_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"peer-b-ok".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Drain the 32 in-flight HostResults for invocation A and complete A.
+        for _ in 0..oci::MAX_HOST_REQUESTS {
+            let reply = oci::read_frame(&mut server).await.unwrap();
+            let Some(Body::HostResult(op)) = reply.body else {
+                panic!("expected HostResult");
+            };
+            assert_eq!(op.into_actr_result().unwrap(), b"slow-ok");
+        }
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session,
+                sequence: inv_a_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"peer-a-ok".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+        let _ = oci::read_frame(&mut server).await;
     });
+
     let guest = ExternalGuest::start_with_dependencies(
         client,
         service.clone(),
@@ -3096,24 +3150,219 @@ async fn exceeding_max_host_requests_per_invocation_closes_socket() {
     )
     .await
     .unwrap();
-    let ctx = ControlledCallContext {
-        inner: DummyContext::new(service)
+    let calls = Arc::new(tokio::sync::Mutex::new(0usize));
+    let ctx_a = ControlledCallContext {
+        inner: DummyContext::new(service.clone())
             .with_request_id("one")
-            .with_caller_id(peer),
-        delay: Duration::from_secs(5),
+            .with_caller_id(peer.clone()),
+        delay: Duration::from_millis(500),
         timeouts: Arc::default(),
-        calls: Arc::default(),
+        calls: calls.clone(),
     };
-    let err = guest
-        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ActrError::DeliveryUncertain { .. }));
+    let ctx_b = DummyContext::new(service)
+        .with_request_id("two")
+        .with_caller_id(peer);
+    let env_b = RpcEnvelope {
+        request_id: "two".into(),
+        ..env.clone()
+    };
+
+    let (res_a, res_b) = tokio::join!(
+        guest.dispatch_with_verifier(env, &ctx_a, |_, _, _| Ok((claims.clone(), [11; 32]))),
+        guest.dispatch_with_verifier(env_b, &ctx_b, |_, _, _| Ok((claims.clone(), [12; 32]))),
+    );
+    assert_eq!(res_b.unwrap(), b"peer-b-ok");
+    assert_eq!(res_a.unwrap(), b"peer-a-ok");
+    assert_eq!(
+        *calls.lock().await,
+        oci::MAX_HOST_REQUESTS,
+        "only MAX_HOST_REQUESTS concurrent HostRequests may execute"
+    );
+    assert!(!guest.is_closed());
+    drop(guest);
     tokio::time::timeout(Duration::from_secs(2), server_task)
         .await
         .unwrap()
         .unwrap();
-    wait_for_closed(&guest).await;
+}
+
+#[tokio::test]
+async fn abandoned_invocation_sequential_host_requests_past_32_keep_shared_guest_and_peer_alive() {
+    let (service, peer, claims, mut env, gate) = fixture();
+    env.timeout_ms = 5_000;
+    let (_, deps) = search_deps();
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_service = service.clone();
+    let (both_started_tx, both_started_rx) = oneshot::channel();
+    let (a_timed_out_tx, a_timed_out_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        acknowledge_start_with_max_inflight(&mut server, &expected_service, 64).await;
+        let frame1 = oci::read_frame(&mut server).await.unwrap();
+        let frame2 = oci::read_frame(&mut server).await.unwrap();
+        let session = frame1.session.clone();
+        let (inv_a_seq, inv_a, inv_b_seq) = match (&frame1.body, &frame2.body) {
+            (Some(Body::Invoke(a)), Some(Body::Invoke(_))) if a.request_id == "one" => {
+                (frame1.sequence, a.clone(), frame2.sequence)
+            }
+            (Some(Body::Invoke(_)), Some(Body::Invoke(a))) if a.request_id == "one" => {
+                (frame2.sequence, a.clone(), frame1.sequence)
+            }
+            _ => panic!("expected two Invoke frames for one and two"),
+        };
+        both_started_tx.send(()).unwrap();
+        a_timed_out_rx.await.unwrap();
+
+        // After invocation A times out and becomes Abandoned, issue 35 sequential
+        // HostRequests (> MAX_HOST_REQUESTS = 32); every call must return
+        // PermissionDenied without closing the shared IPC connection.
+        for seq in 1..=(oci::MAX_HOST_REQUESTS as u64 + 3) {
+            oci::write_frame(
+                &mut server,
+                &Frame {
+                    session: session.clone(),
+                    sequence: seq,
+                    body: Some(Body::HostRequest(HostRequest {
+                        token: inv_a.token.clone(),
+                        operation: HostOperation::Call as i32,
+                        alias: "search".into(),
+                        route: "actrium.websearch.v1.WebSearchService.Search".into(),
+                        payload: b"late-retry".to_vec(),
+                        ..Default::default()
+                    })),
+                },
+            )
+            .await
+            .unwrap();
+            let res = oci::read_frame(&mut server).await.unwrap();
+            assert_eq!(res.sequence, seq);
+            let Some(Body::HostResult(op)) = res.body else {
+                panic!("expected HostResult for abandoned seq {seq}");
+            };
+            assert!(matches!(
+                op.into_actr_result(),
+                Err(ActrError::PermissionDenied(_))
+            ));
+        }
+
+        // Complete abandoned A (discarded) and concurrent healthy invocation B.
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: inv_a_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"late-a".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+        oci::write_frame(
+            &mut server,
+            &Frame {
+                session: session.clone(),
+                sequence: inv_b_seq,
+                body: Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+                    b"peer-b-survived".to_vec(),
+                )))),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Follow-up invocation C must still succeed on the healthy shared Guest.
+        let mut frame3 = oci::read_frame(&mut server).await.unwrap();
+        frame3.body = Some(Body::InvokeResult(oci::OperationResult::from(Ok(
+            b"peer-c-ok".to_vec(),
+        ))));
+        oci::write_frame(&mut server, &frame3).await.unwrap();
+        let _ = oci::read_frame(&mut server).await;
+    });
+
+    let guest = ExternalGuest::start_with_dependencies(
+        client,
+        service.clone(),
+        vec!["actr.call".into(), "actr.receive".into()],
+        gate,
+        deps,
+    )
+    .await
+    .unwrap();
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let ctx_a = RecordingCallContext {
+        inner: DummyContext::new(service.clone())
+            .with_request_id("one")
+            .with_caller_id(peer.clone()),
+        calls: calls.clone(),
+    };
+    let env_a = RpcEnvelope {
+        timeout_ms: 150,
+        ..env.clone()
+    };
+    let guest_a = guest.clone();
+    let claims_a = claims.clone();
+    let call_a = tokio::spawn(async move {
+        guest_a
+            .dispatch_with_verifier(env_a, &ctx_a, |_, _, _| Ok((claims_a.clone(), [11; 32])))
+            .await
+    });
+
+    let ctx_b = DummyContext::new(service.clone())
+        .with_request_id("two")
+        .with_caller_id(peer.clone());
+    let env_b = RpcEnvelope {
+        request_id: "two".into(),
+        ..env.clone()
+    };
+    let guest_b = guest.clone();
+    let claims_b = claims.clone();
+    let call_b = tokio::spawn(async move {
+        guest_b
+            .dispatch_with_verifier(env_b, &ctx_b, |_, _, _| Ok((claims_b.clone(), [12; 32])))
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), both_started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let err_a = tokio::time::timeout(Duration::from_secs(2), call_a)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err_a, ActrError::DeliveryUncertain { .. }));
+    a_timed_out_tx.send(()).unwrap();
+
+    let res_b = tokio::time::timeout(Duration::from_secs(2), call_b)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(res_b, b"peer-b-survived");
+    assert!(
+        calls.lock().await.is_empty(),
+        "abandoned HostRequests must never be forwarded to ctx.call_raw"
+    );
+
+    let ctx_c = DummyContext::new(service)
+        .with_request_id("three")
+        .with_caller_id(peer);
+    let env_c = RpcEnvelope {
+        request_id: "three".into(),
+        ..env
+    };
+    let res_c = guest
+        .dispatch_with_verifier(env_c, &ctx_c, |_, _, _| Ok((claims.clone(), [13; 32])))
+        .await
+        .unwrap();
+    assert_eq!(res_c, b"peer-c-ok");
+    assert!(!guest.is_closed());
+    drop(guest);
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

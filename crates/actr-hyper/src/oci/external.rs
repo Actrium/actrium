@@ -157,7 +157,6 @@ enum InflightState {
 struct InflightEntry {
     token: Vec<u8>,
     active_host_requests: usize,
-    abandoned_host_requests: usize,
     state: InflightState,
 }
 
@@ -195,6 +194,10 @@ fn invalid() -> ActrError {
 
 fn abandoned_host_error() -> ActrError {
     ActrError::PermissionDenied("OCI invocation is no longer active".into())
+}
+
+fn host_request_limit_error() -> ActrError {
+    ActrError::Unavailable("OCI Guest host-request limit reached".into())
 }
 
 fn host_call_timeout(
@@ -944,7 +947,6 @@ impl DriverState {
                 InflightEntry {
                     token: inv_token,
                     active_host_requests: 0,
-                    abandoned_host_requests: 0,
                     state: InflightState::Active {
                         reply_tx: item.reply_tx,
                         host_req_tx: item.host_req_tx,
@@ -997,47 +999,38 @@ impl DriverState {
                 {
                     entry.mark_abandoned(self.drain_timeout);
                 }
-                let send_abandoned = match &entry.state {
-                    InflightState::Abandoned { .. } => {
-                        if entry.abandoned_host_requests >= oci::MAX_HOST_REQUESTS {
-                            return false;
-                        }
-                        entry.abandoned_host_requests += 1;
-                        true
-                    }
+                let immediate_error = match &entry.state {
+                    InflightState::Abandoned { .. } => Some(abandoned_host_error()),
                     InflightState::Active { host_req_tx, .. } => {
                         if entry.active_host_requests >= oci::MAX_HOST_REQUESTS {
-                            return false;
-                        }
-                        let (reply_tx, reply_rx) = oneshot::channel();
-                        match host_req_tx.try_send(HostCallMessage {
-                            request: host_req,
-                            reply: reply_tx,
-                        }) {
-                            Ok(()) => {
-                                entry.active_host_requests += 1;
-                                let host_seq = frame.sequence;
-                                self.pending_host_replies.push(Box::pin(async move {
-                                    (host_seq, inv_seq, reply_rx.await)
-                                }));
-                                false
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {
-                                entry.mark_abandoned(self.drain_timeout);
-                                if entry.abandoned_host_requests >= oci::MAX_HOST_REQUESTS {
-                                    return false;
+                            Some(host_request_limit_error())
+                        } else {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            match host_req_tx.try_send(HostCallMessage {
+                                request: host_req,
+                                reply: reply_tx,
+                            }) {
+                                Ok(()) => {
+                                    entry.active_host_requests += 1;
+                                    let host_seq = frame.sequence;
+                                    self.pending_host_replies.push(Box::pin(async move {
+                                        (host_seq, inv_seq, reply_rx.await)
+                                    }));
+                                    None
                                 }
-                                entry.abandoned_host_requests += 1;
-                                true
-                            }
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                return false;
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    entry.mark_abandoned(self.drain_timeout);
+                                    Some(abandoned_host_error())
+                                }
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    Some(host_request_limit_error())
+                                }
                             }
                         }
                     }
                 };
-                if send_abandoned {
-                    self.enqueue_host_result(frame.sequence, Err(abandoned_host_error()))
+                if let Some(error) = immediate_error {
+                    self.enqueue_host_result(frame.sequence, Err(error))
                 } else {
                     true
                 }
