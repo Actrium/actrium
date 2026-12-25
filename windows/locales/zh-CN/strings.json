@@ -27,5 +27,10 @@
   "permission.kind.localFonts": "本地字体",
   "permission.kind.midi": "MIDI 系统独占访问权限",
   "permission.kind.windowManagement": "窗口管理",
-  "permission.kind.unknown": "浏览器权限"
+  "permission.kind.unknown": "浏览器权限",
+  "permission.guest.clipboardWrite": "写入剪贴板",
+  "permission.guest.fileImportPick": "打开文件选择器",
+  "permission.guest.fileExportSave": "保存文件",
+  "permission.origin.thisPage": "此页面",
+  "permission.origin.localFile": "本地文件"
 }

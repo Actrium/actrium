@@ -12,9 +12,9 @@ internal sealed class ActrWindowsHost(
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
-        ["host:clipboard.write"] = "write to the clipboard",
-        ["host:file-import.pick"] = "open the file picker",
-        ["host:file-export.save"] = "save a file",
+        ["host:clipboard.write"] = "permission.guest.clipboardWrite",
+        ["host:file-import.pick"] = "permission.guest.fileImportPick",
+        ["host:file-export.save"] = "permission.guest.fileExportSave",
     };
     private readonly SynchronizationContext ui = SynchronizationContext.Current
         ?? throw new InvalidOperationException("The Windows Host requires the browser UI thread.");
@@ -158,7 +158,7 @@ internal sealed class ActrWindowsHost(
         var dialog = new TaskDialogPage
         {
             Caption = BrowserStrings.Get("permission.request.caption"),
-            Heading = BrowserStrings.Format("permission.guest.heading", package.Title, label),
+            Heading = BrowserStrings.Format("permission.guest.heading", package.Title, BrowserStrings.Get(label)),
             Text = databaseUnavailable
                 ? BrowserStrings.Get("permission.guest.bodyUnavailable")
                 : canPersist

@@ -943,24 +943,40 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("describes browser permissions", () =>
     {
-        AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
-        AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
-        AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
-        AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
+            AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
+            AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
+            AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("describes browser permission origins", () =>
     {
-        AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
-        AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
-        AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
-        AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
+            AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
+            AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
+            AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("builds browser permission prompt", () =>
     {
-        var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
-
         var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
         try
         {
@@ -968,6 +984,8 @@ var tests = new (string Name, Func<Task> Run)[]
             var enPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
             AssertEqual("Allow \"https://example.com\" to use camera?", enPrompt.Title);
             AssertEqual("https://example.com wants to access camera.", enPrompt.Message);
+            AssertEqual("camera", enPrompt.PermissionLabel);
+            AssertEqual("https://example.com", enPrompt.Origin);
 
             System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
             var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
@@ -977,13 +995,15 @@ var tests = new (string Name, Func<Task> Run)[]
                 "zh-CN permission prompt message must be localized without English camera label.");
             AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow",
                 "zh-CN allow button must resolve from embedded localization table.");
+            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard",
+                "zh-CN guest capability label must resolve from embedded localization table.");
+            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page",
+                "zh-CN fallback origin must resolve from embedded localization table.");
         }
         finally
         {
             System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
         }
-        AssertEqual("camera", prompt.PermissionLabel);
-        AssertEqual("https://example.com", prompt.Origin);
         return Task.CompletedTask;
     }),
     ("parses startup url", () =>

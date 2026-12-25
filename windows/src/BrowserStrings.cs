@@ -125,6 +125,11 @@ internal static class BrowserStrings
             ["permission.kind.midi"] = "MIDI system exclusive access",
             ["permission.kind.windowManagement"] = "window management",
             ["permission.kind.unknown"] = "a browser permission",
+            ["permission.guest.clipboardWrite"] = "write to the clipboard",
+            ["permission.guest.fileImportPick"] = "open the file picker",
+            ["permission.guest.fileExportSave"] = "save a file",
+            ["permission.origin.thisPage"] = "This page",
+            ["permission.origin.localFile"] = "A local file",
             ["menu.exit"] = "E&xit",
 
             // Find bar and find results

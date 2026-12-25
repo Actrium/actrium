@@ -39,12 +39,12 @@ internal static class BrowserPermissionPolicy
         if (string.IsNullOrWhiteSpace(rawUri)
             || !Uri.TryCreate(rawUri, UriKind.Absolute, out var uri))
         {
-            return "This page";
+            return BrowserStrings.Get("permission.origin.thisPage");
         }
 
         if (uri.Scheme == Uri.UriSchemeFile)
         {
-            return "A local file";
+            return BrowserStrings.Get("permission.origin.localFile");
         }
 
         if (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
