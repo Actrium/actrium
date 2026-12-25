@@ -1,23 +1,28 @@
 package io.actrium.app.home
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.os.IBinder
 import android.view.View
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
 
 /**
- * Coordinates the content-area SurfaceView with the renderer pool:
- * attaches the guest once the surface exists, forwards viewport changes.
+ * Coordinates the content area with the renderer pool: hands the renderer the
+ * host window token and the content area's on-screen placement, forwards
+ * viewport changes, and keeps the renderer's window in step with whichever
+ * content layer (guest, WebView or start page) the host is showing.
  *
- * Input needs no forwarding: SurfaceControlViewHost dispatches touch to the
- * embedded view based on its on-screen placement.
+ * The guest itself lives in a window owned by the renderer process, laid out
+ * over this placeholder; the placeholder is never drawn.
  */
 class GuestSurfaceController(
-    private val surfaceView: SurfaceView,
+    private val placeholder: View,
     private val pool: RendererProcessPool,
     private val onDisplay: (String?) -> Unit,
-) : SurfaceHolder.Callback {
+) {
+    /** The host Activity's window token, which a renderer window needs to
+     *  belong to the Activity (see [activityToken]). Null until the
+     *  host window exists. */
+    private var activityToken: IBinder? = null
 
     private data class DisplayedGuest(
         val tabId: String,
@@ -44,34 +49,80 @@ class GuestSurfaceController(
     /** Attachment whose attach is still in flight, null when none is pending. */
     val pendingAttachmentId: String? get() = pendingGuest?.attachmentId
 
-    private var surfaceReady = false
-    private var pendingSurfaceAttach: (() -> Unit)? = null
+    private var attachedToWindow = false
+    private var pendingWindowAttach: (() -> Unit)? = null
     private var displayed: DisplayedGuest? = null
         set(value) {
+            val previous = field
             field = value
             onDisplay(value?.tabId)
+            // The renderer's window paints above every host view, so it must
+            // go away whenever another content layer replaces it.
+            val hidden = previous?.tabId?.takeIf { it != value?.tabId }
+            placeholder.visibility = if (value != null) View.VISIBLE else View.GONE
+            hidden?.let(pool::hideTab)
         }
     private var pendingGuest: PendingGuest? = null
 
     init {
-        surfaceView.holder.addCallback(this)
-        // SurfaceView documents that an embedded SurfacePackage receives input
-        // only when its surface is above the host surface.
-        surfaceView.setZOrderOnTop(true)
-        // The embedded renderer owns the InputConnection, but Android still
-        // requires the host SurfaceView to participate in focus handling before
-        // it can route IME focus to the child SurfacePackage.
-        surfaceView.isFocusable = true
-        surfaceView.isFocusableInTouchMode = true
+        // A just-added view has no window token yet; the renderer adds its
+        // window only once this placeholder is attached to the host window.
+        placeholder.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                attachedToWindow = true
+                activityToken = resolveActivityToken()
+                val pending = pendingWindowAttach
+                pendingWindowAttach = null
+                if (pending != null) {
+                    pending.invoke()
+                    return
+                }
+                // A recreated host Activity left the renderer without a usable
+                // parent token. Re-attach the displayed guest to the new window.
+                displayed?.let { pool.surfaceRecreated(it.tabId) }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                attachedToWindow = false
+            }
+        })
+        placeholder.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val tabId = displayed?.tabId ?: return@addOnLayoutChangeListener
+            pool.setViewport(tabId)
+        }
     }
 
     /** True while a newer showGuest request still owns the pending completion. */
     val hasPendingGuest: Boolean get() = pendingGuest != null
 
+    /** Resolves the host Activity's token through the platform's own path.
+     *  A Context that is an Activity hands out its own WindowManager, which
+     *  fills a view's layout token with the Activity token when it adds the
+     *  view — the same step that lets a Dialog open as part of its Activity.
+     *  A throwaway view collects it. Returns null outside an Activity. */
+    private fun resolveActivityToken(): IBinder? {
+        val context = placeholder.context
+        if (context !is android.app.Activity) return null
+        val windowManager = context.windowManager
+        val probe = View(context)
+        return try {
+            windowManager.addView(
+                probe,
+                android.view.WindowManager.LayoutParams(1, 1, android.view.WindowManager.LayoutParams.TYPE_APPLICATION),
+            )
+            (probe.layoutParams as? android.view.WindowManager.LayoutParams)?.token
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { windowManager.removeViewImmediate(probe) }
+        }
+    }
+
     /** Shows the tab's renderer in the content area, attaching once the
-     *  surface is ready (a just-created SurfaceView has no surface yet).
-     *  The verified package bytes travel with the attach. Other tabs stay
-     *  loaded in their renderer slots — closing a tab is the overview's job.
+     *  placeholder is attached to the host window (a just-added view has no
+     *  window token yet). The verified package bytes travel with the attach.
+     *  Other tabs stay loaded in their renderer slots — closing a tab is the
+     *  overview's job.
      *
      *  [reuseLoaded] has the pool keep the renderer's live guest state
      *  instead of re-feeding the package (used when switching tabs). */
@@ -90,14 +141,13 @@ class GuestSurfaceController(
             { _, _, _ -> },
     ) {
         pendingGuest = PendingGuest(tabId, frontRevision, attachmentId, displayed)
-        surfaceView.visibility = View.VISIBLE
-        surfaceView.requestFocus()
         var didEmbed = false
         val attach = {
             pool.attach(
                 tabId = tabId,
                 fingerprint = fingerprint,
-                surfaceView = surfaceView,
+                hostView = placeholder,
+                activityToken = activityToken,
                 packageBytes = packageBytes,
                 profileJson = profileJson,
                 frontRevision = frontRevision,
@@ -116,7 +166,6 @@ class GuestSurfaceController(
                 },
                 afterCommit = {
                     didEmbed = true
-                    surfaceView.visibility = View.VISIBLE
                     val pending = pendingGuest
                     if (pending != null && pending.tabId == tabId &&
                         pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
@@ -156,10 +205,10 @@ class GuestSurfaceController(
                 onComplete(result, errorMessage, didEmbed)
             }
         }
-        if (surfaceReady) {
+        if (attachedToWindow) {
             attach()
         } else {
-            pendingSurfaceAttach = attach
+            pendingWindowAttach = attach
         }
     }
 
@@ -167,7 +216,7 @@ class GuestSurfaceController(
      *  surface. Advance that owner even when a newer navigation blocks embed. */
     private fun advancePublishedOwner(tabId: String, frontRevision: String, attachmentId: String) {
         val owner = DisplayedGuest(tabId, frontRevision, attachmentId)
-        if (surfaceView.visibility == View.VISIBLE && displayed?.tabId == tabId) displayed = owner
+        if (displayed != null && displayed?.tabId == tabId) displayed = owner
         pendingGuest?.let { pending ->
             if (pending.previousDisplayed?.tabId == tabId) {
                 pendingGuest = pending.copy(previousDisplayed = owner)
@@ -185,7 +234,6 @@ class GuestSurfaceController(
         displayed?.let {
             if (it.matches()) {
                 displayed = null
-                surfaceView.visibility = View.GONE
             }
         }
         pendingGuest?.let { pending ->
@@ -200,8 +248,7 @@ class GuestSurfaceController(
     fun showBlank() {
         displayed = null
         pendingGuest = null
-        pendingSurfaceAttach = null
-        surfaceView.visibility = View.GONE
+        pendingWindowAttach = null
     }
 
     /** PNG thumbnail of the tab's guest, drawn by the renderer itself. The
@@ -210,25 +257,19 @@ class GuestSurfaceController(
         pool.captureSnapshot(tabId, maxWidth, callback)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surfaceReady = true
-        val pending = pendingSurfaceAttach
-        pendingSurfaceAttach = null
-        if (pending != null) {
-            pending.invoke()
-            return
+    /** Hands window focus, and with it the keyboard, to the host or back to
+     *  the displayed Guest. The Guest stays on screen either way. */
+    fun setGuestFocusable(focusable: Boolean) {
+        displayed?.let { pool.setTabFocusable(it.tabId, focusable) }
+    }
+
+    /** The host has taken the keyboard away from the Guest (see
+     *  [setGuestFocusable]) and wants it back for the Guest when the user
+     *  touches the Guest. The listener runs on the main thread, before the
+     *  touch reaches the Guest. */
+    fun onGuestWindowTouched(listener: () -> Unit) {
+        pool.addGuestWindowTouchedListener { tabId ->
+            if (displayed?.tabId == tabId) listener()
         }
-        // An overlay Activity (the file picker) destroyed and recreated this
-        // surface under a Guest that is still on screen. Tell the renderer so
-        // the embedded child is re-configured before its frames are dropped.
-        showingTabId?.let { pool.surfaceRecreated(it) }
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        showingTabId?.let { pool.setViewport(it, width, height) }
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceReady = false
     }
 }

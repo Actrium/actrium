@@ -8,21 +8,28 @@ import io.actrium.app.renderer.IRendererAdoptionCallback;
  * Host -> renderer channel. One instance per renderer process slot.
  *
  * The host owns verification and trust; the renderer only ever receives
- * already-verified package bytes. UI is embedded through
- * SurfaceControlViewHost: attachTab returns the renderer's SurfacePackage,
- * which the host attaches to its SurfaceView via setChildSurfacePackage.
+ * already-verified package bytes. The renderer shows each tab in its own
+ * window, added as a child of the host Activity's window and laid out over
+ * the host's content area.
  */
 interface IRendererService {
     /**
      * Creates (or reuses) the tab's view in this renderer.
      *
-     * @param hostToken SurfaceView.getHostToken() from the host's content area.
+     * @param x, y     Content-area position in host-window coordinates.
+     * @param width, height Content-area size.
      * @param config carries "fingerprint" (publisher domain) and future
      *               per-origin settings.
-     * @return Bundle with "surfacePackage": SurfaceControlViewHost.SurfacePackage.
      *         Blocking: the host must call this off its main thread.
      */
-    Bundle attachTab(String tabId, IBinder hostToken, int width, int height, in Bundle config);
+    void attachTab(String tabId, int x, int y, int width, int height, in Bundle config);
+
+    /** Makes the tab's window visible at the given host-window position and
+     *  size. [parentToken] is the host window's token (a View's
+     *  getWindowToken() in the host Activity): the window is added as a child
+     *  of that window. The host calls this on commit, after the attachment
+     *  is current. */
+    void showTab(String tabId, IBinder parentToken, int x, int y, int width, int height);
 
     /**
      * Feeds a verified .actr package to the tab. The fd is positioned at 0;
@@ -58,15 +65,23 @@ interface IRendererService {
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);
 
-    void setViewport(String tabId, int width, int height);
+    /** Moves and resizes the tab's window to follow the host content area
+     *  (layout changes, the keyboard). No-op for an unknown or hidden tab. */
+    void setViewport(String tabId, int x, int y, int width, int height);
 
-    /**
-     * The host's SurfaceView lost and recreated its surface (an overlay
-     * Activity such as the file picker came and went). Marks the tab so the
-     * Guest Host's settle repaint, or a bounded fallback, re-configures the
-     * embedded child; see EmbeddedSurfaceRecovery. No-op for an unknown tab.
-     */
-    oneway void surfaceRecreated(String tabId);
+    /** The host Activity was recreated and supplies its new window token: the
+     *  renderer re-adds the tab's window to it. No-op for an unknown tab. */
+    void surfaceRecreated(String tabId, IBinder parentToken, int x, int y, int width, int height);
+
+    /** Removes the tab's window (a blank tab, the start page or a WebView
+     *  took over the content area). The Guest keeps running. */
+    oneway void hideTab(String tabId);
+
+    /** Whether the tab's window takes window focus and the IME. The host
+     *  turns it off while one of its own fields (the address bar) is being
+     *  edited, so those get the keyboard and the window keeps showing the
+     *  Guest behind them. No-op for an unknown or hidden tab. */
+    void setTabFocusable(String tabId, boolean focusable);
 
     /**
      * Renders the tab's view hierarchy into a PNG thumbnail, downscaled to
