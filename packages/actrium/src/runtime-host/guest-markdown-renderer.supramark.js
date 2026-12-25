@@ -1,7 +1,7 @@
 import './supramark-runtime';
 import React, { useContext, useLayoutEffect, useMemo } from 'react';
-import { Platform, Text } from 'react-native';
-import { PlantumlError } from './guest-plantuml-error';
+import { Text } from 'react-native';
+import { DiagramError } from './guest-diagram-error';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
@@ -10,29 +10,23 @@ import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Keep adjacent history windows warm while retaining the renderer's byte limit.
-const defaultConfig = {
-  options: { cache: true },
-  diagram: { defaultCache: { maxSize: 256 } },
-  features: [{ id: '@supramark/feature-math', enabled: true }],
-};
-const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
-
-// TODO(GoAskAway/supramark#335): Switch to the released fallback API and
-// remove only the DiagramNode.tsx hunk from the Supramark RN patch.
-function macDiagramConfig(dark) {
+function createConfig(dark) {
   return {
-    ...defaultConfig.diagram,
-    renderError(engine, code, error) {
-      if (engine !== 'plantuml') return null;
-      return <PlantumlError key={code} code={code} error={error} dark={dark} />;
+    options: { cache: true },
+    diagram: {
+      defaultCache: { maxSize: 256 },
+      // TODO(GoAskAway/supramark#335): Switch to the released fallback API and
+      // remove only the DiagramNode.tsx changes from the Supramark RN patch.
+      renderError(engine, code, error) {
+        return <DiagramError key={engine + ':' + code} code={code} error={error} dark={dark} />;
+      },
     },
+    features: [{ id: '@supramark/feature-math', enabled: true }],
   };
 }
 
-const macConfigs = {
-  light: { ...defaultConfig, diagram: macDiagramConfig(false) },
-  dark: { ...defaultConfig, diagram: macDiagramConfig(true) },
-};
+const configs = { light: createConfig(false), dark: createConfig(true) };
+const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
   const surface = useContext(DocumentSelectionContext);
@@ -70,7 +64,7 @@ function MarkdownDocument({
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const config = useMemo(() => {
-    const base = Platform.OS === 'macos' ? macConfigs[theme] : defaultConfig;
+    const base = configs[theme];
     if (diagramHeight === undefined && diagramAlign === undefined) return base;
     return {
       ...base,

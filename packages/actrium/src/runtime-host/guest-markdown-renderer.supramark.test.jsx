@@ -36,7 +36,7 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 
 mock.module('react-native', () => ({
   Text: 'text', View: 'view', Pressable: 'pressable',
-  DeviceEventEmitter: {}, NativeModules: {},
+  DeviceEventEmitter: {}, NativeModules: {}, I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
 }));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
@@ -83,27 +83,19 @@ async function render(props, surface, Component = Supramark) {
   });
 }
 
-test('only macOS PlantUML errors use the localized fallback', async () => {
+test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback for every engine', async os => {
   const { Platform } = await import('react-native');
   const original = Platform.OS;
   try {
-    const diagram = () => renderer.root.findByType(Renderer).props.config.diagram;
-    for (const os of ['windows', 'ios', 'android']) {
-      Platform.OS = os;
-      await render({ markdown: 'test' }, undefined, GuestMarkdown);
-      expect(diagram().renderError).toBeUndefined();
-      await act(async () => renderer.unmount());
-      renderer = undefined;
+    Platform.OS = os;
+    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 }, undefined,
+      os === 'windows' ? WindowsSupramark : GuestMarkdown);
+    const fallback = renderer.root.findByType(Renderer).props.config.diagram.renderError;
+    for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
+      expect(fallback(engine, 'source', 'error').props).toMatchObject({
+        code: 'source', error: 'error', dark: true,
+      });
     }
-    Platform.OS = 'macos';
-    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 });
-    const fallback = diagram().renderError;
-    for (const engine of ['mermaid', 'd2', 'graphviz']) {
-      expect(fallback(engine, 'source', 'error')).toBeNull();
-    }
-    expect(fallback('plantuml', 'source', 'error').props).toMatchObject({
-      code: 'source', error: 'error', dark: true,
-    });
   } finally {
     Platform.OS = original;
   }

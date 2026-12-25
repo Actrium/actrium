@@ -136,7 +136,7 @@ test.each([
     .toMatchObject({ height: 240, alignSelf });
 });
 
-test('macOS replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {
+test('Guest Markdown replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {
   const code = '@startuml\n!include private.puml\n@enduml';
   parse.mockResolvedValueOnce({
     type: 'root', children: [{ type: 'diagram', engine: 'plantuml', code, fence_closed: true }],
@@ -152,16 +152,30 @@ test('macOS replaces native PlantUML diagnostics without exposing source or blam
   expect(output).not.toMatch(/private\.puml|native FFI|supramark_plantuml_render|privacy|Copy source/);
 });
 
-test('macOS preserves the default inline error for other diagram engines', async () => {
+test.each(hosts)('%s isolates a failed Mermaid diagram from adjacent text and SVG', async (_, Host) => {
   const code = 'flowchart LR\nA -->';
   parse.mockResolvedValueOnce({
-    type: 'root', children: [{ type: 'diagram', engine: 'mermaid', code, fence_closed: true }],
+    type: 'root',
+    children: [
+      ...doc('Before').children,
+      { type: 'diagram', engine: 'mermaid', code, fence_closed: true },
+      { type: 'diagram', engine: 'd2', code: 'a -> b', fence_closed: true },
+      ...doc('After').children,
+    ],
   });
+  const svg = await import('react-native-svg');
+  svg.parse.mockReturnValueOnce({ tag: 'svg', children: [] });
+  renderDiagram.mockResolvedValueOnce({ success: false, payload: 'No native engine in tests' })
+    .mockResolvedValueOnce({ success: true, format: 'svg', payload: '<svg viewBox="0 0 10 10"><rect/></svg>' });
   await act(async () => {
-    tree = create(<GuestMarkdown markdown={'```mermaid\n' + code + '\n```'} sourceState="complete" />);
+    tree = create(<Host markdown={'```mermaid\n' + code + '\n```'} sourceState="complete" />);
   });
-  expect(tree.root.findAllByProps({ testID: 'supramark-diagram-error' })).toHaveLength(1);
-  expect(JSON.stringify(tree.toJSON())).not.toContain('View source');
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('Before');
+  expect(output).toContain('After');
+  expect(output).toContain('View source');
+  expect(output).toContain('supramark-diagram-svg');
+  expect(output).not.toContain('No native engine in tests');
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {

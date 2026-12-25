@@ -1,38 +1,44 @@
 import { expect, mock, test, spyOn } from 'bun:test';
 import React, { act } from 'react';
 import { create } from 'react-test-renderer';
-import zh from './locales/zh-Hans/plantuml.json';
+import zh from './locales/zh-Hans/diagram.json';
 
 const copy = mock(() => {});
 const settings = { AppleLanguages: ['en-US'] };
 mock.module('react-native', () => ({
-  NativeModules: { SettingsManager: { settings } }, Pressable: 'button', Text: 'text', View: 'view',
+  I18nManager: { getConstants: () => ({ localeIdentifier: 'zh_CN' }) }, NativeModules: { SettingsManager: { settings } }, Pressable: 'button', Text: 'text', View: 'view',
 }));
 mock.module('./DocumentSelectionSurface', () => ({ useCopyCode: () => copy }));
-const { PlantumlError, plantumlFailure } = await import('./guest-plantuml-error');
+const { DiagramError, diagramFailure } = await import('./guest-diagram-error');
 const denied = 'Unsupported Guest PlantUML diagram.: engine=plantuml';
 const native = 'supramark_plantuml_render returned 2: engine=plantuml';
 
 test('only identifies resource references on explicit policy rejection', () => {
   for (const line of ['!include file', '!includeurl https://example.org', 'title %getenv("NAME")',
     'title %load_json("file")', 'A -> B: <img:file>']) {
-    expect(plantumlFailure(denied, line)).toBe('resource');
-    expect(plantumlFailure(native, line)).toBe('failed');
+    expect(diagramFailure(denied, line)).toBe('resource');
+    expect(diagramFailure(native, line)).toBe('failed');
   }
-  expect(plantumlFailure(denied, 'package "Example" {')).toBe('unsupported');
-  expect(plantumlFailure(denied, 'title !include example')).toBe('unsupported');
+  expect(diagramFailure(denied, 'package "Example" {')).toBe('unsupported');
+  expect(diagramFailure(denied, 'title !include example')).toBe('unsupported');
 });
 
-test.each(['en-US', 'zh-Hans'])('localized, collapsible original source and copy in %s', async language => {
+test('uses the resource explanation for specific Graphviz and Vega loader errors', () => {
+  expect(diagramFailure('dot rendering failed: Guest Graphviz diagrams cannot load external files.', '')).toBe('resource');
+  expect(diagramFailure('vega-lite rendering failed: Guest charts cannot load external resources.', '')).toBe('resource');
+  expect(diagramFailure('mermaid rendering failed: invalid label', 'title !include')).toBe('failed');
+});
+
+test.each(['en-US', 'zh-Hans', 'zh_CN'])('localized, collapsible original source and copy in %s', async language => {
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
-  settings.AppleLanguages = [language];
+  settings.AppleLanguages = language === 'zh_CN' ? [] : [language];
   const code = '@startuml\n!include private.puml\n@enduml';
   const previous = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   let renderer;
   try {
     await act(async () => {
-      renderer = create(<PlantumlError code={code} error={denied} />);
+      renderer = create(<DiagramError code={code} error={denied} />);
     });
     const tree = () => JSON.stringify(renderer.toJSON());
     expect(tree()).toContain(language === 'en-US' ? 'external resources' : zh.resource);
