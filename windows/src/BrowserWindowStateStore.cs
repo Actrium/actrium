@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -27,6 +28,24 @@ internal sealed class BrowserWindowStateStore
     {
         return new BrowserWindowStateStore(
             Path.Combine(WindowsAppPaths.GetLocalAppDataRoot(), "browser-window.json"));
+    }
+
+    public BrowserWindowStateSnapshot LoadOrCreate(Rectangle workingArea)
+    {
+        var saved = Load();
+        if (saved is not null)
+        {
+            return saved;
+        }
+
+        var width = Math.Max(MinimumWidth, (int)Math.Round(workingArea.Width * 0.75));
+        var height = Math.Max(MinimumHeight, (int)Math.Round(workingArea.Height * 0.80));
+        return CreateSnapshot(
+            workingArea.Left + Math.Max(0, (workingArea.Width - width) / 2),
+            workingArea.Top + Math.Max(0, (workingArea.Height - height) / 2),
+            width,
+            height,
+            isMaximized: false);
     }
 
     public BrowserWindowStateSnapshot? Load()

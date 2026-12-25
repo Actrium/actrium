@@ -153,7 +153,7 @@ internal sealed partial class MainForm : Form
         Text = GetProductWindowTitle();
         Width = 1280;
         Height = 800;
-        MinimumSize = new Size(960, 640);
+        MinimumSize = new Size(BrowserWindowStateStore.MinimumWidth, BrowserWindowStateStore.MinimumHeight);
 
         appMenu = new BrowserAppMenu();
         toolbar = new BrowserToolbar();
@@ -4052,12 +4052,7 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        var snapshot = windowStateStore.Load();
-        if (snapshot is null)
-        {
-            return;
-        }
-
+        var snapshot = windowStateStore.LoadOrCreate(Screen.FromControl(this).WorkingArea);
         StartPosition = FormStartPosition.Manual;
         Bounds = EnsureVisibleWindowBounds(new Rectangle(
             snapshot.X,
