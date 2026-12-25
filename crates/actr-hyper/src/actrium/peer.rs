@@ -55,11 +55,35 @@ const _: () = {
 /// Re-check for the authenticated replacement inside the migration window.
 const LEASE_MIGRATION_POLL: Duration = Duration::from_secs(1);
 
-fn now_secs() -> u64 {
+fn now_wall_duration() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+}
+
+fn now_secs() -> u64 {
+    now_wall_duration().as_secs()
+}
+
+/// Derive `(issued_at_epoch_secs, deadline_epoch_secs)` for a signed session
+/// claim from the full-precision wall clock (`wall_since_epoch`) and the
+/// caller's remaining monotonic budget (`remaining`).
+///
+/// `issued_at` floors to whole seconds so a synchronized receiver clock never
+/// observes `issued_at > now`. `deadline` adds `remaining` at full precision
+/// and rounds only the final timestamp up to the ceiling whole second:
+/// `actrium-runtime` rejects when `deadline <= floor(arrival_wall)`, so ceiling
+/// rounding is the tightest whole-second bound that never expires a valid
+/// request or stream chunk ahead of its monotonic [`RpcDeadline`].
+pub(crate) fn signed_wall_timing(wall_since_epoch: Duration, remaining: Duration) -> (u64, u64) {
+    let issued_at = wall_since_epoch.as_secs();
+    let wall_deadline = wall_since_epoch.saturating_add(remaining);
+    let rounded_deadline = if wall_deadline.subsec_nanos() > 0 {
+        wall_deadline.as_secs().saturating_add(1)
+    } else {
+        wall_deadline.as_secs()
+    };
+    (issued_at, rounded_deadline.max(issued_at.saturating_add(1)))
 }
 
 /// Everything the attaching peer declares for one Attach attempt.
@@ -186,6 +210,8 @@ pub struct ActriumPeerSession {
     submission_gate: Arc<tokio::sync::RwLock<()>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     lease_migration: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(test)]
+    wall_clock: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -332,6 +358,85 @@ impl ActriumPeerSession {
 
     pub async fn lease_mode(&self) -> LeaseMode {
         self.state.lock().await.lease_mode
+    }
+
+    fn wall_now(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(clock) = &self.wall_clock {
+            return clock();
+        }
+        now_wall_duration()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_signing_test(
+        topology: Arc<crate::topology::Topology>,
+        runtime: Arc<PeerRuntime>,
+        service: ActrId,
+        front_actr_id: String,
+        params: ActriumAttachParams,
+        actr_signing_key: ed25519_dalek::SigningKey,
+        session_id: String,
+        lease_epoch: u64,
+        secret: SessionSecret,
+        channel: Arc<VerifiedPeerContext>,
+        expires_at_epoch_secs: u64,
+        wall_clock: Arc<dyn Fn() -> Duration + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            topology,
+            runtime,
+            service_actr_id: service.to_string_repr(),
+            service,
+            front_actr_id,
+            params,
+            actr_signing_key,
+            state: Arc::new(Mutex::new(SessionState {
+                session_id,
+                lease_epoch,
+                lease_mode: LeaseMode::Exclusive,
+                secret,
+                channel,
+                expires_at_epoch_secs,
+                recovery_required: false,
+            })),
+            session_transport: ConnType::WebSocket,
+            lease_transition: Arc::new(Mutex::new(())),
+            submission_gate: Arc::new(tokio::sync::RwLock::new(())),
+            heartbeat: Mutex::new(None),
+            lease_migration: Mutex::new(None),
+            wall_clock: Some(wall_clock),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submission_gate_for_test(&self) -> &Arc<tokio::sync::RwLock<()>> {
+        &self.submission_gate
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn business_envelope_for_test(
+        &self,
+        route: &str,
+        capability: &str,
+        payload: Vec<u8>,
+        deadline: RpcDeadline,
+    ) -> ActrResult<(
+        RpcEnvelope,
+        PendingCall,
+        Arc<VerifiedPeerContext>,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    )> {
+        self.business_envelope_with_graph(
+            route,
+            capability,
+            MessageKind::Request,
+            payload,
+            deadline,
+            None,
+        )
+        .await
     }
 
     #[cfg(feature = "test-utils")]
@@ -562,7 +667,7 @@ impl ActriumPeerSession {
                     self.sync_in_channel_rotation().await?;
                     let guard = self.submission_gate.clone().read_owned().await;
                     let state = self.state.lock().await.clone();
-                    Self::ensure_usable(&state, now_secs())?;
+                    Self::ensure_usable(&state, self.wall_now().as_secs())?;
                     if let Ok((_, live)) = self
                         .runtime
                         .verified_context(&self.service, Some(self.session_transport))
@@ -609,8 +714,9 @@ impl ActriumPeerSession {
             MessageKind::Tell => remaining.min(Duration::from_secs(1)),
             _ => unreachable!("only Request and Tell use business_envelope"),
         };
-        let now = now_secs();
-        Self::ensure_usable(&state, now)?;
+        let wall_now = self.wall_now();
+        let (issued_at, signed_deadline) = signed_wall_timing(wall_now, effective_ttl);
+        Self::ensure_usable(&state, issued_at)?;
         if let Some(graph) = graph.as_deref() {
             self.topology
                 .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
@@ -623,8 +729,8 @@ impl ActriumPeerSession {
             route: route.to_string(),
             capability: capability.to_string(),
             request_id: Uuid::new_v4().to_string(),
-            issued_at: now,
-            deadline: now.saturating_add(effective_ttl.as_secs().max(1)),
+            issued_at,
+            deadline: signed_deadline,
             kind,
             idempotency_key: None,
             payload: payload.clone(),
@@ -729,17 +835,15 @@ impl ActriumPeerSession {
             .await
     }
 
-    async fn send_data_chunk_with_graph(
+    pub(crate) async fn prepare_data_chunk_with_graph(
         &self,
         route: &str,
         capability: &str,
         mut chunk: DataChunk,
-        payload_type: PayloadType,
-        timeout: Duration,
+        deadline: RpcDeadline,
         graph: Option<Arc<crate::topology::Graph>>,
-    ) -> ActrResult<()> {
-        let deadline = RpcDeadline::from_duration(timeout);
-        let (state, _submission_guard) = self.lock_state_for_submission(deadline).await?;
+    ) -> ActrResult<(DataChunk, tokio::sync::OwnedRwLockReadGuard<()>)> {
+        let (state, submission_guard) = self.lock_state_for_submission(deadline).await?;
         deadline.ensure_remaining()?;
         let remaining = deadline
             .instant()
@@ -747,8 +851,9 @@ impl ActriumPeerSession {
         if remaining.is_zero() {
             return Err(ActrError::TimedOut);
         }
-        let now = now_secs();
-        Self::ensure_usable(&state, now)?;
+        let wall_now = self.wall_now();
+        let (issued_at, signed_deadline) = signed_wall_timing(wall_now, remaining);
+        Self::ensure_usable(&state, issued_at)?;
         if let Some(graph) = graph.as_deref() {
             self.topology
                 .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
@@ -762,8 +867,8 @@ impl ActriumPeerSession {
             route: route.to_string(),
             capability: capability.to_string(),
             request_id,
-            issued_at: now,
-            deadline: now.saturating_add(remaining.as_secs().max(1)),
+            issued_at,
+            deadline: signed_deadline,
             kind: MessageKind::StreamChunk,
             idempotency_key: None,
             payload: chunk.payload.to_vec(),
@@ -792,7 +897,22 @@ impl ActriumPeerSession {
             key: metadata::ROUTE.to_string(),
             value: route.to_string(),
         });
+        Ok((chunk, submission_guard))
+    }
 
+    async fn send_data_chunk_with_graph(
+        &self,
+        route: &str,
+        capability: &str,
+        chunk: DataChunk,
+        payload_type: PayloadType,
+        timeout: Duration,
+        graph: Option<Arc<crate::topology::Graph>>,
+    ) -> ActrResult<()> {
+        let deadline = RpcDeadline::from_duration(timeout);
+        let (chunk, _submission_guard) = self
+            .prepare_data_chunk_with_graph(route, capability, chunk, deadline, graph)
+            .await?;
         let stream_id = chunk.stream_id.clone();
         let operation_id = format!("{stream_id}#{}", chunk.sequence);
         self.runtime
@@ -1195,6 +1315,8 @@ impl ActrRef {
             submission_gate: Arc::new(tokio::sync::RwLock::new(())),
             heartbeat: Mutex::new(None),
             lease_migration: Mutex::new(None),
+            #[cfg(test)]
+            wall_clock: None,
         });
         let mut attach = session.attach_request(&channel);
         sign_attach_request(&mut attach, &session.actr_signing_key);
