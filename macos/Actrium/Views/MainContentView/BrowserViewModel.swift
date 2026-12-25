@@ -491,9 +491,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func closeTab(id: UUID) {
-        releaseTabRuntime(id)
         // Get the slot position of the tab being closed
         guard let closedPosition = tabSlotPositions[id] else {
+            releaseTabRuntime(id)
             logger.warning(" Cannot find tab slot position")
             return
         }
@@ -505,9 +505,18 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if ownsSessionPersistence {
                 saveBrowserSession([], nil)
             }
-            onRequestWindowClose?()
+            if let onRequestWindowClose {
+                // Close the window before releasing runtime/snapshots (windowWillClose
+                // invokes releaseRuntimeForWindowClose) so the last Overview card does
+                // not flash its fallback placeholder while the window is dismissing.
+                onRequestWindowClose()
+            } else {
+                releaseTabRuntime(id)
+            }
             return
         }
+
+        releaseTabRuntime(id)
 
         // Switch to the adjacent label if the current tab is closed
         if currentTabId == id {
