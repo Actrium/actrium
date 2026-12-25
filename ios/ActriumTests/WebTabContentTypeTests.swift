@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @testable import Actrium
 
@@ -155,10 +156,9 @@ final class WebTabContentTypeTests: XCTestCase {
             XCTAssertEqual(holder.webView.obscuredContentInsets.top, expectedTop, accuracy: 0.5)
         }
 
-        var finished: CheckedContinuation<Void, Never>?
+        let navigationFinished = expectation(description: "HTML navigation finishes")
         holder.onNavigationFinished = { _, _ in
-            finished?.resume()
-            finished = nil
+            navigationFinished.fulfill()
         }
 
         let html = """
@@ -166,25 +166,76 @@ final class WebTabContentTypeTests: XCTestCase {
         <html>
         <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
         <body style="margin:0;background:#ffffff;font-family:sans-serif;">
-          <div id="fixedTop" style="position:fixed;top:0;left:0;right:0;height:44px;background:#f5f5f5;border-bottom:1px solid #ddd;color:#111;display:flex;align-items:center;padding:0 12px;z-index:10;">Baidu Sticky Search Bar</div>
+          <div id="fixedTop" style="position:fixed;top:0;left:0;right:0;height:44px;background:#ffffff;z-index:10;">
+            <div id="headerMarker" style="margin:0 40px;height:44px;background:#ff0000;"></div>
+          </div>
           <div id="flowBody" style="padding-top:44px;">
             <div style="height:120px;background:#34c759;color:#fff;padding:12px;">BLOCK 1 (GREEN)</div>
             <div style="height:120px;background:#007aff;color:#fff;padding:12px;">BLOCK 2 (BLUE)</div>
-            <div style="height:2500px;background:linear-gradient(#ff9500,#af52de);color:#fff;padding:12px;">BLOCK 3 (SCROLLED CONTENT)</div>
+            <div style="height:2500px;background:linear-gradient(#007aff,#34c759);color:#fff;padding:12px;">BLOCK 3 (SCROLLED CONTENT)</div>
           </div>
         </body>
         </html>
         """
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            finished = continuation
+        XCTAssertNotNil(
             holder.webView.loadHTMLString(html, baseURL: URL(string: "https://mbd.baidu.com")!)
-        }
+        )
+        await fulfillment(of: [navigationFinished], timeout: 5.0)
         try await Task.sleep(nanoseconds: 200_000_000)
 
         // Scroll 180pt down so BLOCK 1 & BLOCK 2 scroll up underneath the fixed bar and status bar.
         holder.webView.scrollView.setContentOffset(CGPoint(x: 0, y: 180 - expectedTop), animated: false)
         holder.webView.layoutIfNeeded()
-        let snapshot = try await holder.webView.takeSnapshot(configuration: nil)
+        let config = WKSnapshotConfiguration()
+        config.rect = holder.webView.bounds
+        let snapshot = try await holder.webView.takeSnapshot(configuration: config)
         XCTAssertGreaterThan(snapshot.size.height, 0)
+
+        let firstRedRow = try XCTUnwrap(
+            firstMatchingRow(in: snapshot) { r, g, b in r >= 220 && g <= 40 && b <= 40 },
+            "Expected solid #ff0000 fixed header marker to be visible in the snapshot"
+        )
+        let headerTopPt = CGFloat(firstRedRow) / snapshot.scale
+        XCTAssertEqual(
+            headerTopPt,
+            expectedTop,
+            accuracy: 2.0,
+            "Fixed header upper edge should align with expectedTop (\(expectedTop)pt), not y=0"
+        )
+    }
+
+    private func firstMatchingRow(
+        in image: UIImage,
+        predicate: (UInt8, UInt8, UInt8) -> Bool
+    ) -> Int? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+
+        let bytesPerPixel = 4
+        let bytesPerRow = width * bytesPerPixel
+        var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let sampleX = width / 2
+        for y in 0..<height {
+            let offset = y * bytesPerRow + sampleX * bytesPerPixel
+            if predicate(pixels[offset], pixels[offset + 1], pixels[offset + 2]) {
+                return y
+            }
+        }
+        return nil
     }
 }
