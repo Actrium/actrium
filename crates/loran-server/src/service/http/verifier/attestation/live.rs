@@ -458,11 +458,13 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<baseline_status::Response>>,
 {
+    let mut acquired = false;
     let result = tokio::time::timeout(timeout, async {
-        let _permit = discovery
-            .acquire()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let _permit = discovery.acquire().await.map_err(|_| {
+            tracing::warn!("release baseline status concurrency limiter closed");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+        acquired = true;
         match work().await {
             Ok(status) => Ok(Json(status)),
             Err(e) if is_transient_error(&e) => {
@@ -478,8 +480,12 @@ where
     .await;
     match result {
         Ok(outcome) => outcome,
-        Err(_) => {
+        Err(_) if acquired => {
             tracing::warn!("release baseline status timed out waiting for completion");
+            Err(StatusCode::GATEWAY_TIMEOUT)
+        }
+        Err(_) => {
+            tracing::warn!("release baseline status timed out waiting for concurrency permit");
             Err(StatusCode::GATEWAY_TIMEOUT)
         }
     }
@@ -2085,54 +2091,162 @@ mod tests {
         Ok(())
     }
 
+    fn dummy_baseline_response() -> baseline_status::Response {
+        baseline_status::Response {
+            deadline_ms: 1000,
+            authority_digest: [1; 32],
+            signature: "00".into(),
+        }
+    }
+
     #[tokio::test]
     async fn release_baseline_status_burst_does_not_shed_with_503() -> Result<()> {
         let discovery = Arc::new(Semaphore::new(4));
-        let barrier = Arc::new(tokio::sync::Barrier::new(5));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak_in_flight = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::channel::<()>(4);
+        let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+
         let mut tasks = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..4 {
             let discovery = discovery.clone();
-            let barrier = barrier.clone();
+            let in_flight = in_flight.clone();
+            let peak_in_flight = peak_in_flight.clone();
+            let entered_tx = entered_tx.clone();
+            let mut gate_rx = gate_rx.clone();
             tasks.push(tokio::spawn(async move {
                 run_discovery_status(&discovery, Duration::from_secs(4), || async move {
-                    let _ = tokio::time::timeout(Duration::from_millis(50), barrier.wait()).await;
-                    Ok(baseline_status::Response {
-                        deadline_ms: 1000,
-                        authority_digest: [1; 32],
-                        signature: "00".into(),
-                    })
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak_in_flight.fetch_max(current, Ordering::SeqCst);
+                    let _ = entered_tx.send(()).await;
+                    let _ = gate_rx.wait_for(|open| *open).await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Ok(dummy_baseline_response())
                 })
                 .await
                 .map(|_| ())
             }));
         }
+
+        // Wait until all 4 permits are held simultaneously.
+        for _ in 0..4 {
+            assert!(
+                entered_rx.recv().await.is_some(),
+                "first wave did not enter work closure"
+            );
+        }
+        assert_eq!(discovery.available_permits(), 0);
+
+        // Spawn 4 more requests while all permits are saturated so they must queue.
+        let (queued_tx, mut queued_rx) = tokio::sync::mpsc::channel::<()>(4);
+        let mut wave2 = Vec::new();
+        for _ in 0..4 {
+            let discovery = discovery.clone();
+            let in_flight = in_flight.clone();
+            let peak_in_flight = peak_in_flight.clone();
+            let queued_tx = queued_tx.clone();
+            wave2.push(tokio::spawn(async move {
+                let _ = queued_tx.send(()).await;
+                run_discovery_status(&discovery, Duration::from_secs(4), || async move {
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak_in_flight.fetch_max(current, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Ok(dummy_baseline_response())
+                })
+                .await
+                .map(|_| ())
+            }));
+        }
+        for _ in 0..4 {
+            assert!(
+                queued_rx.recv().await.is_some(),
+                "second wave did not start"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            wave2.iter().all(|task| !task.is_finished()),
+            "second wave should stay queued instead of failing immediately with 503"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 4);
+
+        let _ = gate_tx.send(true);
+        tasks.extend(wave2);
+
         let mut statuses = Vec::new();
         for task in tasks {
             statuses.push(task.await?);
         }
-        let unavailable = statuses
-            .iter()
-            .filter(|r| matches!(r, Err(StatusCode::SERVICE_UNAVAILABLE)))
-            .count();
-        assert_eq!(
-            unavailable, 0,
-            "expected concurrent release-baseline-status burst to queue instead of returning 503"
+        assert_eq!(statuses.len(), 8);
+        assert!(
+            statuses.iter().all(Result::is_ok),
+            "expected all queued release-baseline-status requests to succeed, got: {statuses:?}"
         );
+        assert_eq!(peak_in_flight.load(Ordering::SeqCst), 4);
+        assert_eq!(discovery.available_permits(), 4);
         Ok(())
     }
 
     #[tokio::test]
     async fn release_baseline_status_times_out_when_permits_stay_saturated() {
+        use std::sync::atomic::AtomicBool;
+
         let discovery = Semaphore::new(1);
         let _held = discovery.acquire().await.unwrap();
-        let outcome = run_discovery_status(&discovery, Duration::from_millis(20), || async {
-            Ok(baseline_status::Response {
-                deadline_ms: 1000,
-                authority_digest: [1; 32],
-                signature: "00".into(),
-            })
+        let called = AtomicBool::new(false);
+        let outcome = run_discovery_status(&discovery, Duration::from_millis(20), || {
+            called.store(true, Ordering::SeqCst);
+            async { Ok(dummy_baseline_response()) }
         })
         .await;
         assert!(matches!(outcome, Err(StatusCode::GATEWAY_TIMEOUT)));
+        assert!(
+            !called.load(Ordering::SeqCst),
+            "work should not run when permit acquisition times out"
+        );
+    }
+
+    #[tokio::test]
+    async fn release_baseline_status_work_timeout_releases_permit() {
+        let discovery = Semaphore::new(1);
+        let outcome = run_discovery_status(&discovery, Duration::from_millis(20), || async {
+            std::future::pending::<Result<baseline_status::Response>>().await
+        })
+        .await;
+        assert!(matches!(outcome, Err(StatusCode::GATEWAY_TIMEOUT)));
+        assert_eq!(
+            discovery.available_permits(),
+            1,
+            "timed-out work must release its semaphore permit"
+        );
+        let follow_up = run_discovery_status(&discovery, Duration::from_secs(1), || async {
+            Ok(dummy_baseline_response())
+        })
+        .await;
+        assert!(follow_up.is_ok());
+    }
+
+    #[tokio::test]
+    async fn release_baseline_status_maps_transient_denied_and_closed_errors() {
+        let discovery = Semaphore::new(1);
+        let transient = run_discovery_status(&discovery, Duration::from_secs(1), || async {
+            Err(anyhow::Error::new(SignerUnavailable))
+        })
+        .await;
+        assert!(matches!(transient, Err(StatusCode::SERVICE_UNAVAILABLE)));
+
+        let denied = run_discovery_status(&discovery, Duration::from_secs(1), || async {
+            Err(anyhow::anyhow!("authorization unavailable or revoked"))
+        })
+        .await;
+        assert!(matches!(denied, Err(StatusCode::FORBIDDEN)));
+
+        discovery.close();
+        let closed = run_discovery_status(&discovery, Duration::from_secs(1), || async {
+            Ok(dummy_baseline_response())
+        })
+        .await;
+        assert!(matches!(closed, Err(StatusCode::SERVICE_UNAVAILABLE)));
     }
 }
