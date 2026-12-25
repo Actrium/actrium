@@ -17,19 +17,19 @@ internal static class BrowserPermissionPolicy
     {
         return permissionKind switch
         {
-            "Camera" => "camera",
-            "Microphone" => "microphone",
-            "Geolocation" => "location",
-            "Notifications" => "notifications",
-            "OtherSensors" => "device sensors",
-            "ClipboardRead" => "clipboard read access",
-            "MultipleAutomaticDownloads" => "multiple automatic downloads",
-            "FileReadWrite" => "file read/write access",
-            "Autoplay" => "autoplay",
-            "LocalFonts" => "local fonts",
-            "MidiSystemExclusiveAccess" => "MIDI system exclusive access",
-            "WindowManagement" => "window management",
-            "UnknownPermission" or "" => "a browser permission",
+            "Camera" => BrowserStrings.Get("permission.kind.camera"),
+            "Microphone" => BrowserStrings.Get("permission.kind.microphone"),
+            "Geolocation" => BrowserStrings.Get("permission.kind.location"),
+            "Notifications" => BrowserStrings.Get("permission.kind.notifications"),
+            "OtherSensors" => BrowserStrings.Get("permission.kind.sensors"),
+            "ClipboardRead" => BrowserStrings.Get("permission.kind.clipboardRead"),
+            "MultipleAutomaticDownloads" => BrowserStrings.Get("permission.kind.multipleDownloads"),
+            "FileReadWrite" => BrowserStrings.Get("permission.kind.fileReadWrite"),
+            "Autoplay" => BrowserStrings.Get("permission.kind.autoplay"),
+            "LocalFonts" => BrowserStrings.Get("permission.kind.localFonts"),
+            "MidiSystemExclusiveAccess" => BrowserStrings.Get("permission.kind.midi"),
+            "WindowManagement" => BrowserStrings.Get("permission.kind.windowManagement"),
+            "UnknownPermission" or "" => BrowserStrings.Get("permission.kind.unknown"),
             _ => SplitPascalCase(permissionKind),
         };
     }

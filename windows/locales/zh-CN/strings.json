@@ -14,5 +14,18 @@
   "permission.button.allow": "允许",
   "permission.button.dontAllow": "不允许",
   "permission.web.title": "允许“{0}”使用{1}吗？",
-  "permission.web.message": "{0}请求访问{1}。"
+  "permission.web.message": "{0}请求访问{1}。",
+  "permission.kind.camera": "摄像头",
+  "permission.kind.microphone": "麦克风",
+  "permission.kind.location": "位置信息",
+  "permission.kind.notifications": "通知",
+  "permission.kind.sensors": "设备传感器",
+  "permission.kind.clipboardRead": "剪贴板读取权限",
+  "permission.kind.multipleDownloads": "批量自动下载",
+  "permission.kind.fileReadWrite": "文件读写权限",
+  "permission.kind.autoplay": "自动播放",
+  "permission.kind.localFonts": "本地字体",
+  "permission.kind.midi": "MIDI 系统独占访问权限",
+  "permission.kind.windowManagement": "窗口管理",
+  "permission.kind.unknown": "浏览器权限"
 }

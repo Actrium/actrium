@@ -112,6 +112,19 @@ internal static class BrowserStrings
             ["permission.button.dontAllow"] = "Don't Allow",
             ["permission.web.title"] = "Allow \"{0}\" to use {1}?",
             ["permission.web.message"] = "{0} wants to access {1}.",
+            ["permission.kind.camera"] = "camera",
+            ["permission.kind.microphone"] = "microphone",
+            ["permission.kind.location"] = "location",
+            ["permission.kind.notifications"] = "notifications",
+            ["permission.kind.sensors"] = "device sensors",
+            ["permission.kind.clipboardRead"] = "clipboard read access",
+            ["permission.kind.multipleDownloads"] = "multiple automatic downloads",
+            ["permission.kind.fileReadWrite"] = "file read/write access",
+            ["permission.kind.autoplay"] = "autoplay",
+            ["permission.kind.localFonts"] = "local fonts",
+            ["permission.kind.midi"] = "MIDI system exclusive access",
+            ["permission.kind.windowManagement"] = "window management",
+            ["permission.kind.unknown"] = "a browser permission",
             ["menu.exit"] = "E&xit",
 
             // Find bar and find results
@@ -321,9 +334,9 @@ internal static class BrowserStrings
     {
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "assets", "strings-zh-CN.json");
-            if (!File.Exists(path)) return new Dictionary<string, string>(StringComparer.Ordinal);
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            using var stream = typeof(BrowserStrings).Assembly.GetManifestResourceStream("BrowserStrings.zh-CN.json");
+            if (stream is null) return new Dictionary<string, string>(StringComparer.Ordinal);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
             return parsed ?? new Dictionary<string, string>(StringComparer.Ordinal);
         }
         catch

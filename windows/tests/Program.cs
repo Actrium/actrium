@@ -961,8 +961,27 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
 
-        AssertEqual("Allow \"https://example.com\" to use camera?", prompt.Title);
-        AssertEqual("https://example.com wants to access camera.", prompt.Message);
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            var enPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertEqual("Allow \"https://example.com\" to use camera?", enPrompt.Title);
+            AssertEqual("https://example.com wants to access camera.", enPrompt.Message);
+
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
+            var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase),
+                "zh-CN permission prompt title must be localized without English camera label.");
+            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase),
+                "zh-CN permission prompt message must be localized without English camera label.");
+            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow",
+                "zh-CN allow button must resolve from embedded localization table.");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         AssertEqual("camera", prompt.PermissionLabel);
         AssertEqual("https://example.com", prompt.Origin);
         return Task.CompletedTask;
