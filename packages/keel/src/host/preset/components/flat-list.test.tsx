@@ -622,14 +622,16 @@ test('macOS end history mounts only returned rows and keeps measured gaps stable
     expect(requests.at(-1)).toContain('500');
     const page = requests.at(-1)!;
     expect(page.length).toBeLessThan(100);
-    // Ordinary movement adds a bounded batch. A jump to the leading edge
-    // cannot wait for subsequent scroll events to reach the requested rows.
-    await act(async () => { scroll(480 * 180); frames.flush(); });
+    // Small moves keep a buffer. A jump must cover the new viewport in one frame.
+    await act(async () => { scroll(497 * 180); frames.flush(); });
     const shifted = requests.at(-1)!;
-    expect(shifted.filter(id => !page.includes(id))).toHaveLength(4);
+    expect(shifted).toContain('497');
+    expect(shifted.filter(id => !page.includes(id)).length).toBeLessThanOrEqual(4);
     const edge = Number(shifted[0]) + 1;
     await act(async () => { scroll(edge * 180); frames.flush(); });
-    expect(requests.at(-1)).toContain(String(edge - 15));
+    expect(requests.at(-1)).toContain(String(edge - 2));
+    await act(async () => { scroll(48 * 180); frames.flush(); });
+    expect(requests.at(-1)).toEqual(ids.slice(46, 54));
     await act(async () => { list!.update(tree(['500', '501'])); });
     const before = native().props.children[0].props.style.height;
     const measure = (height: number) => cells()[0]!.props.onLayout({ nativeEvent: { layout: { height } } });
@@ -692,10 +694,19 @@ test('macOS requests the missing tail and honors reading, branching and explicit
       frames.flush();
     });
     expect(offsets).toEqual(['end']);
+    // A streamed delta can resize the document before the Guest has paused following.
+    expect(requests.at(-1)).toContain('100');
     await update(tree(['119'],false));
     expect(native().props.maintainVisibleContentPosition).toEqual({minIndexForVisible:0});
+    const reading = requests.length;
+    for (const height of [23000, 24000, 26000]) {
+      await act(async () => { native().props.onContentSizeChange(860, height); frames.flush(); });
+    }
+    expect(requests).toHaveLength(reading);
+    expect(offsets).toEqual(['end']);
     await update(tree(['119'],true,{id:3,target:'end'}));
     expect(offsets).toEqual(['end', 'end']);
+    expect(requests.at(-1)).toContain('119');
     await act(async () => { ref.current.scrollToItem({item:'10',animated:false}); });
     expect(offsets.at(-1)).toBe(1800);
     expect(requests.at(-1)).toContain('10');
@@ -748,6 +759,7 @@ test('macOS keeps the same message in view across a prepend and falls back if it
   try {
     const older = Array.from({ length: 90 }, (_, i) => 'older-' + i);
     await history.update([...older, ...ids]);
+    await history.measure((older.length + ids.length) * 180);
     expect(history.requests.at(-1)).toContain('196');
     expect(history.requests.at(-1)).not.toContain('106');
     const replacement = Array.from({ length: 400 }, (_, i) => 'replacement-' + i);
@@ -862,7 +874,7 @@ test('macOS waits for populated history before completing the initial scroll', a
     await history.measure(18000);
     expect(history.initial).toEqual([17300]);
     expect(history.requests.at(-1)).toContain('99');
-    expect(history.requests.at(-1)).toContain('90');
+    expect(history.requests.at(-1)).toContain('94');
     await history.update([]);
     await history.measure(32);
     await history.update(['new']);
@@ -898,8 +910,8 @@ test.each([true, false])('macOS expands a short window after replacement (follow
     await history.measure(18000);
     expect(history.requests).toHaveLength(2);
     const next = history.requests.at(-1)!;
-    expect(next.length).toBeGreaterThanOrEqual(40);
-    expect(next.length).toBeLessThan(100);
+    expect(next.length).toBeGreaterThanOrEqual(4);
+    expect(next.length).toBeLessThanOrEqual(9);
     expect(next).toContain(following ? '99' : '0');
     expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
   } finally {
@@ -918,6 +930,31 @@ test('macOS keeps the initial batch attached and clips rows only for longer hist
     expect(clipped()).toBe(true);
     await history.update(['first', 'last']);
     expect(clipped()).toBe(false);
+  } finally {
+    await history.close();
+  }
+});
+
+test('macOS sizes history from the viewport and measured tail instead of the row count', async () => {
+  const ids = Array.from({ length: 22 }, (_, i) => String(i));
+  const history = await mountHistory(ids);
+  try {
+    expect(history.requests[0]).toEqual(ids.slice(-6));
+    const cell = history.native().props.children.find(
+      (child: React.ReactElement<{ nativeID?: string }>) => child.props.nativeID === 'keel-history-row'
+    );
+    await act(async () => { cell.props.onLayout({ nativeEvent: { layout: { height: 1600 } } }); });
+    await history.measure(21 * 180 + 1600);
+    expect(history.requests.at(-1)).toEqual(['21']);
+    await act(async () => { cell.props.onLayout({ nativeEvent: { layout: { height: 40 } } }); });
+    await history.measure(21 * 180 + 40);
+    expect(history.requests.at(-1)).toEqual(ids.slice(-7));
+    await act(async () => {
+      history.native().props.onLayout({ nativeEvent: { layout: { width: 860, height: 1200 } } });
+    });
+    await history.measure(21 * 180 + 40);
+    expect(history.requests.at(-1)).toEqual(ids.slice(-11));
+    expect(history.scrollToEnd).toHaveBeenCalledTimes(1);
   } finally {
     await history.close();
   }
