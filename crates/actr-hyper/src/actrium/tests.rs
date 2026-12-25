@@ -1550,8 +1550,9 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .write_owned()
         .await;
     let release_clock = clock.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
         release_clock.advance_millis(1);
         drop(gate_write);
     });
@@ -1559,6 +1560,7 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .business_envelope_for_test(ROUTE, READ, b"boundary-request".to_vec(), req_deadline)
         .await
         .expect("request signed after 1ms gate wait");
+    release_gate.await.unwrap();
     drop(req_read_guard);
 
     assert_eq!(
@@ -1596,8 +1598,9 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .write_owned()
         .await;
     let release_clock = clock.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
         release_clock.advance_millis(1);
         drop(gate_write);
     });
@@ -1612,6 +1615,7 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .prepare_data_chunk_with_graph(ROUTE, READ, raw_chunk, chunk_deadline, None)
         .await
         .expect("stream chunk signed after 1ms gate wait");
+    release_gate.await.unwrap();
     drop(chunk_read_guard);
 
     assert_eq!(
@@ -1643,8 +1647,9 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .write_owned()
         .await;
     let release_clock = clock.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
         release_clock.advance_millis(1);
         drop(gate_write);
     });
@@ -1659,6 +1664,7 @@ async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests
         .prepare_data_chunk_with_graph(ROUTE, READ, second_raw_chunk, expired_chunk_deadline, None)
         .await
         .expect("second stream chunk signed after 1ms gate wait");
+    release_gate.await.unwrap();
     drop(expired_read_guard);
 
     clock.set_millis(103_000);
