@@ -81,6 +81,64 @@ Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"
 Filename: "{app}\Actrium.exe"; Description: "Launch Actrium"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  DesktopShortcut: TNewCheckBox;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpFinished) or WizardSilent or not WizardForm.RunList.Visible then
+    Exit;
+
+  DesktopShortcut := TNewCheckBox.Create(WizardForm);
+  with WizardForm.RunList do begin
+    DesktopShortcut.Parent := Parent;
+    DesktopShortcut.SetBounds(Left, Top, Width, ScaleY(22));
+    DesktopShortcut.Caption := 'Create a desktop shortcut';
+    DesktopShortcut.Checked := True;
+    DesktopShortcut.TabOrder := TabOrder;
+    SetBounds(Left, Top + DesktopShortcut.Height, Width, Height - DesktopShortcut.Height);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Path: String;
+  Shell, Link: Variant;
+begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  Path := ExpandConstant('{userdesktop}\Actrium.lnk');
+  if not FileExists(Path) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    if CompareText(Link.TargetPath, ExpandConstant('{app}\Actrium.exe')) = 0 then
+      if not DeleteFile(Path) then
+        Log('Could not delete desktop shortcut: ' + Path);
+  except
+    Log('Could not inspect desktop shortcut: ' + GetExceptionMessage);
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Path: String;
+begin
+  Result := True;
+  if (CurPageID <> wpFinished) or (DesktopShortcut = nil) then
+    Exit;
+  Path := ExpandConstant('{userdesktop}\Actrium.lnk');
+  if not DesktopShortcut.Checked or FileExists(Path) then
+    Exit;
+  try
+    CreateShellLink(Path, 'Actrium', ExpandConstant('{app}\Actrium.exe'), '',
+      ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
+  except
+    MsgBox('Could not create the desktop shortcut: ' + GetExceptionMessage, mbError, MB_OK);
+  end;
+end;
+
 const
   // Machine-wide Evergreen runtime on 64-bit Windows registers under
   // WOW6432Node (confirmed on real hardware); the non-WOW path covers
