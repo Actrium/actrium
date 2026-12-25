@@ -6,14 +6,15 @@
 //! persistent frame reader intact, advances the invocation sequence, and
 //! tracks the expired invocation so late frames cannot poison later calls.
 //! Pending timed-out invocations are drained before another Invoke is sent so
-//! the Guest's single-slot incoming queue cannot overflow. Active exchanges
-//! take ownership of the connection so dropping an outer future closes it.
-use super::session::{SessionGate, denied};
+//! the Guest's single-slot incoming queue cannot overflow. Cancelled dispatches
+//! use the same cleanup at frame boundaries while authorization remains valid.
+use super::session::{Permit, SessionGate, denied};
 use actr_protocol::{
     ActrError, ActrId, ActrResult, Direction, RpcEnvelope,
     oci::{self, Body, Frame, HostOperation, HostRequest, Invocation, InvocationKind},
     verifier::{now_ms, rpc::Claims},
 };
+use futures_util::FutureExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -99,6 +100,31 @@ struct DispatchState {
     reply_received: bool,
     write_in_progress: bool,
     pending_host_seq: Option<u64>,
+}
+
+// Own the socket until dispatch completes. A dropped future cannot await a
+// pending HostResult write: only keep the socket if cleanup finishes in one poll.
+struct PendingDispatch<'a, F: Fn(&mut Permit) -> ActrResult<u64>> {
+    guest: &'a mut ExternalGuest,
+    conn: Option<GuestConnection>,
+    state: DispatchState,
+    permit: Permit,
+    check: F,
+    sequence: u64,
+    token: &'a [u8],
+}
+
+impl<F: Fn(&mut Permit) -> ActrResult<u64>> Drop for PendingDispatch<'_, F> {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else { return };
+        if std::thread::panicking() || (self.check)(&mut self.permit).is_err() {
+            return;
+        }
+        let _ = self
+            .guest
+            .restore_after_interruption(conn, self.sequence, self.token, &self.state)
+            .now_or_never();
+    }
 }
 
 enum DispatchOutcome {
@@ -241,7 +267,7 @@ impl ExternalGuest {
         let service = self.service.clone();
         let (claims, binding) = verify(caller, &service, &envelope)?;
         let gate = Arc::clone(&self.gate);
-        let mut permit = gate.begin(&envelope, &claims)?;
+        let permit = gate.begin(&envelope, &claims)?;
         let time_limit = if envelope.direction == Some(Direction::Tell as i32) {
             Duration::from_secs(30)
         } else {
@@ -253,7 +279,7 @@ impl ExternalGuest {
         let business_deadline = ctx
             .reply_deadline()
             .map_or(fallback, |deadline| std::cmp::min(deadline, fallback));
-        let mut conn = self
+        let conn = self
             .connection
             .take()
             .ok_or_else(|| ActrError::Unavailable("external OCI Guest is closed".into()))?;
@@ -261,10 +287,27 @@ impl ExternalGuest {
         let request_id = request.request_id.clone();
         let inv_seq = self.sequence;
         let inv_token = Uuid::new_v4().as_bytes().to_vec();
-        let mut state = DispatchState::default();
+        let mut pending = PendingDispatch {
+            guest: self,
+            conn: Some(conn),
+            state: DispatchState::default(),
+            permit,
+            check: |permit: &mut Permit| {
+                let (fresh, scope) = verify(caller, &service, &request)?;
+                if scope != binding {
+                    return Err(denied());
+                }
+                gate.check(permit, &fresh)
+            },
+            sequence: inv_seq,
+            token: &inv_token,
+        };
         let reason = {
-            let exchange = self.invoke_dispatch(
-                &mut conn,
+            let exchange = pending.guest.invoke_dispatch(
+                pending
+                    .conn
+                    .as_mut()
+                    .expect("pending dispatch owns connection"),
                 envelope,
                 caller.clone(),
                 (binding, claims.not_after_ms),
@@ -272,24 +315,16 @@ impl ExternalGuest {
                 inv_token.clone(),
                 ctx,
                 business_deadline,
-                &mut state,
+                &mut pending.state,
             );
             tokio::pin!(exchange);
             loop {
                 // Check the authenticated channel again, not just its identity
                 // at dispatch entry. Polling also covers a transport closing
                 // while the Guest is still computing a response.
-                let deadline =
-                    match verify(caller, &service, &request).and_then(|(fresh, scope)| {
-                        if scope == binding {
-                            gate.check(&mut permit, &fresh)
-                        } else {
-                            Err(denied())
-                        }
-                    }) {
-                        Ok(deadline) => deadline,
-                        Err(_) => break ExitReason::AuthWithdrawn,
-                    };
+                let Ok(deadline) = (pending.check)(&mut pending.permit) else {
+                    break ExitReason::AuthWithdrawn;
+                };
                 let auth_wait = Duration::from_millis(deadline.saturating_sub(now_ms()).min(100));
                 if auth_wait.is_zero() {
                     break ExitReason::AuthWithdrawn;
@@ -302,17 +337,14 @@ impl ExternalGuest {
                 let wait = auth_wait.min(business_wait);
                 tokio::select! {
                     biased;
-                    changed = permit.changed.changed() => {
+                    changed = pending.permit.changed.changed() => {
                         if changed.is_err() {
                             break ExitReason::AuthWithdrawn;
                         }
                     }
                     _ = crate::timer::sleep(crate::timer::ids::PEER_RPC_AUTHORIZATION_RECHECK, wait) => {}
                     outcome = &mut exchange => {
-                        if verify(caller, &service, &request)
-                            .and_then(|(fresh, scope)| if scope == binding { gate.check(&mut permit, &fresh) } else { Err(denied()) })
-                            .is_err()
-                        {
+                        if (pending.check)(&mut pending.permit).is_err() {
                             break ExitReason::AuthWithdrawn;
                         }
                         if matches!(outcome, DispatchOutcome::Reply(_))
@@ -325,6 +357,12 @@ impl ExternalGuest {
                 }
             }
         };
+        let conn = pending
+            .conn
+            .take()
+            .expect("pending dispatch owns connection");
+        let state = std::mem::take(&mut pending.state);
+        drop(pending);
         match reason {
             ExitReason::Completed(DispatchOutcome::Reply(reply)) => {
                 self.connection = Some(conn);
@@ -346,40 +384,52 @@ impl ExternalGuest {
         }
     }
 
-    async fn handle_dispatch_timeout(
+    async fn restore_after_interruption(
         &mut self,
         mut conn: GuestConnection,
-        request_id: String,
         inv_seq: u64,
-        inv_token: Vec<u8>,
-        state: DispatchState,
-    ) -> ActrResult<Vec<u8>> {
+        inv_token: &[u8],
+        state: &DispatchState,
+    ) {
         // A dropped write may have left a partial frame on the socket.
-        let mut keep_connection = !state.write_in_progress;
-        if keep_connection && state.invoke_sent && !state.reply_received {
-            if self.expired_invocations.len() >= MAX_EXPIRED_INVOCATIONS {
-                keep_connection = false;
-            } else {
-                self.expired_invocations.insert(inv_seq, inv_token);
-            }
+        if state.write_in_progress {
+            return;
         }
-        if keep_connection && let Some(host_seq) = state.pending_host_seq {
+        if state.invoke_sent && !state.reply_received {
+            if self.expired_invocations.len() >= MAX_EXPIRED_INVOCATIONS {
+                return;
+            }
+            self.expired_invocations.insert(inv_seq, inv_token.to_vec());
+        }
+        if let Some(host_seq) = state.pending_host_seq {
             let timeout_reply = Frame {
                 session: self.token.clone(),
                 sequence: host_seq,
                 body: Some(Body::HostResult(Err(ActrError::TimedOut).into())),
             };
-            if conn
-                .write_frame(&timeout_reply, HOST_RESULT_TIMEOUT_WRITE_LIMIT)
+            if oci::write_frame(&mut conn.writer, &timeout_reply)
                 .await
                 .is_err()
             {
-                keep_connection = false;
+                return;
             }
         }
-        if keep_connection {
-            self.connection = Some(conn);
-        }
+        self.connection = Some(conn);
+    }
+
+    async fn handle_dispatch_timeout(
+        &mut self,
+        conn: GuestConnection,
+        request_id: String,
+        inv_seq: u64,
+        inv_token: Vec<u8>,
+        state: DispatchState,
+    ) -> ActrResult<Vec<u8>> {
+        let _ = timeout(
+            HOST_RESULT_TIMEOUT_WRITE_LIMIT,
+            self.restore_after_interruption(conn, inv_seq, &inv_token, &state),
+        )
+        .await;
         if state.invoke_sent || state.invoke_write_started {
             Err(ActrError::DeliveryUncertain {
                 operation_id: request_id,

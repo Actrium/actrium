@@ -1044,6 +1044,15 @@ impl actr_framework::Context for ControlledCallContext {
 
 #[tokio::test]
 async fn slow_host_call_times_out_before_business_deadline_and_keeps_connection_alive() {
+    slow_host_call(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_during_host_call_unblocks_guest_and_preserves_next_rpc() {
+    slow_host_call(true).await;
+}
+
+async fn slow_host_call(cancel: bool) {
     let (service, peer, claims, mut env, gate) = fixture();
     env.timeout_ms = 600;
     let (_, deps) = search_deps();
@@ -1131,11 +1140,20 @@ async fn slow_host_call_times_out_before_business_deadline_and_keeps_connection_
         timeouts: timeouts.clone(),
         calls: calls.clone(),
     };
-    let reply1 = guest
-        .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
-        .await
-        .unwrap();
-    assert_eq!(reply1, b"fallback");
+    let first =
+        guest.dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])));
+    if cancel {
+        tokio::select! {
+            _ = first => panic!("dispatch finished before cancellation"),
+            _ = async {
+                while *calls.lock().await == 0 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    } else {
+        assert_eq!(first.await.unwrap(), b"fallback");
+    }
     assert!(guest.connection.is_some());
     assert_eq!(*calls.lock().await, 1);
     let recorded_timeouts = timeouts.lock().await;
@@ -1245,21 +1263,32 @@ async fn host_call_without_margin_returns_timed_out_immediately() {
 
 #[tokio::test]
 async fn single_rpc_timeout_keeps_connection_alive_and_isolates_late_frames() {
+    late_frames_after_interruption(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_after_send_keeps_connection_alive_and_isolates_late_frames() {
+    late_frames_after_interruption(true).await;
+}
+
+async fn late_frames_after_interruption(cancel: bool) {
     let (service, peer, claims, mut env, gate) = fixture();
-    env.timeout_ms = 200;
+    env.timeout_ms = if cancel { 2_000 } else { 200 };
+    let (sent, received) = oneshot::channel();
     let (_, deps) = search_deps();
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected_service = service.clone();
     let (rpc1_timed_out_tx, rpc1_timed_out_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         acknowledge_start(&mut server, &expected_service).await;
-        // RPC 1 (seq 3): Guest holds off past the 200ms deadline.
+        // The Guest must wait until the first caller has gone away.
         let frame1 = oci::read_frame(&mut server).await.unwrap();
         let session = frame1.session.clone();
         let Some(Body::Invoke(inv1)) = frame1.body else {
             panic!("expected Invoke 1");
         };
         assert_eq!(frame1.sequence, 3);
+        sent.send(()).unwrap();
         rpc1_timed_out_rx.await.unwrap();
 
         // RPC 2 (seq 4): Host must drain inv1's late HostRequest and InvokeResult
@@ -1359,11 +1388,25 @@ async fn single_rpc_timeout_keeps_connection_alive_and_isolates_late_frames() {
         timeouts: Arc::default(),
         calls: calls.clone(),
     };
-    let err1 = guest
-        .dispatch_with_verifier(env.clone(), &ctx1, |_, _, _| Ok((claims.clone(), [11; 32])))
-        .await
-        .unwrap_err();
-    assert!(matches!(err1, ActrError::DeliveryUncertain { .. }));
+    let first =
+        guest.dispatch_with_verifier(env.clone(), &ctx1, |_, _, _| Ok((claims.clone(), [11; 32])));
+    if cancel {
+        tokio::select! {
+            _ = first => panic!("dispatch finished before cancellation"),
+            res = received => res.unwrap(),
+        }
+        // Cancelling a second caller before its Invoke is sent must not
+        // forget the first caller's still outstanding reply.
+        let waiting = guest
+            .dispatch_with_verifier(env.clone(), &ctx1, |_, _, _| Ok((claims.clone(), [11; 32])));
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    } else {
+        assert!(matches!(
+            first.await,
+            Err(ActrError::DeliveryUncertain { .. })
+        ));
+    }
     assert!(guest.connection.is_some());
     assert_eq!(guest.sequence, 4);
     rpc1_timed_out_tx.send(()).unwrap();
@@ -1773,7 +1816,16 @@ async fn dropping_outer_dispatch_future_during_blocked_write_closes_connection()
 }
 
 #[tokio::test]
-async fn dropping_outer_dispatch_future_after_send_closes_connection() {
+async fn cancelling_after_authorization_withdrawal_still_closes_connection() {
+    cancel_after_auth_change(true).await;
+}
+
+#[tokio::test]
+async fn cancelling_after_measured_channel_change_still_closes_connection() {
+    cancel_after_auth_change(false).await;
+}
+
+async fn cancel_after_auth_change(revoke: bool) {
     let (service, peer, claims, mut env, gate) = fixture();
     env.timeout_ms = 5_000;
     let (client, mut server) = UnixStream::pair().unwrap();
@@ -1787,28 +1839,34 @@ async fn dropping_outer_dispatch_future_after_send_closes_connection() {
         let mut byte = [0; 1];
         assert_eq!(server.read(&mut byte).await.unwrap(), 0);
     });
-    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate)
+    let mut guest = ExternalGuest::start(client, service.clone(), vec![], gate.clone())
         .await
         .unwrap();
     let ctx = DummyContext::new(service)
         .with_request_id("one")
         .with_caller_id(peer);
+    let changed = AtomicBool::new(false);
     {
-        let dispatch = guest
-            .dispatch_with_verifier(env.clone(), &ctx, |_, _, _| Ok((claims.clone(), [11; 32])));
+        let dispatch = guest.dispatch_with_verifier(env, &ctx, |_, _, _| {
+            let binding = if changed.load(Ordering::SeqCst) {
+                [12; 32]
+            } else {
+                [11; 32]
+            };
+            Ok((claims.clone(), binding))
+        });
         tokio::pin!(dispatch);
         tokio::select! {
             _ = &mut dispatch => panic!("dispatch unexpectedly completed"),
             res = received_rx => res.unwrap(),
         }
-        // Dropping `dispatch` after Invoke was sent must close the socket.
+        if revoke {
+            gate.close().unwrap();
+        } else {
+            changed.store(true, Ordering::SeqCst);
+        }
     }
     assert!(guest.connection.is_none());
-    let err = guest
-        .dispatch_with_verifier(env, &ctx, |_, _, _| Ok((claims.clone(), [11; 32])))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ActrError::Unavailable(_)));
     server_task.await.unwrap();
 }
 
