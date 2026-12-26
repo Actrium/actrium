@@ -9,8 +9,8 @@ private enum PhoneTabNotificationContract {
 /// iPhone shell.
 ///
 /// Mirrors the macOS window's structure — a content area with page chrome and a
-/// tab switcher — relocated for iOS: the toolbar sits at the bottom (Safari
-/// style) and the tab switcher is presented over the page.
+/// tab switcher — adapted for iOS: the floating toolbar sits at the top and the
+/// tab switcher is presented over the page.
 struct PhoneMainView: View {
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
@@ -60,23 +60,23 @@ struct PhoneMainView: View {
                 } else {
                     // Web pages, Guest pages and the Library pages reached from
                     // an address (`about:bookmarks` / `about:history`) fill the
-                    // screen like Safari: content runs under the status bar and
-                    // the floating bottom controls. Only the container safe area
-                    // is ignored so keyboard avoidance still works while
-                    // editing the address.
+                    // screen like Safari: content runs under the status bar,
+                    // the floating top controls, and the home indicator. Only
+                    // the container safe area is ignored so keyboard avoidance
+                    // still works while editing the address.
                     PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
                         .id(tab.id)
                         .ignoresSafeArea(.container, edges: .all)
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             PhoneSafariToolbar(
                 tab: currentTab,
                 viewModel: viewModel,
                 onTabs: presentTabSwitcher
             )
-            // Only the start page stops above this inset, so paint it with the
+            // Only the start page stops below this inset, so paint it with the
             // workspace colour instead of leaving the window's black behind the
             // floating toolbar. Web, Guest and Library pages run behind the
             // toolbar themselves, so they stay transparent.
