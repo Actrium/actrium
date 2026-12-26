@@ -5,6 +5,7 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
+  NativeModules: { SettingsManager: { settings: { AppleLanguages: ['en-US'] } } },
   I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
@@ -48,6 +49,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   schedule = createMarkdownParseScheduler()();
   parse.mockReset();
+  renderDiagram.mockClear();
   Linking.openURL.mockClear();
 });
 
@@ -132,6 +134,51 @@ test.each([
   const { style } = tree.root.findByProps({ testID: 'supramark-diagram-receiving' }).props;
   expect(Object.assign({}, ...[style].flat()))
     .toMatchObject({ height: 240, alignSelf });
+});
+
+test('Guest Markdown replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {
+  const code = '@startuml\n!include private.puml\n@enduml';
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ type: 'diagram', engine: 'plantuml', code, fence_closed: true }],
+  });
+  renderDiagram.mockResolvedValueOnce({
+    success: false, error: { message: 'supramark_plantuml_render returned 2', details: 'native FFI' },
+  });
+  await act(async () => {
+    tree = create(<GuestMarkdown markdown={'```plantuml\n' + code + '\n```'} sourceState="complete" diagramHeight={300} diagramAlign="right" />);
+  });
+  const box = tree.root.findByProps({ testID: 'supramark-diagram-error' });
+  expect(Object.assign({}, ...[box.props.style].flat())).toMatchObject({ height: 300, alignSelf: 'flex-end' });
+  expect(box.findByType('scroll')).toBeDefined();
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('Rendering failed');
+  expect(output).not.toMatch(/private\.puml|native FFI|supramark_plantuml_render|privacy|Copy source/);
+});
+
+test.each(hosts)('%s isolates a failed Mermaid diagram from adjacent text and SVG', async (_, Host) => {
+  const code = 'flowchart LR\nA -->';
+  parse.mockResolvedValueOnce({
+    type: 'root',
+    children: [
+      ...doc('Before').children,
+      { type: 'diagram', engine: 'mermaid', code, fence_closed: true },
+      { type: 'diagram', engine: 'd2', code: 'a -> b', fence_closed: true },
+      ...doc('After').children,
+    ],
+  });
+  const svg = await import('react-native-svg');
+  svg.parse.mockReturnValueOnce({ tag: 'svg', children: [] });
+  renderDiagram.mockResolvedValueOnce({ success: false, payload: 'No native engine in tests' })
+    .mockResolvedValueOnce({ success: true, format: 'svg', payload: '<svg viewBox="0 0 10 10"><rect/></svg>' });
+  await act(async () => {
+    tree = create(<Host markdown={'```mermaid\n' + code + '\n```'} sourceState="complete" />);
+  });
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('Before');
+  expect(output).toContain('After');
+  expect(output).toContain('View source');
+  expect(output).toContain('supramark-diagram-svg');
+  expect(output).not.toContain('No native engine in tests');
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {
