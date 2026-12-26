@@ -1199,4 +1199,107 @@ struct RealmServiceBindingLifecycleTests {
         let sharedConnection = try await sharedStartup.value
         #expect(sharedConnection == "late-connection")
     }
+
+    @Test func targetCacheReusesHealthyServiceDuringStreamingAndRediscoversOnExpiryOrFailure() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var reuseCount = 0
+        var rediscoverCount = 0
+
+        // Simulate 50 rapid streaming PollResponse RPCs over 25 seconds: zero
+        // RouteCandidates rediscoveries while the target remains fresh.
+        for poll in 0..<50 {
+            let now = start.advanced(by: .milliseconds(poll * 500))
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: targetA,
+                cache: cache,
+                now: now,
+                reuse: {
+                    reuseCount += 1
+                    return targetA
+                },
+                rediscover: {
+                    rediscoverCount += 1
+                    return targetB
+                }
+            )
+            #expect(outcome.connection == targetA)
+            #expect(!outcome.rediscovered)
+        }
+        #expect(reuseCount == 50)
+        #expect(rediscoverCount == 0)
+
+        // Forced rediscovery (e.g. after ConnectionNotReady) immediately switches to targetB.
+        let forced = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            forceRediscover: true,
+            now: start.advanced(by: .seconds(2)),
+            reuse: {
+                reuseCount += 1
+                return targetA
+            },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(forced.connection == targetB)
+        #expect(forced.rediscovered)
+        #expect(rediscoverCount == 1)
+
+        // Invalidation after a peer failure forces rediscovery on the next RPC.
+        cache.invalidate(ifTarget: targetB)
+        #expect(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(5))))
+        cache.invalidate(ifTarget: targetA)
+        #expect(!cache.isFresh(for: targetA, at: start.advanced(by: .seconds(5))))
+
+        let afterInvalidation = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            now: start.advanced(by: .seconds(5)),
+            reuse: { targetA },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(afterInvalidation.connection == targetB)
+        #expect(afterInvalidation.rediscovered)
+        #expect(rediscoverCount == 2)
+
+        // After recording targetB, TTL expiry triggers a fresh discovery.
+        let refreshedAt = start.advanced(by: .seconds(5))
+        cache.recordVerified(targetB, at: refreshedAt)
+        #expect(cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(29))))
+        #expect(!cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(30))))
+
+        let afterExpiry = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetB,
+            cache: cache,
+            now: refreshedAt.advanced(by: .seconds(30)),
+            reuse: { targetB },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(afterExpiry.rediscovered)
+        #expect(rediscoverCount == 3)
+    }
+
+    @Test func targetInvalidationMatchesTransportAndSessionErrorsOnly() {
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
+            ActrBindings.ActrError.ConnectionNotReady(info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100))
+        ))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.Unavailable(msg: "peer down")))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.TimedOut))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.NotFound(msg: "missing")))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "SessionExpired")))
+        #expect(!RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "Invalid request payload")))
+    }
 }

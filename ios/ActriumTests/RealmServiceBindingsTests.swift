@@ -1,3 +1,4 @@
+import ActrBindings
 import XCTest
 @testable import Actrium
 
@@ -299,5 +300,84 @@ final class RealmServiceBindingsTests: XCTestCase {
         XCTAssertEqual(registry.badge(for: tabId, windowId: windowId), .danger)
         XCTAssertEqual(topologyNotifications, 1)
         XCTAssertEqual(queryCount, queriesAfterChange)
+    }
+
+    func testTargetCacheReusesHealthyServiceAndRediscoversOnExpiryOrFailure() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var reuseCount = 0
+        var rediscoverCount = 0
+
+        for poll in 0..<50 {
+            let now = start.advanced(by: .milliseconds(poll * 500))
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: targetA,
+                cache: cache,
+                now: now,
+                reuse: {
+                    reuseCount += 1
+                    return targetA
+                },
+                rediscover: {
+                    rediscoverCount += 1
+                    return targetB
+                }
+            )
+            XCTAssertEqual(outcome.connection, targetA)
+            XCTAssertFalse(outcome.rediscovered)
+        }
+        XCTAssertEqual(reuseCount, 50)
+        XCTAssertEqual(rediscoverCount, 0)
+
+        // Forced rediscovery immediately switches to replacement peer.
+        let forced = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            forceRediscover: true,
+            now: start.advanced(by: .seconds(2)),
+            reuse: { targetA },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        XCTAssertEqual(forced.connection, targetB)
+        XCTAssertTrue(forced.rediscovered)
+        XCTAssertEqual(rediscoverCount, 1)
+
+        // Invalidation clears matching target and forces rediscovery.
+        cache.invalidate(ifTarget: targetA)
+        let afterInvalidation = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            now: start.advanced(by: .seconds(5)),
+            reuse: { targetA },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        XCTAssertEqual(afterInvalidation.connection, targetB)
+        XCTAssertTrue(afterInvalidation.rediscovered)
+        XCTAssertEqual(rediscoverCount, 2)
+
+        // TTL expiry refreshes discovery.
+        let refreshedAt = start.advanced(by: .seconds(5))
+        cache.recordVerified(targetB, at: refreshedAt)
+        XCTAssertTrue(cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(29))))
+        XCTAssertFalse(cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(30))))
+
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
+            ActrBindings.ActrError.ConnectionNotReady(info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100))
+        ))
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.Unavailable(msg: "peer down")))
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.TimedOut))
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.NotFound(msg: "missing")))
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "SessionExpired")))
+        XCTAssertFalse(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "Invalid request payload")))
     }
 }
