@@ -922,3 +922,21 @@ test('macOS keeps the initial batch attached and clips rows only for longer hist
     await history.close();
   }
 });
+
+test('forwards host scroll ownership to native Guest rows and data lists', async () => {
+  for (const tree of [
+    (enabled: boolean) => <FlatList rowIds={['a']} renderedRowIds={[]} onRenderRows={() => {}}
+      scrollEnabled={enabled} />,
+    (enabled: boolean) => <FlatList data={['a']} renderItem={() => null} scrollEnabled={enabled} />,
+  ]) {
+    let list: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => { list = create(tree(false)); });
+      expect(list!.root.findByType(nativeListTag).props.scrollEnabled).toBe(false);
+      await act(async () => { list!.update(tree(true)); });
+      expect(list!.root.findByType(nativeListTag).props.scrollEnabled).toBe(true);
+    } finally {
+      await act(async () => { list?.unmount(); });
+    }
+  }
+});
