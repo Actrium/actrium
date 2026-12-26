@@ -8,7 +8,7 @@ import { FlatList } from './flat-list';
 const ids = Array.from({ length: 100 }, (_, i) => String(i));
 
 async function history(rendered = ids.slice(-12)) {
-  const original = { requestAnimationFrame, cancelAnimationFrame };
+  const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
   const os = Platform.OS;
   Object.assign(Platform, { OS: 'windows' });
   const frames = new Map<number, FrameRequestCallback>();
@@ -66,7 +66,10 @@ async function history(rendered = ids.slice(-12)) {
   const close = async () => {
     await act(async () => list?.unmount());
     Object.assign(Platform, { OS: os });
-    Object.assign(globalThis, original);
+    if (requestAnimationFrame === undefined) Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+    else globalThis.requestAnimationFrame = requestAnimationFrame;
+    if (cancelAnimationFrame === undefined) Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
+    else globalThis.cancelAnimationFrame = cancelAnimationFrame;
   };
   try {
     await act(async () => {
@@ -162,6 +165,35 @@ test('Windows wheel beats queued streaming growth, and explicit return resumes f
     await h.flush();
     expect(h.end.mock.calls.length).toBeGreaterThan(resumed);
     expect(h.initial).toHaveBeenCalledTimes(1);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Windows resumes following when the Guest re-enables scrollToEndOnLayout without a jump', async () => {
+  const h = await history();
+  try {
+    const initial = h.end.mock.calls.length;
+    await act(async () => h.scroll(3600));
+    await h.flush();
+    const rows = [...h.requests.at(-1)!, '99'];
+    await h.update(rows, false);
+    await h.flush();
+    expect(h.end).toHaveBeenCalledTimes(initial);
+
+    await h.update(rows, true);
+    await act(async () => h.content(18180));
+    await h.flush();
+    expect(h.end).toHaveBeenCalledTimes(initial + 1);
+    expect(h.requests.at(-1)).toContain('99');
+
+    // A streaming render with the same flag must still respect a later wheel tick.
+    await act(async () => h.scroll(17820, 18180));
+    await act(async () => h.scroll(3600, 18180));
+    await h.update(rows, true);
+    await act(async () => h.content(18360));
+    await h.flush();
+    expect(h.end).toHaveBeenCalledTimes(initial + 1);
   } finally {
     await h.close();
   }

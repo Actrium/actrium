@@ -1023,6 +1023,10 @@ function useWindowsNavigation(
     size.scrolledAway = !atEnd;
     refresh();
   };
+  // A streaming render with the same setting must preserve a pending wheel scroll.
+  React.useLayoutEffect(() => {
+    if (props.scrollToEndOnLayout) size.scrolledAway = false;
+  }, [props.scrollToEndOnLayout, size]);
   React.useLayoutEffect(() => {
     if (!ids.length) {
       state.previous = undefined;
