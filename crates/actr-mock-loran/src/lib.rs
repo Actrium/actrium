@@ -55,8 +55,11 @@ pub struct MockLoranServer {
     relay_discovery_requests: Arc<AtomicU32>,
 }
 
-struct RelayFrameObserver(Arc<AtomicU32>);
+struct RelayFrameObserver(Arc<AtomicU32>, Arc<MockState>);
 impl loran_relay::Observer for RelayFrameObserver {
+    fn connected(&self) {
+        self.1.relay_sockets.fetch_add(1, Ordering::Relaxed);
+    }
     fn received_frame(&self) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
@@ -119,7 +122,7 @@ impl MockLoranServer {
                 Default::default(),
                 Arc::new(relay::RelayAuth(state.clone())),
                 cancel.child_token(),
-                Arc::new(RelayFrameObserver(relay_frames.clone())),
+                Arc::new(RelayFrameObserver(relay_frames.clone(), state.clone())),
             )
             .map_err(anyhow::Error::msg)?;
             let advertised = relay_discovery_enabled.clone();
@@ -221,6 +224,14 @@ impl MockLoranServer {
         self.relay
             .as_ref()
             .map_or(0, |relay| relay.connection_count())
+    }
+
+    pub fn relay_identity_requests(&self) -> u32 {
+        self.state.relay_identity_requests.load(Ordering::Relaxed)
+    }
+
+    pub fn relay_sockets_opened(&self) -> u32 {
+        self.state.relay_sockets.load(Ordering::Relaxed)
     }
 
     pub fn relay_frame_count(&self) -> u32 {

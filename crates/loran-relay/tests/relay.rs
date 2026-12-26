@@ -505,3 +505,235 @@ async fn live_expiry_and_missing_hello_release_admission_slots() {
     server.cancel.cancel();
     assert!(matches!(message(&mut replacement).await, Message::Close(_)));
 }
+
+struct RenewalAuth(SystemTime);
+
+#[async_trait]
+impl Authenticator for RenewalAuth {
+    async fn authenticate(&self, endpoint: &str, token: &str) -> Result<Principal, AuthError> {
+        let mut principal = TestAuth
+            .authenticate(endpoint, &format!("realm:{endpoint}"))
+            .await?;
+        let seconds = match token {
+            "initial" => 2,
+            "refresh" => 5,
+            "new-client" => {
+                principal.metadata = "different client key".into();
+                8
+            }
+            "new-policy" => {
+                principal.authorization_context = "different type".into();
+                8
+            }
+            _ => return Err(AuthError),
+        };
+        principal.expires_at = Some(self.0 + Duration::from_secs(seconds));
+        Ok(principal)
+    }
+}
+
+async fn rotating_socket(server: &Server, endpoint: &str) -> (Socket, u64) {
+    let mut request = server.url.as_str().into_client_request().unwrap();
+    let protocol = loran_relay_protocol::ROTATING_SUBPROTOCOL;
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("{protocol}, {SUBPROTOCOL}").parse().unwrap(),
+    );
+    let (mut socket, response) = connect_async(request).await.unwrap();
+    assert_eq!(response.headers()["sec-websocket-protocol"], protocol);
+    control(
+        &mut socket,
+        ClientControl::Hello {
+            endpoint: endpoint.into(),
+            token: "initial".into(),
+        },
+    )
+    .await;
+    let ServerControl::Welcome { session } = read(&mut socket).await else {
+        panic!("expected welcome")
+    };
+    (socket, session)
+}
+
+#[tokio::test]
+async fn renewal_preserves_session_and_rejects_replay_or_changed_principal() {
+    let server = Server::with_auth(
+        RelayLimits::default(),
+        Arc::new(RenewalAuth(SystemTime::now())),
+    )
+    .await;
+    for rejected in ["refresh", "new-client", "new-policy", "invalid"] {
+        let (mut socket, session) = rotating_socket(&server, "alice").await;
+        control(
+            &mut socket,
+            ClientControl::Renew {
+                token: "refresh".into(),
+            },
+        )
+        .await;
+        assert_eq!(read(&mut socket).await, ServerControl::Renewed { session });
+        control(
+            &mut socket,
+            ClientControl::Renew {
+                token: rejected.into(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(message(&mut socket).await, Message::Close(Some(frame)) if u16::from(frame.code)==1008)
+        );
+    }
+}
+
+#[tokio::test]
+async fn v1_peer_gets_no_rotation_frames_on_a_mixed_pair() {
+    let server = Server::new(RelayLimits::default()).await;
+    let mut old = server.login("bob", "realm").await;
+    let mut request = server.url.as_str().into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        loran_relay_protocol::ROTATING_SUBPROTOCOL.parse().unwrap(),
+    );
+    let (mut new, _) = connect_async(request).await.unwrap();
+    control(
+        &mut new,
+        ClientControl::Hello {
+            endpoint: "alice".into(),
+            token: "realm:alice".into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        read(&mut new).await,
+        ServerControl::Welcome { .. }
+    ));
+    let id = open(&mut new, &mut old, "bob").await;
+    let frame = Message::Binary(encode_data(id, b"mixed").unwrap());
+    new.send(frame.clone()).await.unwrap();
+    assert_eq!(message(&mut old).await, frame);
+    old.send(frame.clone()).await.unwrap();
+    assert_eq!(message(&mut new).await, frame);
+}
+
+struct DelayedRefresh {
+    issuer: RenewalAuth,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    revoked: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl Authenticator for DelayedRefresh {
+    async fn authenticate(&self, endpoint: &str, token: &str) -> Result<Principal, AuthError> {
+        if token == "refresh" {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        self.issuer.authenticate(endpoint, token).await
+    }
+    async fn authorize_pair(&self, source: &Principal, target: &Principal) -> bool {
+        source.endpoint == "alice"
+            && target.endpoint == "bob"
+            && !self.revoked.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[tokio::test]
+async fn pending_renewal_keeps_routing_and_rechecks_directional_acl() {
+    let auth = Arc::new(DelayedRefresh {
+        issuer: RenewalAuth(SystemTime::now()),
+        started: Default::default(),
+        release: Default::default(),
+        revoked: Default::default(),
+    });
+    let server = Server::with_auth(RelayLimits::default(), auth.clone()).await;
+    let (mut a, _) = rotating_socket(&server, "alice").await;
+    let (mut b, session) = rotating_socket(&server, "bob").await;
+    let channel = open(&mut a, &mut b, "bob").await;
+    assert_eq!(read(&mut a).await, ServerControl::Rotatable { channel });
+    assert_eq!(read(&mut b).await, ServerControl::Rotatable { channel });
+    control(
+        &mut b,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), auth.started.notified())
+        .await
+        .unwrap();
+    let frame = Message::Binary(encode_data(channel, b"pending").unwrap());
+    b.send(frame.clone()).await.unwrap();
+    assert_eq!(message(&mut a).await, frame);
+    a.send(frame.clone()).await.unwrap();
+    assert_eq!(message(&mut b).await, frame);
+    auth.revoked
+        .store(true, std::sync::atomic::Ordering::Release);
+    auth.release.notify_one();
+    for socket in [&mut a, &mut b] {
+        assert!(
+            matches!(read(socket).await, ServerControl::Closed {channel: id,reason: CloseReason::Rejected,..} if id==channel)
+        );
+    }
+    assert_eq!(read(&mut b).await, ServerControl::Renewed { session });
+}
+
+#[tokio::test]
+async fn v1_client_cannot_renew_and_duplicate_concurrent_renew_is_rejected() {
+    let auth = Arc::new(DelayedRefresh {
+        issuer: RenewalAuth(SystemTime::now()),
+        started: Default::default(),
+        release: Default::default(),
+        revoked: Default::default(),
+    });
+    let server = Server::with_auth(RelayLimits::default(), auth.clone()).await;
+
+    // 1. A v1 socket sending Renew must be closed with protocol error (1002).
+    let mut v1 = server.socket().await;
+    control(
+        &mut v1,
+        ClientControl::Hello {
+            endpoint: "alice".into(),
+            token: "initial".into(),
+        },
+    )
+    .await;
+    assert!(matches!(read(&mut v1).await, ServerControl::Welcome { .. }));
+    control(
+        &mut v1,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    let Message::Close(Some(frame)) = message(&mut v1).await else {
+        panic!("expected close frame for unsolicited v1 Renew");
+    };
+    assert_eq!(u16::from(frame.code), 1002);
+
+    // 2. A v2 socket sending a second Renew while one is still in flight must
+    //    be closed with protocol error (1002).
+    let (mut v2, _) = rotating_socket(&server, "bob").await;
+    control(
+        &mut v2,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), auth.started.notified())
+        .await
+        .unwrap();
+    control(
+        &mut v2,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    let Message::Close(Some(frame)) = message(&mut v2).await else {
+        panic!("expected close frame for duplicate concurrent Renew");
+    };
+    assert_eq!(u16::from(frame.code), 1002);
+    auth.release.notify_one();
+}

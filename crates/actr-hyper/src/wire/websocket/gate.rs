@@ -324,10 +324,11 @@ impl WebSocketGate {
                 .remove_if(peer, |_, (current, _, _)| Arc::ptr_eq(current, &sink));
             return Ok(false);
         }
-        let can_send = || {
-            secure
-                .verified_peer()
-                .is_some_and(|current| expected.is_none_or(|expected| expected == current.as_ref()))
+        // A delayed reply can cross several authenticated rotations, but it
+        // must never follow a replacement physical relay channel.
+        let can_send = || match expected {
+            Some(ingress) => secure.accepts_pinned_channel(ingress),
+            None => secure.is_io_sendable(),
         };
         if !can_send() {
             return Ok(false);

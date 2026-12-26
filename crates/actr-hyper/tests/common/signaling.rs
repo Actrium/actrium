@@ -37,6 +37,18 @@ impl TestSignalingServer {
         self.controlled().relay_connection_count()
     }
 
+    pub fn relay_identity_requests(&self) -> u32 {
+        self.controlled().relay_identity_requests()
+    }
+
+    pub fn relay_sockets_opened(&self) -> u32 {
+        self.controlled().relay_sockets_opened()
+    }
+
+    pub fn resume_relay_enrollment(&self) {
+        self.controlled().resume_relay_enrollment()
+    }
+
     pub fn set_relay_discovery_enabled(&self, enabled: bool) {
         self.controlled().set_relay_discovery_enabled(enabled);
     }

@@ -327,8 +327,16 @@ impl DestTransport {
         let matches_channel = |wire: &dyn WireHandle| {
             pin.is_none_or(|p| p.check(wire.verified_peer_context()).is_ok())
                 && bound_channel.as_ref().is_none_or(|channel| {
-                    wire.verified_peer_context()
-                        .is_some_and(|context| &context.channel_id == channel)
+                    wire.verified_peer_context().is_some_and(|context| {
+                        &context.channel_id == channel
+                            // A signed relay message may have queued behind
+                            // the rotation barrier. Only the same verified
+                            // lineage and a still-valid ancestor can carry it.
+                            || (context.transport_kind == "relay"
+                                && context.resolve_unexpired_in_channel_ancestor(
+                                    channel, crate::wire::relay::now_secs()
+                                ).is_some())
+                    })
                 })
         };
         let mut reliable = if payload_type == PayloadType::StreamReliable {

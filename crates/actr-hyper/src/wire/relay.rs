@@ -1,6 +1,9 @@
 //! Outbound peer relay adapter. Business identities and rotating credentials
 //! are mapped here, outside the application-independent relay crates.
 
+#[path = "relay_rotation.rs"]
+mod rotation;
+
 use super::websocket::{WebSocketConnection, WebSocketGate};
 use crate::timer;
 use crate::{
@@ -21,8 +24,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use loran_relay_protocol::{
-    ClientControl, MAX_CONTROL_BYTES, RelayDiscovery, SUBPROTOCOL, ServerControl, decode_data,
-    encode_data,
+    ClientControl, MAX_CONTROL_BYTES, ROTATING_SUBPROTOCOL, RelayDiscovery, SUBPROTOCOL,
+    ServerControl, decode_data, encode_data,
 };
 use sha2::Digest as _;
 use std::{
@@ -64,8 +67,7 @@ const CLOSE_QUEUE_SLOTS: usize = 512;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Remaining certificate lifetime at which the WSS relay socket exits its read
-/// loop so the reconnect loop opens a freshly authenticated socket.
+/// Maximum renewal margin for v2. A legacy relay requires a reconnect.
 pub(crate) const RELAY_SOCKET_ROTATION_MARGIN_SECS: u64 = 30;
 /// Maximum remaining certificate lifetime at which WebRTC initiates proactive
 /// channel credential rotation (`channel_rotation_delay`).
@@ -144,7 +146,7 @@ impl RelayChannelLive {
     fn is_current(&self, context: &VerifiedPeerContext) -> bool {
         self.current.load(Ordering::Acquire)
             && !self.cancel.is_cancelled()
-            && self.secure.verified_peer().as_deref() == Some(context)
+            && self.secure.accepts_pinned_channel(context)
     }
 
     fn retire(&self) {
@@ -297,7 +299,7 @@ struct Transport {
     pending_closes: Arc<std::sync::Mutex<HashSet<u64>>>,
     encryption_budget: Arc<Semaphore>,
     cancel: CancellationToken,
-    actr_identity: Arc<ActrChannelIdentity>,
+    actr_identity: watch::Sender<Arc<ActrChannelIdentity>>,
 }
 
 impl Transport {
@@ -429,6 +431,8 @@ impl Drop for PendingGuard {
     }
 }
 struct Channel {
+    actr_front: bool,
+    rotation: Mutex<rotation::Rotation>,
     security: Arc<Mutex<SecureSession>>,
     transport: Transport,
     live: Arc<RelayChannelLive>,
@@ -486,7 +490,9 @@ impl RelayPinnedSender {
 
     pub(super) fn can_register(&self, context: &VerifiedPeerContext) -> bool {
         context.transport_kind == "relay"
-            && context.channel_id == self.channel.to_string()
+            && (context.channel_id == self.channel.to_string()
+                || context.channel_id
+                    == rotation::logical_id(self.channel, &context.transcript_digest))
             && self.live.is_current(context)
     }
 
@@ -511,11 +517,14 @@ impl RelayPinnedSender {
             encrypted: false,
             completed: false,
         };
-        let expiry_ms = pin.not_after_ms.min(
-            pin.channel
-                .peer_credential_expires_at_epoch_secs
-                .saturating_mul(1000),
-        );
+        // RpcPin checks the live certificate on each physical submission.
+        // A continuation can legitimately outlive the original certificate.
+        let expiry_ms = self.live.secure.verified_peer().map_or(0, |live| {
+            pin.not_after_ms.min(
+                live.peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1000),
+            )
+        });
         // Keep even an unexpectedly distant timestamp representable by the
         // platform monotonic clock. This cap can only shorten authorization.
         let expiry_wait =
@@ -566,14 +575,18 @@ impl RelayPinnedSender {
             queued.check()?;
             let mut security = self.security.lock().await;
             let verified = security.verified_actr().cloned().ok_or_else(closed)?;
-            let current = verified_peer_context(
+            let live = self.live.secure.verified_peer().ok_or_else(closed)?;
+            let mut current = verified_peer_context(
                 pin.channel.local_actr_id.clone(),
                 pin.channel.peer_actr_id.clone(),
-                &pin.channel.channel_id,
-                pin.channel.channel_generation,
+                &self.channel.to_string(),
+                live.channel_generation,
                 verified,
             )?;
-            if current != *pin.channel {
+            if live.channel_id != self.channel.to_string() {
+                current.channel_id = rotation::logical_id(self.channel, &current.transcript_digest);
+            }
+            if current != *live || !self.live.secure.accepts_pinned_channel(&pin.channel) {
                 return Err(NetworkError::SecureChannelNotReady(
                     "Noise session no longer matches the pinned context".into(),
                 ));
@@ -914,10 +927,8 @@ impl RelayClient {
             if self.shutdown.is_cancelled() {
                 break;
             }
-            readiness.borrow_and_update();
-            if self.session.phase().await
-                == crate::lifecycle::session_state::SessionPhase::RealmUnavailable
-            {
+            let admitted = *readiness.borrow_and_update();
+            if admitted.phase != crate::lifecycle::session_state::SessionPhase::Active {
                 self.status.send_replace(Status::Disabled);
                 self.clear().await;
                 tokio::select! {
@@ -937,7 +948,14 @@ impl RelayClient {
                     Err(error) => Err(error),
                 }
             };
-            let result = tokio::select! { _ = self.shutdown.cancelled() => break, result = attempt => result };
+            // A hard rebind also interrupts an in-flight enrollment, handshake,
+            // or writer wait. Do not let a late ack republish the retired generation.
+            let result = tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => break,
+                _ = readiness.wait_for(|current| *current != admitted) => Err(closed()),
+                result = attempt => result,
+            };
             if self.session.phase().await
                 == crate::lifecycle::session_state::SessionPhase::RealmUnavailable
             {
@@ -980,7 +998,7 @@ impl RelayClient {
         let generation = snapshot.generation;
         let initial_token = snapshot.credential.encode_to_vec();
         let expires_at = snapshot.credential_expires_at.seconds;
-        let (socket, identity, actr_identity) = {
+        let (socket, identity, actr_identity, rotating, session) = {
             use tracing::Instrument;
             let connect_span = tracing::info_span!("relay.connect", endpoint = %endpoint);
             async {
@@ -988,9 +1006,12 @@ impl RelayClient {
                     .certified_identity(&endpoint, &snapshot.renewal_token)
                     .await?;
                 let mut request = url.into_client_request()?;
-                request
-                    .headers_mut()
-                    .insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
+                request.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    format!("{ROTATING_SUBPROTOCOL}, {SUBPROTOCOL}")
+                        .parse()
+                        .unwrap(),
+                );
                 crate::wire::webrtc::trace::inject_span_context_to_ws_request(
                     &tracing::Span::current(),
                     &mut request,
@@ -1011,17 +1032,22 @@ impl RelayClient {
                 )
                 .await
                 .map_err(|_| closed())??;
-                if response
+                let rotating = response
                     .headers()
                     .get("sec-websocket-protocol")
-                    .is_none_or(|header| header != SUBPROTOCOL)
+                    .is_some_and(|p| p == ROTATING_SUBPROTOCOL);
+                if !rotating
+                    && response
+                        .headers()
+                        .get("sec-websocket-protocol")
+                        .is_none_or(|header| header != SUBPROTOCOL)
                 {
                     return Err(NetworkError::ConnectionError(
                         "Relay subprotocol not negotiated".into(),
                     ));
                 }
                 let hello = ClientControl::Hello {
-                    endpoint,
+                    endpoint: endpoint.clone(),
                     token: STANDARD.encode(
                         serde_json::to_vec(&identity.relay_credential()).map_err(|_| closed())?,
                     ),
@@ -1041,13 +1067,10 @@ impl RelayClient {
                 let Message::Text(text) = welcome else {
                     return Err(closed());
                 };
-                if !matches!(
-                    serde_json::from_str::<ServerControl>(&text),
-                    Ok(ServerControl::Welcome { .. })
-                ) {
+                let Ok(ServerControl::Welcome { session }) = serde_json::from_str(&text) else {
                     return Err(closed());
-                }
-                Ok::<_, NetworkError>((socket, identity, actr_identity))
+                };
+                Ok::<_, NetworkError>((socket, identity, actr_identity, rotating, session))
             }
             .instrument(connect_span)
             .await?
@@ -1056,6 +1079,11 @@ impl RelayClient {
         let (tx, mut rx) = mpsc::channel::<Outgoing>(OUTGOING_QUEUE_SLOTS + CLOSE_QUEUE_SLOTS);
         let cancel = self.shutdown.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
+        let routing_expires = identity.expires_at;
+        let actr_expires = actr_identity.expires_at();
+        let expires = routing_expires.min(actr_expires);
+        drop(identity);
+        let mut admission = rotation::Admission::new(session, routing_expires, actr_expires);
         let transport = Transport {
             tx,
             budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
@@ -1064,7 +1092,7 @@ impl RelayClient {
             pending_closes: Arc::new(std::sync::Mutex::new(HashSet::new())),
             encryption_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
             cancel: cancel.clone(),
-            actr_identity,
+            actr_identity: watch::channel(actr_identity).0,
         };
         let writer_cancel = cancel.clone();
         let writer = tokio::spawn(async move {
@@ -1099,28 +1127,44 @@ impl RelayClient {
         let result = loop {
             tokio::select! {
                 _ = cancel.cancelled() => break Ok(()),
+                pair = admission.enrolled() => {
+                    if !self.session.is_current_generation(generation).await { break Err(closed()); }
+                    if let Err(err) = admission.submit(pair, &transport).await { break Err(err); }
+                }
                 _ = identity_check.tick() => {
                     let current = self.session.snapshot().await;
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-                    if identity.expires_at.min(transport.actr_identity.expires_at())
-                        <= now_secs() + RELAY_SOCKET_ROTATION_MARGIN_SECS
-                    {
+                    if current.generation != generation || current.actr_id != snapshot.actr_id
+                        || self.session.phase().await == crate::lifecycle::session_state::SessionPhase::RealmUnavailable {
+                        break Err(closed());
+                    }
+                    if rotating {
+                        if let Err(err) = admission.poll(self, &endpoint) { break Err(err); }
+                    } else if expires <= now_secs() + RELAY_SOCKET_ROTATION_MARGIN_SECS
+                        || (expires_at.saturating_sub(now_secs() as i64) < 30 && current.credential.encode_to_vec() != initial_token) {
                         break Ok(());
                     }
-                    let expired: Vec<_> = self.channels.read().await.iter().filter_map(|(id, entry)| {
+                    let channels: Vec<_> = self.channels.read().await.iter().map(|(id, entry)| (*id, entry.clone())).collect();
+                    for (id, entry) in channels {
                         let expired = if *entry.ready.borrow() {
-                            !entry.conn.secure_cell().is_io_sendable()
+                            !entry.live.secure.is_io_sendable() || entry.rotation.lock().await.tick(id, &entry).await.is_err()
                         } else {
                             entry.created.elapsed() > Duration::from_secs(10)
                         };
-                        expired.then_some(*id)
-                    }).collect();
-                    for id in expired { self.close_channel(id).await; transport.try_close(id); }
-                    if current.generation != generation || (expires_at.saturating_sub(now) < 30 && current.credential.encode_to_vec() != initial_token) { break Ok(()); }
+                        if expired { self.close_channel(id).await; transport.try_close(id); }
+                    }
                 }
                 message = stream.next() => match message {
                     Some(Ok(Message::Text(text))) if text.len() <= MAX_CONTROL_BYTES => {
                         match serde_json::from_str::<ServerControl>(&text) {
+                            Ok(ServerControl::Renewed { session }) if rotating => {
+                                if !self.session.is_current_generation(generation).await { break Err(closed()); }
+                                if let Err(err) = admission.acknowledge(session, &transport) { break Err(err); }
+                            }
+                            Ok(ServerControl::Rotatable { channel }) if rotating => {
+                                if let Some(entry) = self.channels.read().await.get(&channel).cloned() {
+                                    entry.rotation.lock().await.enabled = true;
+                                }
+                            }
                             Ok(control) => if let Err(error) = self.handle_control(control, &transport).await { break Err(error); },
                             Err(_) => break Err(NetworkError::DeserializationError("Malformed relay control".into())),
                         }
@@ -1174,13 +1218,13 @@ impl RelayClient {
                 "Relay peer identity mismatch".into(),
             ));
         }
-        let identity = &transport.actr_identity;
+        let identity = transport.actr_identity.borrow().clone();
         let local = ActrId::from_string_repr(&identity.claims().actr_id).map_err(|_| closed())?;
         let channel_id = channel.to_string();
         let session = if actr_front {
-            ActrChannelSession::new_front(identity, &endpoint, &channel_id, now_secs())
+            ActrChannelSession::new_front(&identity, &endpoint, &channel_id, now_secs())
         } else {
-            ActrChannelSession::new_service(identity, &endpoint, &channel_id, now_secs())
+            ActrChannelSession::new_service(&identity, &endpoint, &channel_id, now_secs())
         }
         .map_err(secure_error)?;
         let security = Arc::new(Mutex::new(session.into_inner()));
@@ -1265,6 +1309,8 @@ impl RelayClient {
             cancel: cancel.clone(),
         });
         let entry = Arc::new(Channel {
+            actr_front,
+            rotation: Mutex::default(),
             security,
             transport: transport.clone(),
             live,
@@ -1436,7 +1482,9 @@ impl RelayClient {
                 }
             }
             ServerControl::Error { request: None, .. } => {}
-            ServerControl::Welcome { .. } => {
+            ServerControl::Renewed { .. }
+            | ServerControl::Rotatable { .. }
+            | ServerControl::Welcome { .. } => {
                 return Err(NetworkError::DeserializationError(
                     "Unexpected relay welcome".into(),
                 ));
@@ -1472,6 +1520,7 @@ impl RelayClient {
                 active.remove(&entry.peer);
             }
         }
+        entry.rotation.lock().await.clear();
         entry.security.lock().await.close();
         entry.receive_permits.lock().await.clear();
         let mut peers = self.peers.write().await;
@@ -1678,9 +1727,15 @@ impl WireHandle for RelayWire {
             ));
         }
         let connection = self.connection.read().unwrap().clone().ok_or_else(closed)?;
-        let id = channel.channel_id.parse::<u64>().map_err(|_| {
-            NetworkError::SecureChannelNotReady("Invalid pinned relay channel ID".into())
-        })?;
+        let id = channel
+            .channel_id
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .parse::<u64>()
+            .map_err(|_| {
+                NetworkError::SecureChannelNotReady("Invalid pinned relay channel ID".into())
+            })?;
         let entry = self
             .client
             .channels
@@ -1884,7 +1939,21 @@ impl RelayClient {
         endpoint: &str,
         _proof: &[u8],
     ) -> NetworkResult<(Arc<LocalIdentity>, Arc<ActrChannelIdentity>)> {
+        self.certified_identity_after(endpoint, None).await
+    }
+
+    async fn certified_identity_after(
+        &self,
+        endpoint: &str,
+        after: Option<(u64, u64)>,
+    ) -> NetworkResult<(Arc<LocalIdentity>, Arc<ActrChannelIdentity>)> {
         let _enrollment = self.enrollment.lock().await;
+        // A WebRTC refresh can satisfy a later relay renewal even with a
+        // shortened TTL. Never return the certificate we're replacing.
+        let (routing_after, actr_after) = after.unwrap_or_else(|| {
+            let fresh = now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS;
+            (fresh, fresh)
+        });
         let storage_root = self.actr_storage_root.as_ref().ok_or_else(closed)?;
         for attempt in 0..2u8 {
             if self.session.phase().await
@@ -1912,8 +1981,7 @@ impl RelayClient {
                 .await
                 .as_ref()
                 .filter(|identity| {
-                    identity.endpoint == endpoint
-                        && identity.expires_at > now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS
+                    identity.endpoint == endpoint && identity.expires_at > routing_after
                 })
                 .cloned()
             {
@@ -1925,8 +1993,7 @@ impl RelayClient {
                     .filter(|actr| {
                         actr.claims().actr_credential_digest == credential_digest
                             && actr.claims().actr_state_digest == state_digest
-                            && actr.expires_at()
-                                > now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS
+                            && actr.expires_at() > actr_after
                     })
                     .cloned()
                 {
@@ -2264,6 +2331,14 @@ impl RelayClient {
         }
         if let Some(application) = received.application {
             let mut permits = std::mem::take(&mut *entry.receive_permits.lock().await);
+            if application.first().is_some_and(|tag| *tag > 3) {
+                return entry
+                    .rotation
+                    .lock()
+                    .await
+                    .receive(self, id, &entry, &application)
+                    .await;
+            }
             if application.len() < 5
                 || application[0] > 3
                 || u32::from_be_bytes(application[1..5].try_into().unwrap()) as usize
