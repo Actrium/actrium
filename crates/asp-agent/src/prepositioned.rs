@@ -12,12 +12,24 @@ use std::{cell::RefCell, io::Read};
 
 pub(super) const ROOT: &str = "/data/actr/packages";
 
-pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
-    check_filename(&request.filename)?;
-    let file = open_resource(root, &request.filename)?;
+fn inspection_archive(root: &Path, name: &str) -> Result<(OciArchive, u64)> {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = actr_pack::oci::verity::directory() {
+        return Ok(actr_pack::oci::verity::open_cached(
+            &dir,
+            name,
+            Default::default(),
+        )?);
+    }
+    let file = open_resource(root, name)?;
     let size = file.metadata()?.len();
     ensure!(size <= actr_pack::MAX_ARCHIVE_BYTES, "oversized archive");
-    let archive = OciArchive::snapshot(file, Default::default())?;
+    Ok((OciArchive::snapshot(file, Default::default())?, size))
+}
+
+pub(super) fn inspect(root: &Path, request: &Inspection) -> Result<Metadata> {
+    check_filename(&request.filename)?;
+    let (archive, size) = inspection_archive(root, &request.filename)?;
     let header = archive.metadata();
     let manifest = String::from_utf8(header.manifest_raw.clone())?;
     let signature = STANDARD.encode(&header.signature_raw);
@@ -117,15 +129,15 @@ pub(super) async fn probe(client: Client, endpoint: Url, template: Option<PathBu
     Ok(())
 }
 
-// Snapshot from a no-follow descriptor before verifying. The runtime reopens
-// only this private copy, never the operator's mutable filename.
+// Mutable packages need a private snapshot. Only a kernel-sealed package
+// from the protected directory can be shared across workload restarts.
 pub(super) fn stage(
     root: &Path,
     state: &Path,
     filename: &str,
     deployment: &Deployment,
     limit: u64,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Option<asp_protocol::artifact::NetworkGrants>)> {
     check_filename(filename)?;
     let artifact = &deployment.package.service;
     validate_digest(&artifact.sha256)?;
@@ -133,6 +145,23 @@ pub(super) fn stage(
         deployment.package.profile == CONTAINER_PROFILE,
         "expected a local OCI package"
     );
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = actr_pack::oci::verity::directory() {
+        let limits = actr_pack::oci::OciLimits {
+            archive_bytes: limit,
+            ..Default::default()
+        };
+        let (archive, _) = actr_pack::oci::verity::open_cached(&dir, filename, limits)?;
+        let verified = asp_protocol::artifact::verify_oci_artifact(archive, artifact)?;
+        // Resolve grants from the verified snapshot, not a freshly opened path.
+        let grants = asp_protocol::artifact::grants_from_manifest(
+            verified.manifest(),
+            verified.privacy_contract()?.as_ref(),
+            &deployment.workload_config,
+            &artifact.sha256,
+        )?;
+        return Ok((dir.join(filename), Some(grants)));
+    }
     let source = open_resource(root, filename).context("local package missing or unsafe")?;
     let size = source.metadata()?.len();
     ensure!(
@@ -147,5 +176,5 @@ pub(super) fn stage(
     verify_artifact(copy.path(), artifact, Some(CONTAINER_PROFILE))?;
     let path = state.join(format!("local-{}.actr", artifact.sha256));
     copy.persist(&path)?;
-    Ok(path)
+    Ok((path, None))
 }

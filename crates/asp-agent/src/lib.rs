@@ -68,6 +68,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Fully verify an fs-verity-sealed local OCI release and emit its admission receipt.
+    #[cfg(target_os = "linux")]
+    AdmitVerity {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        filename: String,
+        /// SHA-256 of the complete signed ZIP, supplied by the operator.
+        #[arg(long)]
+        sha256: String,
+        /// Trusted Publisher Ed25519 public key (standard base64).
+        #[arg(long)]
+        public_key: String,
+    },
     Run {
         #[arg(long)]
         config: PathBuf,
@@ -387,6 +401,31 @@ pub async fn cli() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     match Cli::parse().command {
+        #[cfg(target_os = "linux")]
+        Mode::AdmitVerity {
+            directory,
+            filename,
+            sha256,
+            public_key,
+        } => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            asp_protocol::prepositioned::check_filename(&filename)?;
+            validate_digest(&sha256)?;
+            let mut expected = [0; 32];
+            hex::decode_to_slice(sha256, &mut expected)?;
+            let public = STANDARD
+                .decode(public_key)?
+                .try_into()
+                .map_err(|_| anyhow!("invalid Publisher key length"))?;
+            let receipt = actr_pack::oci::verity::admit(
+                &directory,
+                &filename,
+                &ed25519_dalek::VerifyingKey::from_bytes(&public)?,
+                expected,
+            )?;
+            println!("{receipt}");
+            Ok(())
+        }
         Mode::Run { config } => run(toml::from_str(&fs::read_to_string(config)?)?).await,
         Mode::Workload {
             deployment,
@@ -2740,7 +2779,7 @@ async fn workload(
         local == deployment.pool_package_file.is_some(),
         "missing or unexpected local package binding"
     );
-    let package_path = if let Some(filename) = &deployment.pool_package_file {
+    let (package_path, cached_grants) = if let Some(filename) = &deployment.pool_package_file {
         ensure!(
             deployment.service_href.ends_with(&format!(
                 "{}{}",
@@ -2757,7 +2796,7 @@ async fn workload(
             service_limit,
         )?
     } else {
-        cache_package_with_trust(
+        let path = cache_package_with_trust(
             PackageDownloadTrust {
                 client: None,
                 asp_origin: asp_url.as_deref(),
@@ -2769,14 +2808,20 @@ async fn workload(
             service_limit,
             PACKAGE_DOWNLOAD_TIMEOUT,
         )
-        .await?
+        .await?;
+        (path, None)
     };
     let (stun, turn): (Vec<_>, Vec<_>) = deployment
         .ice_urls
         .iter()
         .partition(|url| url.starts_with("stun"));
+    let runtime_path = if cached_grants.is_some() {
+        package_path.as_path()
+    } else {
+        package_path.strip_prefix(state)?
+    };
     let mut config = json!({
-        "edition":1, "package":{"path":package_path.strip_prefix(state)?},
+        "edition":1, "package":{"path":runtime_path},
         "deployment":{"realm":deployment.realm},
         "issuer_endpoint":{"url":deployment.issuer}, "signaling":{"url":deployment.signaling},
         "webrtc":{"stun_urls":stun,"turn_urls":turn},
@@ -2815,11 +2860,14 @@ async fn workload(
         // Only accept grants derived from this verified archive, including the
         // generated credential variable names. Never trust arbitrary env names.
         let digest = &deployment.package.service.sha256;
-        let grants = asp_protocol::artifact::network_grants(
-            &fs::File::open(&package_path)?,
-            &deployment.workload_config,
-            digest,
-        )?;
+        let grants = match cached_grants {
+            Some(grants) => grants,
+            None => asp_protocol::artifact::network_grants(
+                &fs::File::open(&package_path)?,
+                &deployment.workload_config,
+                digest,
+            )?,
+        };
         ensure!(
             deployment.public_https == grants.public_https
                 && deployment.streaming_https == grants.streaming_https
