@@ -2898,8 +2898,8 @@ async fn handle_discovery_request(
 
     platform::recording::info!(
         "✅ Returned {} service types for Actr {}",
+        entries.len(),
         source.to_string_repr(),
-        entries.len()
     );
 
     let response = actr_protocol::DiscoveryResponse {
@@ -3108,8 +3108,8 @@ async fn handle_route_candidates_request(
 
     platform::recording::info!(
         "✅ Returned {} candidates for Actr {}",
-        source.to_string_repr(),
         ranked_actr_ids.len(),
+        source.to_string_repr(),
     );
 
     let ws_address_map = if topology.is_some() {
