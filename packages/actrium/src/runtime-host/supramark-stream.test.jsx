@@ -6,7 +6,7 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
   NativeModules: { SettingsManager: { settings: { AppleLanguages: ['en-US'] } } },
-  I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
+  AccessibilityInfo: {}, I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
   StyleSheet: { create: styles => styles, flatten: style => style },
@@ -134,6 +134,32 @@ test.each([
   const { style } = tree.root.findByProps({ testID: 'supramark-diagram-receiving' }).props;
   expect(Object.assign({}, ...[style].flat()))
     .toMatchObject({ height: 240, alignSelf });
+});
+
+test.each(hosts)('%s waits for a closed PlantUML fence and isolates a denial while streaming', async (_, Host) => {
+  const code = '@startuml\n!include private.puml\n@enduml';
+  const prefix = '```plantuml\n' + code;
+  const diagram = { type: 'diagram', engine: 'plantuml', code };
+  parse.mockResolvedValueOnce({ type: 'root', children: [{ ...diagram, fence_closed: false }] });
+  await act(async () => { tree = create(<Host markdown={prefix} sourceState="streaming" />); });
+  expect(renderDiagram).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({ testID: 'supramark-diagram-receiving' })).toBeDefined();
+
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ ...diagram, fence_closed: true }, ...doc('Reply continues').children],
+  });
+  renderDiagram.mockResolvedValueOnce({
+    success: false,
+    error: { code: 'render_error', message: 'PlantUML resource access denied', details: 'native FFI' },
+  });
+  await act(async () => {
+    tree.update(<Host markdown={prefix + '\n```\nReply continues'} sourceState="streaming" />);
+  });
+  expect(renderDiagram).toHaveBeenCalledTimes(1);
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('For your privacy');
+  expect(output).toContain('Reply continues');
+  expect(output).not.toMatch(/private\.puml|native FFI|PlantUML resource access denied/);
 });
 
 test('Guest Markdown replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {

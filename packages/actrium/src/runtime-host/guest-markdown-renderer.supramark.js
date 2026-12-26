@@ -11,22 +11,12 @@ import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Keep adjacent history windows warm while retaining the renderer's byte limit.
-function createConfig(dark) {
-  return {
-    options: { cache: true },
-    diagram: {
-      defaultCache: { maxSize: 256 },
-      // TODO(GoAskAway/supramark#335): Switch to the released fallback API and
-      // remove only the DiagramNode.tsx changes from the Supramark RN patch.
-      renderError(engine, code, error) {
-        return <DiagramError key={engine + ':' + code} code={code} error={error} dark={dark} />;
-      },
-    },
-    features: [{ id: '@supramark/feature-math', enabled: true }],
-  };
-}
+const baseConfig = {
+  options: { cache: true },
+  diagram: { defaultCache: { maxSize: 256 } },
+  features: [{ id: '@supramark/feature-math', enabled: true }],
+};
 
-const configs = { light: createConfig(false), dark: createConfig(true) };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
@@ -69,18 +59,22 @@ function MarkdownDocument({
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const config = useMemo(() => {
-    const base = configs[theme];
-    if (diagramHeight === undefined && diagramAlign === undefined) return base;
+    if (diagramHeight === undefined && diagramAlign === undefined) return baseConfig;
     return {
-      ...base,
-      diagram: { ...base.diagram, height: diagramHeight, align: diagramAlign },
+      ...baseConfig,
+      diagram: { ...baseConfig.diagram, height: diagramHeight, align: diagramAlign },
     };
-  }, [diagramHeight, diagramAlign, theme]);
+  }, [diagramHeight, diagramAlign]);
+  const diagramErrorFallback = useMemo(() => ({ engine, source, error }) => (
+    <DiagramError key={engine + ':' + source} code={source} error={error}
+      dark={theme === 'dark'} layout={config.diagram} />
+  ), [config, theme]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
   return <SupramarkRenderer markdown={markdown} sourceState={sourceState}
     scheduleDocumentParse={scheduleDocumentParse} config={config} theme={theme}
+    diagramErrorFallback={diagramErrorFallback}
     selection={selection} styles={styles} onCopyCode={onCopyCode}
     onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} />;
 }
