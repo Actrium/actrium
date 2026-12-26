@@ -229,7 +229,7 @@ impl Fixture {
             pending_closes: Arc::new(std::sync::Mutex::new(HashSet::new())),
             encryption_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
             cancel: shutdown.child_token(),
-            actr_identity: Arc::new(local_identity),
+            actr_identity: watch::channel(Arc::new(local_identity)).0,
         };
         client.status.send_replace(Status::Ready(transport.clone()));
         Self {
@@ -987,11 +987,14 @@ async fn retiring_channel_interrupts_a_blocked_socket_write() {
 async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     let mut fixture = Fixture::new().await;
     let remote_identity = actr_identity(&fixture.remote, "example/Service@1.0.0", fixture.now);
-    fixture.transport.actr_identity = Arc::new(actr_identity(
-        &fixture.local,
-        "example/Front@1.0.0",
-        fixture.now,
-    ));
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(Arc::new(actr_identity(
+            &fixture.local,
+            "example/Front@1.0.0",
+            fixture.now,
+        )));
     let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
     fixture.connected(Some(request)).await.unwrap();
 
@@ -1092,7 +1095,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     assert_eq!(context.peer_role, "editor");
     assert_eq!(
         context.local_actr_public_key,
-        fixture.transport.actr_identity.actr_public_key()
+        fixture.transport.actr_identity.borrow().actr_public_key()
     );
     assert_eq!(
         context.peer_actr_public_key,
@@ -1100,7 +1103,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     );
     assert_eq!(
         context.local_noise_public_key,
-        fixture.transport.actr_identity.noise_public_key()
+        fixture.transport.actr_identity.borrow().noise_public_key()
     );
     assert_eq!(
         context.peer_noise_public_key,
@@ -1166,11 +1169,14 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
 async fn actrium_service_channel_waits_for_front_proof_and_confirmation() {
     let mut fixture = Fixture::new().await;
     let remote_identity = actr_identity(&fixture.remote, "example/Front@1.0.0", fixture.now);
-    fixture.transport.actr_identity = Arc::new(actr_identity(
-        &fixture.local,
-        "example/Service@1.0.0",
-        fixture.now,
-    ));
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(Arc::new(actr_identity(
+            &fixture.local,
+            "example/Service@1.0.0",
+            fixture.now,
+        )));
     fixture
         .client
         .handle_control(
@@ -2250,3 +2256,74 @@ async fn receive_secure_distinguishes_budget_exhaustion_and_closed_queue() {
 
 #[path = "relay_actr_enrollment_tests.rs"]
 mod actr_enrollment;
+
+#[tokio::test]
+async fn hard_rebind_interrupts_pending_relay_io_and_retires_old_pins() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut fixture = Fixture::new().await;
+    // Keep discovery pending on an isolated listener. A hard rebind must
+    // interrupt the current attempt even if no incoming frames ever arrive.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut fixture.client).unwrap().signaling_url =
+        format!("ws://{}", listener.local_addr().unwrap());
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let _remote = fixture.handshake().await;
+    let (_, connection) = dial.await.unwrap().unwrap();
+    let old = connection.secure_cell().verified_peer().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let sender = RelayPinnedSender::new(42, &entry);
+    let task = fixture.client.start();
+    let _held = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sender.verified_channel_is_current(&old));
+    let mut next = fixture.client.session.snapshot().await;
+    next.generation += 1;
+    fixture.client.session.commit_hard_rebind(next).await;
+    tokio::time::timeout(Duration::from_secs(2), entry.cancel.cancelled())
+        .await
+        .unwrap();
+    assert!(!sender.verified_channel_is_current(&old));
+    fixture.shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn relay_rotation_rejects_unsolicited_commit_and_replayed_noise() {
+    let mut fixture = Fixture::new().await;
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let mut remote = fixture.handshake().await;
+    let (_, connection) = dial.await.unwrap().unwrap();
+    let old = connection.secure_cell().verified_peer().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let mut rotation = entry.rotation.lock().await;
+    rotation.enabled = true;
+    assert!(
+        rotation
+            .receive(&fixture.client, 42, &entry, &[0xf2])
+            .await
+            .is_err()
+    );
+    drop(rotation);
+    let ready = Bytes::from(one_record(remote.send(&[0xf0], fixture.now).unwrap()));
+    let budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
+    fixture
+        .client
+        .receive_secure(42, ready.clone(), &fixture.transport, &budget)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .client
+            .receive_secure(42, ready, &fixture.transport, &budget)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        connection.secure_cell().verified_peer().as_deref(),
+        Some(old.as_ref())
+    );
+}

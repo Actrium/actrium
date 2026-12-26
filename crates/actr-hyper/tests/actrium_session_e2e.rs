@@ -23,6 +23,9 @@ use tempfile::TempDir;
 #[path = "actrium_session_e2e/reply_stream.rs"]
 mod reply_stream;
 
+#[path = "actrium_session_e2e/relay_rotation.rs"]
+mod relay_rotation;
+
 #[path = "actrium_session_e2e/topology.rs"]
 mod topology;
 

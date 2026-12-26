@@ -14,6 +14,7 @@ type Key = (String, String);
 
 pub(crate) struct Peer {
     pub principal: Principal,
+    pub rotating: bool,
     pub session: u64,
     pub tx: mpsc::Sender<Queued>,
     pub budget: Arc<Semaphore>,
@@ -122,6 +123,56 @@ impl Registry {
         peer.control(ServerControl::Welcome { session });
         self.peers.insert(key, peer);
         session
+    }
+
+    /// Preserve the original direction for asymmetric discovery ACLs. Channel
+    /// IDs are unique for the registry lifetime, even across reconnects.
+    pub fn renewal_pairs(
+        &self,
+        key: &Key,
+        session: u64,
+    ) -> Option<Vec<(u64, Principal, Principal)>> {
+        let peer = self.peers.get(key).filter(|p| p.session == session)?;
+        Some(
+            peer.channels
+                .iter()
+                .filter_map(|&id| {
+                    let channel = self.channels.get(&id).filter(|c| c.accepted)?;
+                    let source = self.peers.get(&channel.source)?;
+                    let target = self.peers.get(&channel.target)?;
+                    Some((id, source.principal.clone(), target.principal.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    /// Do not re-register the endpoint: registration retires all its channels.
+    pub fn renew(&mut self, key: &Key, session: u64, next: &Principal, revoked: Vec<u64>) -> bool {
+        let Some(peer) = self.peers.get_mut(key) else {
+            return false;
+        };
+        let old = &peer.principal;
+        let (Some(before), Some(after)) = (old.expires_at, next.expires_at) else {
+            return false;
+        };
+        if !peer.rotating
+            || peer.session != session
+            || peer.cancel.is_cancelled()
+            || before <= std::time::SystemTime::now()
+            || after <= before
+            || old.namespace != next.namespace
+            || old.endpoint != next.endpoint
+            || old.metadata != next.metadata
+            || old.authorization_context != next.authorization_context
+        {
+            return false;
+        }
+        peer.principal = next.clone();
+        for id in revoked {
+            self.finish(id, CloseReason::Rejected);
+        }
+        self.peers[key].control(ServerControl::Renewed { session });
+        true
     }
 
     pub fn remove(&mut self, key: &Key, session: u64) {
@@ -301,6 +352,10 @@ impl Registry {
             peer: channel.source.1.clone(),
             metadata: source.principal.metadata.clone(),
         });
+        if source.rotating && target.rotating {
+            source.control(ServerControl::Rotatable { channel: id });
+            target.control(ServerControl::Rotatable { channel: id });
+        }
     }
 
     pub fn reject(&mut self, key: &Key, id: u64) {
@@ -349,6 +404,14 @@ impl Registry {
             &channel.source
         };
         if let (Some(source), Some(peer)) = (self.peers.get(key), self.peers.get(target))
+            && source
+                .principal
+                .expires_at
+                .is_none_or(|t| t > std::time::SystemTime::now())
+            && peer
+                .principal
+                .expires_at
+                .is_none_or(|t| t > std::time::SystemTime::now())
             && auth.active(&source.principal)
             && auth.active(&peer.principal)
         {
@@ -412,6 +475,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(queue);
         (
             Peer {
+                rotating: false,
                 principal: Principal {
                     namespace: "test".into(),
                     endpoint: name.into(),
