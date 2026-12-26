@@ -1,4 +1,5 @@
 import React from 'react';
+import { DiagramViewportContext, useDiagramScroll } from './diagram-viewport';
 import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
 import type {
   ScrollView as KeelScrollView,
@@ -105,19 +106,22 @@ export const RecoverableScrollView = React.forwardRef<
     onScroll?.(event);
   }, [onScroll]);
 
+  const { viewport, events } = useDiagramScroll(ref, { ...props, onScroll: handleScroll }, !props.horizontal);
   const HostScrollView = recovery?.scrollViewComponent;
   if (!HostScrollView) return null;
 
   return (
     <SelectionScrollContext.Provider value={reportGesture}>
-      <HostScrollView
-        {...props}
-        scrollEnabled={locked ? false : props.scrollEnabled}
-        ref={ref}
-        testID={testID}
-        contentOffset={initialOffset ?? contentOffset}
-        onScroll={handleScroll}
-      />
+      <DiagramViewportContext.Provider value={viewport}>
+        <HostScrollView
+          {...props}
+          scrollEnabled={locked ? false : props.scrollEnabled}
+          onScroll={handleScroll}
+          {...events}
+          testID={testID}
+          contentOffset={initialOffset ?? contentOffset}
+        />
+      </DiagramViewportContext.Provider>
     </SelectionScrollContext.Provider>
   );
 });

@@ -2,7 +2,8 @@ import './supramark-runtime';
 import React, { useCallback, useContext, useLayoutEffect, useMemo } from 'react';
 import { I18nManager, Platform, ScrollView, Text, View } from 'react-native';
 import { DiagramError } from './guest-diagram-error';
-import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
+import * as SupramarkRN from '@goaskaway/supramark-rn';
+import { DiagramViewportContext } from './diagram-viewport';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
@@ -57,6 +58,62 @@ function useMarkdownSelection() {
   return selection;
 }
 
+// Only diagrams waiting to mount subscribe. Measure their document relative to
+// the scroll content on layout, then reuse that origin throughout a scroll.
+function measuredViewport(scroll, view, fallback) {
+  let controller = SupramarkRN.createSupramarkViewport();
+  let top;
+  let revision = 0;
+  let unregister;
+  let subscribers = 0;
+  const doc = {
+    publish(offset, height) {
+      if (top === undefined || !Number.isFinite(offset) || !Number.isFinite(height) || height <= 0) return;
+      controller.update({ top: offset - top, bottom: offset - top + height });
+    },
+    measure(root) {
+      const request = ++revision;
+      top = undefined;
+      const failed = () => { if (request === revision) fallback(); };
+      if (!root || !view.current?.measureLayout) return failed();
+      view.current.measureLayout(root, (_, y) => {
+        if (request !== revision) return;
+        if (!Number.isFinite(y)) return failed();
+        top = y;
+        scroll.publish(doc);
+      }, failed);
+    },
+  };
+  return {
+    update(range) { controller.update(range); },
+    subscribe(listener) {
+      if (++subscribers === 1) {
+        // Do not replay an old range when a later stream update adds a new diagram.
+        top = undefined;
+        unregister = scroll.register(doc);
+      }
+      const stop = controller.subscribe(listener);
+      return () => {
+        stop();
+        if (--subscribers === 0) {
+          revision++;
+          unregister();
+          controller = SupramarkRN.createSupramarkViewport();
+        }
+      };
+    },
+  };
+}
+
+function ViewportDocument({ scroll, ...props }) {
+  const view = React.useRef(null);
+  const [eager, setEager] = React.useState(false);
+  const viewport = useMemo(() => measuredViewport(scroll, view, () => setEager(true)), [scroll]);
+  return <View ref={view} collapsable={false} onLayout={scroll.refresh}>
+    <SupramarkRN.Supramark {...props} viewport={eager ? undefined : viewport} />
+  </View>;
+}
+
 function MarkdownDocument({
   createMessageScheduler, markdown, sourceState, theme, paddingHorizontal, diagramHeight, diagramAlign,
   onOpenHtmlPage, onPreviewError,
@@ -84,7 +141,10 @@ function MarkdownDocument({
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
-  return <SupramarkRenderer markdown={markdown} sourceState={sourceState}
+  const scroll = useContext(DiagramViewportContext);
+  const deferred = scroll && typeof SupramarkRN.createSupramarkViewport === 'function';
+  const Renderer = deferred ? ViewportDocument : SupramarkRN.Supramark;
+  return <Renderer {...(deferred ? { scroll } : {})} markdown={markdown} sourceState={sourceState}
     scheduleDocumentParse={scheduleDocumentParse} config={config} theme={theme}
     diagramErrorFallback={diagramErrorFallback}
     selection={selection} styles={styles} onCopyCode={onCopyCode}
