@@ -67,13 +67,13 @@ final class WKWebViewHolder: NSObject {
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
         // On iPhone `PhoneMainView` ignores container safe areas so the web view
-        // runs full-bleed behind both the status bar and the floating bottom
-        // toolbar. Because SwiftUI strips `safeAreaInsets` on that container,
-        // apply the window's top/bottom safe areas plus the floating toolbar
-        // height via `obscuredContentInsets` (so WebKit offsets CSS `fixed` /
-        // `sticky` bars below the status bar and above the bottom controls while
-        // still scrolling page content underneath both) and matching scroll
-        // insets.
+        // runs full-bleed behind the status bar, the floating top toolbar, and
+        // the home indicator. Because SwiftUI strips `safeAreaInsets` on that
+        // container, apply the window's top safe area plus the floating top
+        // toolbar height and the window's bottom safe area via
+        // `obscuredContentInsets` (so WebKit offsets CSS `fixed` / `sticky`
+        // bars below the top controls and above the home indicator while still
+        // scrolling page content underneath both) and matching scroll insets.
         if UIDevice.current.userInterfaceIdiom == .phone {
             webView.scrollView.contentInsetAdjustmentBehavior = .never
         }
@@ -95,10 +95,9 @@ final class WKWebViewHolder: NSObject {
         let window = webView.window ?? fallbackWindow
         let windowInsets = window?.safeAreaInsets ?? .zero
         let statusBarFallback = window?.windowScene?.statusBarManager?.statusBarFrame.height ?? 0
-        let topInset = max(windowInsets.top, statusBarFallback)
-        let toolbarOverlap = ActriumTheme.Metrics.iosControlHeight
-            + ActriumTheme.Metrics.iosControlBottomPadding
-        let bottomInset = windowInsets.bottom + toolbarOverlap
+        let statusBarTop = max(windowInsets.top, statusBarFallback)
+        let topInset = statusBarTop + ActriumTheme.Metrics.iosTopToolbarInset
+        let bottomInset = windowInsets.bottom
         let insets = UIEdgeInsets(
             top: topInset,
             left: windowInsets.left,
