@@ -131,36 +131,8 @@ pub(super) async fn prepare(
             &validate_cgroup(&config.cgroup_parent)?,
         )?;
         let diagnostic = stage.join("unpack.stderr");
-        let mut cmd = Command::new(&config.bubblewrap);
-        cmd.env_clear()
-            .kill_on_drop(true)
-            .args([
-                "--unshare-all",
-                "--die-with-parent",
-                "--new-session",
-                "--clearenv",
-            ])
-            .args([
-                "--ro-bind",
-                "/usr/lib",
-                "/usr/lib",
-                "--symlink",
-                "usr/lib",
-                "/lib",
-            ]);
-        #[cfg(target_arch = "x86_64")]
-        cmd.args([
-            "--ro-bind",
-            "/usr/lib64",
-            "/usr/lib64",
-            "--symlink",
-            "usr/lib64",
-            "/lib64",
-        ]);
+        let mut cmd = unpack_command(&config.bubblewrap, &config.umoci);
         cmd.arg("--ro-bind")
-            .arg(&config.umoci)
-            .arg("/umoci")
-            .arg("--ro-bind")
             .arg(&layout)
             .arg("/image")
             .arg("--bind")
@@ -424,5 +396,81 @@ pub(super) fn cleanup_unpack_cgroup(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+// Use the same executable, namespace flags and library mounts for host
+// diagnostics as for a real extraction. Do not mount any package or data.
+fn unpack_command(bubblewrap: &Path, umoci: &Path) -> Command {
+    let mut cmd = Command::new(bubblewrap);
+    cmd.env_clear()
+        .kill_on_drop(true)
+        .args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--clearenv",
+        ])
+        .args([
+            "--ro-bind",
+            "/usr/lib",
+            "/usr/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+        ]);
+    #[cfg(target_arch = "x86_64")]
+    cmd.args([
+        "--ro-bind",
+        "/usr/lib64",
+        "/usr/lib64",
+        "--symlink",
+        "usr/lib64",
+        "/lib64",
+    ]);
+    cmd.arg("--ro-bind").arg(umoci).arg("/umoci");
+    cmd
+}
+
+pub(super) async fn probe_unpack(config: &OciRuntimeConfig) -> Result<()> {
+    let mut cmd = unpack_command(&config.bubblewrap, &config.umoci);
+    cmd.args(["--dev", "/dev", "--proc", "/proc", "/umoci", "--version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    let status = crate::timer::timeout(
+        crate::timer::ids::OCI_RUNTIME_VERSION,
+        Duration::from_secs(5),
+        cmd.status(),
+    )
+    .await
+    .context("OCI unpack namespace probe timed out")?
+    .context("could not launch bubblewrap for OCI image unpack")?;
+    ensure!(
+        status.success(),
+        "OCI unpack probe failed ({status}): check bubblewrap, umoci and user namespace policy"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    #[test]
+    fn unpack_command_preserves_namespace_isolation() {
+        let cmd = unpack_command(Path::new("/bin/bwrap"), Path::new("/bin/umoci"));
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert!(
+            args.starts_with(
+                &[
+                    "--unshare-all",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--clearenv"
+                ]
+                .map(std::ffi::OsStr::new)
+            )
+        );
+        assert!(args.ends_with(&["--ro-bind", "/bin/umoci", "/umoci"].map(std::ffi::OsStr::new)));
     }
 }
