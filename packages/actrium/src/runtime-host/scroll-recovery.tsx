@@ -1,4 +1,5 @@
 import React from 'react';
+import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
 import type {
   ScrollView as KeelScrollView,
   ScrollEvent,
@@ -70,6 +71,7 @@ export const RecoverableScrollView = React.forwardRef<
   React.ComponentRef<ScrollViewComponent>,
   RecoverableScrollViewProps
 >(({ onScroll, contentOffset, recoveryKey, testID, ...props }, ref) => {
+  const { locked, report: reportGesture } = useSelectionScroll();
   const recovery = React.useContext(ScrollRecoveryContext);
   const containerId = recoveryKey;
   const [initialOffset] = React.useState<ScrollOffset | undefined>(
@@ -107,12 +109,15 @@ export const RecoverableScrollView = React.forwardRef<
   if (!HostScrollView) return null;
 
   return (
-    <HostScrollView
-      {...props}
-      ref={ref}
-      testID={testID}
-      contentOffset={initialOffset ?? contentOffset}
-      onScroll={handleScroll}
-    />
+    <SelectionScrollContext.Provider value={reportGesture}>
+      <HostScrollView
+        {...props}
+        scrollEnabled={locked ? false : props.scrollEnabled}
+        ref={ref}
+        testID={testID}
+        contentOffset={initialOffset ?? contentOffset}
+        onScroll={handleScroll}
+      />
+    </SelectionScrollContext.Provider>
   );
 });

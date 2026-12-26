@@ -36,7 +36,8 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 
 mock.module('react-native', () => ({
   Text: 'text', View: 'view', Pressable: 'pressable',
-  DeviceEventEmitter: {}, NativeModules: {}, I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
+  DeviceEventEmitter: { addListener: () => ({ remove() {} }) }, NativeModules: {},
+  I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
 }));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
@@ -48,8 +49,11 @@ mock.module('@goaskaway/supramark-engines/rn', () => ({
   registerNativeEngineAdapter: adapter => { plantuml = adapter; },
 }));
 mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
-mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
-const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
+mock.module('keel/host/preset', () => ({ FlatList: 'flat-list', InitialScrollContent: ({ children }) => children }));
+const { Platform } = await import('react-native');
+const { GuestFlatList } = await import('./GuestFlatList');
+const { RecoverableScrollView, ScrollRecoveryProvider } = await import('./scroll-recovery');
+const { DocumentSelectionSurface, DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
 const { GuestMarkdown, Supramark } = await import('./guest-markdown-renderer.supramark');
 const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
@@ -66,6 +70,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => renderer?.unmount());
   renderer = undefined;
+  Platform.OS = 'windows';
   containers = [];
   nativeRender.mockClear();
   globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
@@ -393,4 +398,108 @@ test('unrelated history updates leave an unchanged document mounted without rend
   expect(renderer.root.findByType(Renderer).props).toBe(first);
   await render({ ...history, theme: 'dark' });
   expect(renderer.root.findByType(Renderer).props.theme).toBe('dark');
+});
+
+async function renderSelectionHost(os) {
+  Platform.OS = os;
+  await act(async () => {
+    renderer = create(
+      <DocumentSelectionSurface tabId="tab" writeText={mock()} toolbar={os === 'android'}>
+        <ScrollRecoveryProvider tabId="tab" scrollViewComponent="scroll">
+          <RecoverableScrollView testID="outer">
+            <RecoverableScrollView testID="inner">
+              <GuestFlatList><Supramark markdown="hello world" /></GuestFlatList>
+            </RecoverableScrollView>
+            <Supramark markdown="outer document" />
+          </RecoverableScrollView>
+          <RecoverableScrollView testID="sibling" />
+          <RecoverableScrollView testID="disabled" scrollEnabled={false}>
+            <Supramark markdown="other" />
+          </RecoverableScrollView>
+        </ScrollRecoveryProvider>
+      </DocumentSelectionSurface>
+    );
+  });
+  const scroll = id => renderer.root.findAllByType('scroll').find(s => s.props.testID === id).props.scrollEnabled;
+  const [first, outer, second] = renderer.root.findAllByType(Renderer).map(node => node.props.selection);
+  return { first, outer, second, scroll, surface: renderer.root.findByType('view').props };
+}
+
+test('iOS keeps a selection through handle contact and release, then clears on a background tap', async () => {
+  const { first, surface } = await renderSelectionHost('ios');
+  const clearSelection = mock();
+  first.onHandleReady({ clearSelection });
+  const event = { nativeEvent: {} };
+  const start = () => surface.onTouchStartCapture(event);
+  const end = () => surface.onTouchEnd(event);
+  start();
+  await act(async () => first.onGestureActiveChange(true));
+  first.onSelectionChange(range);
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  start();
+  expect(clearSelection).not.toHaveBeenCalled();
+  await act(async () => first.onGestureActiveChange(true));
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  // A responder grant can arrive before touch capture.
+  await act(async () => first.onGestureActiveChange(true));
+  start();
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  surface.onTouchMoveCapture(event);
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  surface.onTouchCancelCapture(event);
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  end();
+  expect(clearSelection).toHaveBeenCalledTimes(1);
+});
+
+test.each(['ios', 'android'])('%s locks only ancestor scroll views while dragging', async os => {
+  const { first, second, scroll } = await renderSelectionHost(os);
+  expect(first.toolbar).toBe(os === 'android');
+  expect(first.longPress).not.toBe(false);
+  first.onSelectionChange(range);
+  expect(scroll('inner')).not.toBe(false);
+  await act(async () => first.onGestureActiveChange(true));
+  expect(renderer.root.findByType('flat-list').props.scrollEnabled).toBe(false);
+  expect(scroll('inner')).toBe(false);
+  expect(scroll('outer')).toBe(false);
+  expect(scroll('sibling')).not.toBe(false);
+  await act(async () => first.onGestureActiveChange(false));
+  expect(scroll('inner')).not.toBe(false);
+  expect(renderer.root.findByType('flat-list').props.scrollEnabled).not.toBe(false);
+  expect(scroll('outer')).not.toBe(false);
+  await act(async () => second.onGestureActiveChange(true));
+  await act(async () => second.onGestureActiveChange(false));
+  expect(scroll('disabled')).toBe(false);
+});
+
+test('a second document keeps its ancestor locked when the first drag ends', async () => {
+  const { first, outer, scroll } = await renderSelectionHost('android');
+  await act(async () => first.onGestureActiveChange(true));
+  await act(async () => outer.onGestureActiveChange(true));
+  await act(async () => first.onGestureActiveChange(false));
+  expect(scroll('inner')).not.toBe(false);
+  expect(scroll('outer')).toBe(false);
+  await act(async () => outer.onGestureActiveChange(false));
+  expect(scroll('outer')).not.toBe(false);
+});
+
+test('macOS still clears on primary mouse down and ignores a secondary click', async () => {
+  const { first, surface } = await renderSelectionHost('macos');
+  const clearSelection = mock();
+  first.onHandleReady({ clearSelection });
+  first.onSelectionChange(range);
+  surface.onTouchStartCapture({ nativeEvent: { button: 2 } });
+  expect(clearSelection).not.toHaveBeenCalled();
+  surface.onTouchStartCapture({ nativeEvent: { button: 0 } });
+  expect(clearSelection).toHaveBeenCalledTimes(1);
 });

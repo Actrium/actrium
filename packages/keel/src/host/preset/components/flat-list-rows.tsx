@@ -27,6 +27,7 @@ export interface RowsFlatListProps
     | 'contentContainerStyle'
     | 'initialNumToRender'
     | 'keyboardShouldPersistTaps'
+    | 'scrollEnabled'
     | 'testID'
   > {
   rowIds: readonly string[];
@@ -465,6 +466,7 @@ const VirtualRows = React.forwardRef<FlatList<unknown>, RowsFlatListProps>((prop
         keyExtractor={rowKey}
         style={position.hidden ? [props.style, { opacity: 0 }] : props.style}
         pointerEvents={position.hidden ? 'none' : undefined}
+        scrollEnabled={props.scrollEnabled}
         testID={props.testID}
         contentContainerStyle={props.contentContainerStyle}
         keyboardShouldPersistTaps={props.keyboardShouldPersistTaps}
@@ -798,6 +800,7 @@ const HistoryRows = React.forwardRef<unknown, RowsFlatListProps>((props, ref) =>
   return (
     <ScrollView
       nativeID="keel-history"
+      scrollEnabled={props.scrollEnabled}
       ref={list}
       testID={props.testID}
       style={hidden ? [props.style, { opacity: 0 }] : props.style}

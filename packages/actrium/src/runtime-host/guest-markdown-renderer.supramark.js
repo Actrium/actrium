@@ -1,11 +1,12 @@
 import './supramark-runtime';
 import React, { useContext, useLayoutEffect, useMemo } from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import { DiagramError } from './guest-diagram-error';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
+import { SelectionScrollContext } from './selection-scroll';
 import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
@@ -30,12 +31,16 @@ const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
   const surface = useContext(DocumentSelectionContext);
+  const reportGesture = useContext(SelectionScrollContext);
   // Appended revisions share a mounted renderer and its selection handle.
   const selection = useMemo(() => {
     let handle = null;
+    const source = Symbol();
+    const mobile = Platform.OS === 'ios' || Platform.OS === 'android';
     return {
       enabled: true,
       toolbar: surface?.toolbar === true,
+      onGestureActiveChange: mobile && reportGesture ? active => reportGesture(source, active) : undefined,
       onAction(request) {
         const text = typeof request.payload === 'string' ? request.payload : request.text;
         if (text) surface?.writeText(text);
@@ -50,7 +55,7 @@ function useMarkdownSelection() {
         ));
       },
     };
-  }, [surface]);
+  }, [surface, reportGesture]);
   useLayoutEffect(() => () => selection.onHandleReady(null), [selection]);
   return selection;
 }
