@@ -677,3 +677,63 @@ async fn pending_renewal_keeps_routing_and_rechecks_directional_acl() {
     }
     assert_eq!(read(&mut b).await, ServerControl::Renewed { session });
 }
+
+#[tokio::test]
+async fn v1_client_cannot_renew_and_duplicate_concurrent_renew_is_rejected() {
+    let auth = Arc::new(DelayedRefresh {
+        issuer: RenewalAuth(SystemTime::now()),
+        started: Default::default(),
+        release: Default::default(),
+        revoked: Default::default(),
+    });
+    let server = Server::with_auth(RelayLimits::default(), auth.clone()).await;
+
+    // 1. A v1 socket sending Renew must be closed with protocol error (1002).
+    let mut v1 = server.socket().await;
+    control(
+        &mut v1,
+        ClientControl::Hello {
+            endpoint: "alice".into(),
+            token: "initial".into(),
+        },
+    )
+    .await;
+    assert!(matches!(read(&mut v1).await, ServerControl::Welcome { .. }));
+    control(
+        &mut v1,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    let Message::Close(Some(frame)) = message(&mut v1).await else {
+        panic!("expected close frame for unsolicited v1 Renew");
+    };
+    assert_eq!(u16::from(frame.code), 1002);
+
+    // 2. A v2 socket sending a second Renew while one is still in flight must
+    //    be closed with protocol error (1002).
+    let (mut v2, _) = rotating_socket(&server, "bob").await;
+    control(
+        &mut v2,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), auth.started.notified())
+        .await
+        .unwrap();
+    control(
+        &mut v2,
+        ClientControl::Renew {
+            token: "refresh".into(),
+        },
+    )
+    .await;
+    let Message::Close(Some(frame)) = message(&mut v2).await else {
+        panic!("expected close frame for duplicate concurrent Renew");
+    };
+    assert_eq!(u16::from(frame.code), 1002);
+    auth.release.notify_one();
+}

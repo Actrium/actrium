@@ -1079,9 +1079,11 @@ impl RelayClient {
         let (tx, mut rx) = mpsc::channel::<Outgoing>(OUTGOING_QUEUE_SLOTS + CLOSE_QUEUE_SLOTS);
         let cancel = self.shutdown.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let expires = identity.expires_at.min(actr_identity.expires_at());
+        let routing_expires = identity.expires_at;
+        let actr_expires = actr_identity.expires_at();
+        let expires = routing_expires.min(actr_expires);
         drop(identity);
-        let mut admission = rotation::Admission::new(session, expires);
+        let mut admission = rotation::Admission::new(session, routing_expires, actr_expires);
         let transport = Transport {
             tx,
             budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
@@ -1943,13 +1945,15 @@ impl RelayClient {
     async fn certified_identity_after(
         &self,
         endpoint: &str,
-        after: Option<u64>,
+        after: Option<(u64, u64)>,
     ) -> NetworkResult<(Arc<LocalIdentity>, Arc<ActrChannelIdentity>)> {
         let _enrollment = self.enrollment.lock().await;
         // A WebRTC refresh can satisfy a later relay renewal even with a
         // shortened TTL. Never return the certificate we're replacing.
-        let fresh_after =
-            after.unwrap_or_else(|| now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS);
+        let (routing_after, actr_after) = after.unwrap_or_else(|| {
+            let fresh = now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS;
+            (fresh, fresh)
+        });
         let storage_root = self.actr_storage_root.as_ref().ok_or_else(closed)?;
         for attempt in 0..2u8 {
             if self.session.phase().await
@@ -1977,7 +1981,7 @@ impl RelayClient {
                 .await
                 .as_ref()
                 .filter(|identity| {
-                    identity.endpoint == endpoint && identity.expires_at > fresh_after
+                    identity.endpoint == endpoint && identity.expires_at > routing_after
                 })
                 .cloned()
             {
@@ -1989,7 +1993,7 @@ impl RelayClient {
                     .filter(|actr| {
                         actr.claims().actr_credential_digest == credential_digest
                             && actr.claims().actr_state_digest == state_digest
-                            && actr.expires_at() > fresh_after
+                            && actr.expires_at() > actr_after
                     })
                     .cloned()
                 {
