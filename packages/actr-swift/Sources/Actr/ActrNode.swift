@@ -218,6 +218,36 @@ public final class ActrNode: Sendable {
 }
 
 public extension ActrNode {
+    /// Attaches platform network path and app lifecycle monitoring to a raw
+    /// UniFFI `ActrBindings.ActrNode` before `start()` is called.
+    ///
+    /// Retain the returned handle for the lifetime of the running node and call
+    /// `stop()` (or release it) on startup failure, replacement, or shutdown.
+    static func attachMobileMonitoring(
+        to node: ActrBindings.ActrNode,
+        mobileLifecycleObservers: [any MobileLifecycleObserver] = []
+    ) throws -> MobileMonitoringHandle {
+        do {
+            let handle = try node.createNetworkEventHandle()
+            let eventEmitter = MobileLifecycleEventEmitter(observers: mobileLifecycleObservers)
+            let monitor = NetworkEventMonitor(handle: handle, emitter: eventEmitter)
+            let lifecycleMonitor = AppLifecycleMonitor(
+                handle: handle,
+                networkEventMonitor: monitor,
+                emitter: eventEmitter
+            )
+            return MobileMonitoringHandle(
+                resource: DefaultMobileMonitoringResource(
+                    emitter: eventEmitter,
+                    networkEventMonitor: monitor,
+                    appLifecycleMonitor: lifecycleMonitor
+                )
+            )
+        } catch {
+            throw ActrError(error: error)
+        }
+    }
+
     /// Creates a package-backed node with mobile lifecycle observers.
     static func from(
         packageConfig configPath: String,
@@ -496,6 +526,32 @@ private final class AppLifecycleMonitor: @unchecked Sendable {
     }
 }
 
+/// Owns platform network and app lifecycle monitors for a running node.
+///
+/// Calling `stop()` deterministically cancels `NWPathMonitor`, unregisters
+/// lifecycle observers, and closes delivery gates; releasing the handle also
+/// performs the same cleanup.
+public final class MobileMonitoringHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resource: DefaultMobileMonitoringResource?
+
+    fileprivate init(resource: DefaultMobileMonitoringResource) {
+        self.resource = resource
+    }
+
+    public func stop() {
+        lock.lock()
+        let current = resource
+        resource = nil
+        lock.unlock()
+        current?.stop()
+    }
+
+    deinit {
+        stop()
+    }
+}
+
 /// Owns the monitors and the shared lifecycle emitter for one node.
 ///
 /// The monitors must be held strongly: nothing else references the lifecycle
@@ -503,6 +559,7 @@ private final class AppLifecycleMonitor: @unchecked Sendable {
 /// silence lifecycle delivery for the rest of the node's lifetime.
 private final class DefaultMobileMonitoringResource: MobileMonitoringResource, @unchecked Sendable {
     private let emitter: MobileLifecycleEventEmitter
+    private let lock = NSLock()
     private var networkEventMonitor: NetworkEventMonitor?
     private var appLifecycleMonitor: AppLifecycleMonitor?
 
@@ -516,11 +573,20 @@ private final class DefaultMobileMonitoringResource: MobileMonitoringResource, @
         self.appLifecycleMonitor = appLifecycleMonitor
     }
 
-    deinit {
+    func stop() {
         // Drop the monitors first so their `.monitorDeinitialized` fan-out
         // still reaches observers. Outstanding delivery gates keep the emitter
         // alive long enough to report callbacks discarded after gate close.
+        lock.lock()
+        let net = networkEventMonitor
+        let lifecycle = appLifecycleMonitor
         networkEventMonitor = nil
         appLifecycleMonitor = nil
+        lock.unlock()
+        _ = (net, lifecycle)
+    }
+
+    deinit {
+        stop()
     }
 }

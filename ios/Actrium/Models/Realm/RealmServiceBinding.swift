@@ -945,6 +945,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         let reference: ActrRefWrapper
         let session: ActrPeerSessionWrapper?
         let target: ActrBindings.ActrId
+        let monitoring: MobileMonitoringHandle?
+
+        init(
+            reference: ActrRefWrapper,
+            session: ActrPeerSessionWrapper?,
+            target: ActrBindings.ActrId,
+            monitoring: MobileMonitoringHandle? = nil
+        ) {
+            self.reference = reference
+            self.session = session
+            self.target = target
+            self.monitoring = monitoring
+        }
 
         func call(route: String, capability: String, payload: Data, timeoutMs: UInt64) async throws -> Data {
             if let session {
@@ -1864,7 +1877,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         if let activeReplyConnection { return activeReplyConnection }
         try? await connection.session?.detach()
         guard !stopped else { throw CancellationError() }
-        let replacement = try await openConnection(using: connection.reference, target: target)
+        let replacement = try await openConnection(
+            using: connection.reference, target: target, monitoring: connection.monitoring
+        )
         do {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
@@ -1910,10 +1925,20 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             } else {
                 node
             }
-            let reference = try await configured.start()
+            // Attach platform lifecycle & network path monitoring before `start()`
+            // so actr receives initial foreground/background state and subsequent
+            // resume / network-switch events.
+            let monitoring = try ActrNode.attachMobileMonitoring(to: configured)
+            let reference: ActrRefWrapper
+            do {
+                reference = try await configured.start()
+            } catch {
+                monitoring.stop()
+                throw error
+            }
             do {
                 try reference.bindTabTopology(topology: self.topology)
-                let connection = try await openConnection(using: reference)
+                let connection = try await openConnection(using: reference, monitoring: monitoring)
                 do {
                     try Task.checkCancellation()
                 } catch {
@@ -1929,6 +1954,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 }
                 return connection
             } catch {
+                monitoring.stop()
                 reference.shutdown()
                 await reference.waitForShutdown()
                 throw error
@@ -1947,7 +1973,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     }
 
     private func openConnection(
-        using reference: ActrRefWrapper, target: ActrBindings.ActrId
+        using reference: ActrRefWrapper,
+        target: ActrBindings.ActrId,
+        monitoring: MobileMonitoringHandle? = nil
     ) async throws -> RuntimeConnection {
         let session: ActrPeerSessionWrapper?
         if Self.actriumAttachEnabled {
@@ -1956,11 +1984,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
             session = nil
         }
-        return RuntimeConnection(reference: reference, session: session, target: target)
+        return RuntimeConnection(reference: reference, session: session, target: target, monitoring: monitoring)
     }
 
     /// Allow the selected Service time to become discoverable after startup.
-    private func openConnection(using reference: ActrRefWrapper) async throws -> RuntimeConnection {
+    private func openConnection(
+        using reference: ActrRefWrapper,
+        monitoring: MobileMonitoringHandle? = nil
+    ) async throws -> RuntimeConnection {
         let deadline = Date().addingTimeInterval(30)
         var lastError: Error?
         while Date() < deadline {
@@ -1968,7 +1999,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             guard !stopped else { throw CancellationError() }
             do {
                 let target = try await findService(using: reference)
-                return try await openConnection(using: reference, target: target)
+                return try await openConnection(using: reference, target: target, monitoring: monitoring)
             } catch {
                 lastError = error
             }
@@ -2368,6 +2399,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         let connection = recovered ?? base
 
         if let connection {
+            connection.monitoring?.stop()
             try? await connection.session?.detach()
             connection.reference.shutdown()
             await connection.reference.waitForShutdown()

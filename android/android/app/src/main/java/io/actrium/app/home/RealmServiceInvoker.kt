@@ -7,6 +7,7 @@ import io.actrium.actr.ActrNode
 import io.actrium.actr.ActrRefWrapper
 import io.actrium.actr.ActrType
 import io.actrium.actr.DataChunk
+import io.actrium.actr.NetworkEventHandleWrapper
 import io.actrium.actr.PayloadType
 import io.actrium.actr.RtcPeerStateListener
 import io.actrium.actr.RtcPeerStateSubscription
@@ -15,7 +16,9 @@ import io.actrium.actr.ServiceEventListener
 import io.actrium.actr.ServiceReplyStreamCallback
 import io.actrium.actr.VerifierResponse
 import io.actrium.actr.WebRtcPeerStateBridge
+import io.actrium.actr.dsl.NetworkMonitor
 import io.actrium.actr.dsl.RealmIdentityStore
+import io.actrium.app.MainApplication
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -53,7 +56,16 @@ class RealmServiceInvoker(
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val runtimeGenerations = ConcurrentHashMap<String, Long>()
     private val topologies = RealmTabTopologies()
+    private val activeMonitors = ConcurrentHashMap.newKeySet<NetworkMonitor>()
+    private val foregroundListener = AppForegroundTracker.Listener(
+        onForeground = { activeMonitors.forEach { it.onAppForeground() } },
+        onBackground = { activeMonitors.forEach { it.onAppBackground() } },
+    )
     private val closed = AtomicBoolean(false)
+
+    init {
+        MainApplication.appForegroundTracker.addListener(foregroundListener)
+    }
 
     override fun invoke(
         request: KeelCapabilityRequest,
@@ -393,6 +405,7 @@ class RealmServiceInvoker(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        MainApplication.appForegroundTracker.removeListener(foregroundListener)
         eventSubscriptions.clear()
         runtimeGenerations.clear()
         topologies.close()
@@ -731,6 +744,9 @@ class RealmServiceInvoker(
         }
         var node: ActrNode? = null
         var reference: ActrRefWrapper? = null
+        var networkHandle: NetworkEventHandleWrapper? = null
+        var monitorScope: CoroutineScope? = null
+        var networkMonitor: NetworkMonitor? = null
         try {
             val openedNode = ActrNode.newFromFrontWithMembershipAndEvents(
                 configPath = config.path,
@@ -741,6 +757,22 @@ class RealmServiceInvoker(
                 listener = listener,
             )
             node = openedNode
+            // Create the network event handle before `start()` and attach
+            // `NetworkMonitor` so the runtime receives the initial lifecycle
+            // state plus subsequent foreground/background and network changes.
+            val createdHandle = openedNode.createNetworkEventHandle()
+            networkHandle = createdHandle
+            val createdScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            monitorScope = createdScope
+            val createdMonitor = NetworkMonitor.createWithHandle(
+                context = appContext,
+                scope = createdScope,
+                getHandle = { createdHandle },
+            )
+            networkMonitor = createdMonitor
+            activeMonitors.add(createdMonitor)
+            createdMonitor.startMonitoring()
+
             val openedReference = openedNode.start()
             reference = openedReference
             topology?.bind(openedReference)
@@ -771,6 +803,10 @@ class RealmServiceInvoker(
                         events,
                         directory,
                         peerSubscription,
+                        createdMonitor,
+                        createdScope,
+                        createdHandle,
+                        onReleaseMonitor = { activeMonitors.remove(it) },
                     )
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -780,6 +816,14 @@ class RealmServiceInvoker(
             }
             throw lastError ?: IllegalStateException("The Realm Service is not online")
         } catch (e: Exception) {
+            networkMonitor?.let {
+                activeMonitors.remove(it)
+                runCatching { it.stopMonitoring() }
+                    .onFailure { err -> AppLog.e(TAG, err) { "Could not stop failed Service network monitor" } }
+            }
+            runCatching { monitorScope?.cancel() }
+            runCatching { networkHandle?.close() }
+                .onFailure { AppLog.e(TAG, it) { "Could not close failed Service network event handle" } }
             runCatching { reference?.shutdown() }
                 .onFailure { AppLog.e(TAG, it) { "Could not shut down a failed Service runtime" } }
             runCatching { reference?.waitForShutdown() }
@@ -861,11 +905,19 @@ class RealmServiceInvoker(
         val events: Set<String>,
         private val directory: File,
         private val peerSubscription: RtcPeerStateSubscription?,
+        private val networkMonitor: NetworkMonitor,
+        private val monitorScope: CoroutineScope,
+        private val networkHandle: NetworkEventHandleWrapper,
+        private val onReleaseMonitor: (NetworkMonitor) -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
 
         suspend fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
+            onReleaseMonitor(networkMonitor)
+            runCatching { networkMonitor.stopMonitoring() }
+            runCatching { monitorScope.cancel() }
+            runCatching { networkHandle.close() }
             runCatching { peerSubscription?.close() }
             runCatching { reference.setServiceEventPeer(null) }
             runCatching { reference.shutdown() }
@@ -936,6 +988,71 @@ class RealmServiceInvoker(
 private fun JSONArray?.stringSet(): Set<String> {
     if (this == null) return emptySet()
     return (0 until length()).map { getString(it) }.toSet()
+}
+
+/**
+ * Tracks app-level foreground/background transitions across all started
+ * activities in the process. Moving between activities within Actrium starts
+ * the next activity before stopping the previous one, so [startedActivities]
+ * never empties and no spurious background transition is emitted.
+ * Configuration changes (e.g. rotation) are also ignored.
+ */
+internal class AppForegroundTracker {
+    class Listener(
+        val onForeground: () -> Unit,
+        val onBackground: () -> Unit,
+    )
+
+    private val listeners = ConcurrentHashMap.newKeySet<Listener>()
+    private val startedActivities = LinkedHashSet<Int>()
+    private var changingConfigurations = false
+    private var hasEnteredBackground = false
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    fun onActivityStarted(activityId: Int) {
+        val shouldNotifyForeground = synchronized(this) {
+            val wasEmpty = startedActivities.isEmpty()
+            startedActivities.add(activityId)
+            if (wasEmpty) {
+                val wasConfigChange = changingConfigurations
+                changingConfigurations = false
+                if (!wasConfigChange && hasEnteredBackground) {
+                    hasEnteredBackground = false
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        if (shouldNotifyForeground) {
+            listeners.forEach { it.onForeground() }
+        }
+    }
+
+    fun onActivityStopped(activityId: Int, isChangingConfigurations: Boolean) {
+        val shouldNotifyBackground = synchronized(this) {
+            val removed = startedActivities.remove(activityId)
+            changingConfigurations = isChangingConfigurations
+            if (removed && startedActivities.isEmpty() && !isChangingConfigurations) {
+                hasEnteredBackground = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotifyBackground) {
+            listeners.forEach { it.onBackground() }
+        }
+    }
 }
 
 /**

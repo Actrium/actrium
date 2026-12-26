@@ -1,6 +1,9 @@
 package io.actrium.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
+import io.actrium.app.home.AppForegroundTracker
 import io.actrium.app.renderer.RendererGuestPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
 import com.facebook.react.PackageList
@@ -60,9 +63,29 @@ class MainApplication : Application(), ReactApplication {
             // If you opted-in for the New Architecture, we load the native entry point for this app.
             load()
         }
+        if (!isRendererProcess()) {
+            registerActivityLifecycleCallbacks(
+                object : ActivityLifecycleCallbacks {
+                    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                    override fun onActivityStarted(activity: Activity) =
+                        appForegroundTracker.onActivityStarted(System.identityHashCode(activity))
+                    override fun onActivityResumed(activity: Activity) = Unit
+                    override fun onActivityPaused(activity: Activity) = Unit
+                    override fun onActivityStopped(activity: Activity) =
+                        appForegroundTracker.onActivityStopped(
+                            System.identityHashCode(activity),
+                            activity.isChangingConfigurations,
+                        )
+                    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                    override fun onActivityDestroyed(activity: Activity) = Unit
+                },
+            )
+        }
     }
 
     companion object {
+        internal val appForegroundTracker = AppForegroundTracker()
+
         /** True inside `:rendererN` processes (site-isolated guest rendering). */
         fun isRendererProcess(): Boolean =
             Application.getProcessName().contains(":renderer")
