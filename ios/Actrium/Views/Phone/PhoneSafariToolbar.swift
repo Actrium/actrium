@@ -16,7 +16,7 @@ struct PhoneSafariToolbar: View {
 
     @State private var isNavigationExpanded = false
     @State private var isEditingAddress = false
-    /// The page menu is a hand-placed card above the bar, not a system menu:
+    /// The page menu is a hand-placed card below the top bar, not a system menu:
     /// the system presentation covered the address field it belongs to.
     @State private var isMenuPresented = false
     /// The add-bookmark form, presented as a system sheet from the bottom.
@@ -305,7 +305,7 @@ struct PhoneSafariToolbar: View {
         )
     }
 
-    /// The page's actions, drawn upward from the capsule's position — bookmark,
+    /// The page's actions, drawn downward from the capsule's position — bookmark,
     /// open in a new tab, copy the URL.
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false

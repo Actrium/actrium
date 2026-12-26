@@ -74,7 +74,7 @@ enum ActriumTheme {
     // MARK: - Geometry (macOS `CompactToolbarLayout`)
 
     enum Metrics {
-        /// macOS `toolbarHeight` — the iOS bottom bar keeps the same height.
+        /// macOS `toolbarHeight` — shared toolbar baseline height.
         static let toolbarHeight: CGFloat = 45
         /// macOS `tabStripHeight`.
         static let tabStripHeight: CGFloat = 38

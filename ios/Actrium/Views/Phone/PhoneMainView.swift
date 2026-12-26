@@ -9,8 +9,8 @@ private enum PhoneTabNotificationContract {
 /// iPhone shell.
 ///
 /// Mirrors the macOS window's structure — a content area with page chrome and a
-/// tab switcher — relocated for iOS: the toolbar sits at the bottom (Safari
-/// style) and the tab switcher is presented over the page.
+/// tab switcher — adapted for iOS: the floating toolbar sits at the top and the
+/// tab switcher is presented over the page.
 struct PhoneMainView: View {
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
