@@ -1,7 +1,9 @@
 package io.actrium.app.home
 
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -19,6 +21,7 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
@@ -35,6 +38,7 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -303,6 +307,8 @@ class HomeActivity : AppCompatActivity() {
     }
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
+    /** The page menu when it needs a window of its own (see [showPageMenu]). */
+    private var pageMenuDialog: Dialog? = null
     private var latestGuestAttachRevision: String? = null
     /** Reclaimed tabs mapped to the attachment whose renderer died. The
      *  active one reattaches on resume; the others restore lazily. */
@@ -1645,6 +1651,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        dismissPageMenu()
         // The badge's Verifier polling only runs while the bar is on screen.
         assurancePoll?.cancel()
         assurancePoll = null
@@ -1658,6 +1665,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dismissPageMenu()
         HistoryStore.onChanged = null
         latestGuestAttachRevision = null
         reclaimedTabs.clear()
@@ -1678,6 +1686,16 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The menu window is sized and placed for the configuration it opened
+        // in. The manifest keeps this activity through resizes and UI-mode
+        // changes, so its fixed width and top margin can leave the card
+        // off-screen while its transparent overlay still takes touches.
+        // Close it; the next open measures the address bar again.
+        dismissPageMenu()
     }
 
     private fun hasLiveCommittedRegistration(tabId: String): Boolean {
@@ -2540,6 +2558,7 @@ class HomeActivity : AppCompatActivity() {
     /** The page menu, opening upward from the capsule: bookmark/unbookmark,
      *  open in a new tab, copy the URL. It never covers the address field. */
     private fun showPageMenu() {
+        dismissPageMenu()
         val address = pageAddress() ?: return
         // Favorites never persist invite arguments, so the toggle resolves the
         // same stripped address the bookmark sheet saves.
@@ -2547,6 +2566,9 @@ class HomeActivity : AppCompatActivity() {
         val anchor = binding.etAddress.parent as? View ?: return
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // The card fills the width of its window; taps between its rows
+            // belong to the card, not to the overlay that closes the menu.
+            isClickable = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
@@ -2555,13 +2577,13 @@ class HomeActivity : AppCompatActivity() {
             }
         }
         val favorited = FavoriteStore.contains(favoriteAddress)
-        var popup: PopupWindow? = null
+        var dismissMenu: () -> Unit = {}
 
         displayedSecurityState()?.let { state ->
             val source = displayedTab()?.takeIf(::canOpenDiscovery)
             val jump = source?.let { tab ->
                 {
-                    popup?.dismiss()
+                    dismissMenu()
                     openDiscovery(tab)
                 }
             }
@@ -2573,7 +2595,7 @@ class HomeActivity : AppCompatActivity() {
         // added to Favorites, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
             menu.addView(menuRow(if (favorited) "Remove from Favorites" else "Add to Favorites") {
-                popup?.dismiss()
+                dismissMenu()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)
                 } else {
@@ -2593,7 +2615,7 @@ class HomeActivity : AppCompatActivity() {
             })
         }
         menu.addView(menuRow("Open in New Tab") {
-            popup?.dismiss()
+            dismissMenu()
             PageMenuPolicy.openInNewTab(
                 address,
                 clearActiveTab = { GuestTabStore.setActive(null) },
@@ -2601,22 +2623,114 @@ class HomeActivity : AppCompatActivity() {
             )
         })
         menu.addView(menuRow("Copy URL") {
-            popup?.dismiss()
+            dismissMenu()
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("url", address))
         })
 
         val width = anchor.width
-        val window = PopupWindow(menu, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
-        window.isOutsideTouchable = true
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        window.elevation = dp(8).toFloat()
-        popup = window
         menu.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
-        window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+        if (GuestPresentation.useEmbeddedSurface) {
+            val window = PopupWindow(menu, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+            window.isOutsideTouchable = true
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window.elevation = dp(8).toFloat()
+            dismissMenu = { window.dismiss() }
+            window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+        } else {
+            dismissMenu = showPageMenuWindow(menu, anchor, width)
+        }
+    }
+
+    /**
+     * Presents the page menu in a window of its own on the renderer-window
+     * path. Below API 33 the Guest lives in a renderer-owned Activity window
+     * stacked above this Activity. A PopupWindow is a sub-window of this
+     * Activity and is therefore drawn below that Guest window, leaving only
+     * the menu's bottom edge visible above the address bar. A Dialog is
+     * another Activity window created after the Guest's, so it stacks on top.
+     * Its transparent full-screen content closes the menu on an outside tap,
+     * and the card keeps the popup's width and 8dp gap above the capsule.
+     */
+    private fun showPageMenuWindow(menu: LinearLayout, anchor: View, width: Int): () -> Unit {
+        val menuHeight = menu.measuredHeight
+        val gap = dp(8)
+        menu.elevation = dp(8).toFloat()
+        val overlay = FrameLayout(this).apply {
+            isClickable = true
+            setOnClickListener { dismissPageMenu() }
+        }
+        // The dialog's window starts below the status bar, so the menu is
+        // placed from the overlay's own screen origin once it is laid out;
+        // display coordinates alone would shift the card down by that inset.
+        menu.visibility = View.INVISIBLE
+        overlay.addView(menu, FrameLayout.LayoutParams(width, menuHeight))
+        overlay.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int,
+            ) {
+                if (overlay.width <= 0 || overlay.height <= 0) return
+                overlay.removeOnLayoutChangeListener(this)
+                overlay.post {
+                    val anchorLocation = IntArray(2)
+                    val overlayLocation = IntArray(2)
+                    anchor.getLocationOnScreen(anchorLocation)
+                    overlay.getLocationOnScreen(overlayLocation)
+                    val leftMargin = (anchorLocation[0] - overlayLocation[0])
+                        .coerceIn(0, (overlay.width - width).coerceAtLeast(0))
+                    val topMargin = (anchorLocation[1] - overlayLocation[1] - menuHeight - gap)
+                        .coerceAtLeast(0)
+                    menu.layoutParams = FrameLayout.LayoutParams(width, menuHeight).apply {
+                        this.leftMargin = leftMargin
+                        this.topMargin = topMargin
+                    }
+                    menu.visibility = View.VISIBLE
+                }
+            }
+        })
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(overlay)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // A transparent window across the app area: taps outside the
+            // card land on the overlay and close the menu. The card is
+            // placed from the overlay's own laid-out screen origin.
+            addFlags(
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            )
+            setGravity(Gravity.TOP or Gravity.START)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            WindowCompat.setDecorFitsSystemWindows(this, false)
+            @Suppress("DEPRECATION")
+            setWindowAnimations(0)
+        }
+        dialog.setOnDismissListener {
+            if (pageMenuDialog === dialog) pageMenuDialog = null
+        }
+        pageMenuDialog = dialog
+        dialog.show()
+        return { dialog.dismiss() }
+    }
+
+    private fun dismissPageMenu() {
+        pageMenuDialog?.dismiss()
+        pageMenuDialog = null
     }
 
     /**
