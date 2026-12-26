@@ -35,7 +35,7 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 }
 
 mock.module('react-native', () => ({
-  Text: 'text', View: 'view', Pressable: 'pressable',
+  Text: 'text', View: 'view', ScrollView: 'scroll', Pressable: 'pressable',
   DeviceEventEmitter: { addListener: () => ({ remove() {} }) }, NativeModules: {},
   I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
@@ -102,11 +102,11 @@ test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback f
   const original = Platform.OS;
   try {
     Platform.OS = os;
-    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 }, undefined,
+    await render({ markdown: 'test', theme: 'dark' }, undefined,
       os === 'windows' ? WindowsSupramark : GuestMarkdown);
-    const fallback = renderer.root.findByType(Renderer).props.config.diagram.renderError;
+    const fallback = renderer.root.findByType(Renderer).props.diagramErrorFallback;
     for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
-      expect(fallback(engine, 'source', 'error').props).toMatchObject({
+      expect(fallback({ engine, source: 'source', error: { message: 'error' } }).props).toMatchObject({
         code: 'source', error: 'error', dark: true,
       });
     }

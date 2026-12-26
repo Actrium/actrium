@@ -1,6 +1,6 @@
 import './supramark-runtime';
-import React, { useContext, useLayoutEffect, useMemo } from 'react';
-import { Platform, Text, View } from 'react-native';
+import React, { useCallback, useContext, useLayoutEffect, useMemo } from 'react';
+import { I18nManager, Platform, ScrollView, Text, View } from 'react-native';
 import { DiagramError } from './guest-diagram-error';
 import * as SupramarkRN from '@goaskaway/supramark-rn';
 import { DiagramViewportContext } from './diagram-viewport';
@@ -12,22 +12,19 @@ import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Keep adjacent history windows warm while retaining the renderer's byte limit.
-function createConfig(dark) {
-  return {
-    options: { cache: true },
-    diagram: {
-      defaultCache: { maxSize: 256 },
-      // TODO(GoAskAway/supramark#335): Switch to the released fallback API and
-      // remove only the DiagramNode.tsx changes from the Supramark RN patch.
-      renderError(engine, code, error) {
-        return <DiagramError key={engine + ':' + code} code={code} error={error} dark={dark} />;
-      },
-    },
-    features: [{ id: '@supramark/feature-math', enabled: true }],
-  };
+const baseConfig = {
+  options: { cache: true },
+  diagram: { defaultCache: { maxSize: 256 } },
+  features: [{ id: '@supramark/feature-math', enabled: true }],
+};
+
+function diagramAlignment(align) {
+  if (align === 'left' || align === 'right') {
+    return (align === 'left') !== I18nManager.isRTL ? 'flex-start' : 'flex-end';
+  }
+  return align;
 }
 
-const configs = { light: createConfig(false), dark: createConfig(true) };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
@@ -126,12 +123,20 @@ function MarkdownDocument({
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const config = useMemo(() => {
-    const base = configs[theme];
-    if (diagramHeight === undefined && diagramAlign === undefined) return base;
+    if (diagramHeight === undefined && diagramAlign === undefined) return baseConfig;
     return {
-      ...base,
-      diagram: { ...base.diagram, height: diagramHeight, align: diagramAlign },
+      ...baseConfig,
+      diagram: { ...baseConfig.diagram, height: diagramHeight, align: diagramAlign },
     };
+  }, [diagramHeight, diagramAlign]);
+  const diagramErrorFallback = useCallback(({ engine, source, error }) => {
+    const message = error.details ? error.message + ': ' + error.details : error.message;
+    const content = <DiagramError key={engine + ':' + source} code={source} error={message} dark={theme === 'dark'} />;
+    if (diagramHeight === undefined && diagramAlign === undefined) return content;
+    const style = { width: '100%', height: diagramHeight, alignSelf: diagramAlignment(diagramAlign) };
+    return <View style={style} testID="supramark-diagram-error">
+      {diagramHeight === undefined ? content : <ScrollView>{content}</ScrollView>}
+    </View>;
   }, [diagramHeight, diagramAlign, theme]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
@@ -141,6 +146,7 @@ function MarkdownDocument({
   const Renderer = deferred ? ViewportDocument : SupramarkRN.Supramark;
   return <Renderer {...(deferred ? { scroll } : {})} markdown={markdown} sourceState={sourceState}
     scheduleDocumentParse={scheduleDocumentParse} config={config} theme={theme}
+    diagramErrorFallback={diagramErrorFallback}
     selection={selection} styles={styles} onCopyCode={onCopyCode}
     onOpenHtmlPage={openPage} onError={onPreviewError} containerRenderers={containerRenderers} />;
 }
