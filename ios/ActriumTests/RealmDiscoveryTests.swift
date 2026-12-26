@@ -523,27 +523,72 @@ final class RealmDiscoveryTests: XCTestCase {
         let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(120))
         let tabA = UUID()
         let tabB = UUID()
+        let urlA = URL(string: "actr://example.test/app-a")!
+        let urlB = URL(string: "actr://example.test/app-b")!
+        let sourceA = PhoneSecurityBadgeStabilizer.SourceKey(tabId: tabA, url: urlA)
+        let sourceB = PhoneSecurityBadgeStabilizer.SourceKey(tabId: tabB, url: urlB)
 
-        stabilizer.update(tabId: tabA, state: .danger)
-        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .danger), .danger)
+        stabilizer.update(source: sourceA, state: .danger)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceA, liveState: .danger), .danger)
 
         // Transient `.unknown` followed quickly by `.danger` must not flicker.
-        stabilizer.update(tabId: tabA, state: .unknown)
-        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .unknown), .danger)
+        stabilizer.update(source: sourceA, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceA, liveState: .unknown), .danger)
         try await Task.sleep(for: .milliseconds(40))
-        stabilizer.update(tabId: tabA, state: .danger)
-        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .danger), .danger)
+        stabilizer.update(source: sourceA, state: .danger)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceA, liveState: .danger), .danger)
 
         // Sustained `.unknown` clears once the grace window elapses.
-        stabilizer.update(tabId: tabA, state: .unknown)
+        stabilizer.update(source: sourceA, state: .unknown)
         try await Task.sleep(for: .milliseconds(180))
-        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .unknown), .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceA, liveState: .unknown), .unknown)
 
         // Switching tabs applies the new tab's state immediately.
-        stabilizer.update(tabId: tabA, state: .trusted)
-        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .trusted), .trusted)
-        stabilizer.update(tabId: tabB, state: .unknown)
-        XCTAssertEqual(stabilizer.displayedState(for: tabB, liveState: .unknown), .unknown)
+        stabilizer.update(source: sourceA, state: .trusted)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceA, liveState: .trusted), .trusted)
+        stabilizer.update(source: sourceB, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: sourceB, liveState: .unknown), .unknown)
+    }
+
+    func testStabilizerSameTabAppSwitchAppliesImmediately() {
+        let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(500))
+        let tabA = UUID()
+        let app1 = PhoneSecurityBadgeStabilizer.SourceKey(
+            tabId: tabA,
+            url: URL(string: "actr://example.test/app-1")!
+        )
+        let app2 = PhoneSecurityBadgeStabilizer.SourceKey(
+            tabId: tabA,
+            url: URL(string: "actr://example.test/app-2")!
+        )
+
+        stabilizer.update(source: app1, state: .danger)
+        XCTAssertEqual(stabilizer.displayedState(for: app1, liveState: .danger), .danger)
+
+        // Replacing the app in the same tab must immediately reflect `.unknown` rather than app 1's verdict.
+        stabilizer.update(source: app2, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: app2, liveState: .unknown), .unknown)
+    }
+
+    func testStabilizerCancelledGraceTaskDoesNotOverwriteResolvedState() async throws {
+        let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(25))
+        let source = PhoneSecurityBadgeStabilizer.SourceKey(
+            tabId: UUID(),
+            url: URL(string: "actr://example.test/app-a")!
+        )
+
+        stabilizer.update(source: source, state: .danger)
+        stabilizer.update(source: source, state: .unknown)
+
+        // Block the main actor past the grace deadline so the sleep finishes and
+        // its continuation is queued before the resolved verdict cancels it.
+        Thread.sleep(forTimeInterval: 0.08)
+
+        stabilizer.update(source: source, state: .danger)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertEqual(stabilizer.displayedState(for: source, liveState: .danger), .danger)
     }
 
     func testDiscoveryTabPayloadIncludesInitialSource() {

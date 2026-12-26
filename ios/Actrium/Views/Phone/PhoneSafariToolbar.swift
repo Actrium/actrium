@@ -86,13 +86,13 @@ struct PhoneSafariToolbar: View {
         }
         .animation(.easeOut(duration: 0.15), value: isMenuPresented)
         .onAppear {
-            badgeStabilizer.update(tabId: tab?.id, state: currentSecurityState)
+            badgeStabilizer.update(source: securityBadgeSource, state: currentSecurityState)
         }
-        .onChange(of: tab?.id) { _, newTabId in
-            badgeStabilizer.update(tabId: newTabId, state: currentSecurityState)
+        .onChange(of: securityBadgeSource) { _, newSource in
+            badgeStabilizer.update(source: newSource, state: currentSecurityState)
         }
         .onChange(of: currentSecurityState) { _, newState in
-            badgeStabilizer.update(tabId: tab?.id, state: newState)
+            badgeStabilizer.update(source: securityBadgeSource, state: newState)
         }
         .sheet(isPresented: $isAddBookmarkPresented) {
             PhoneAddBookmarkSheet(
@@ -255,8 +255,12 @@ struct PhoneSafariToolbar: View {
         return .unknown
     }
 
+    private var securityBadgeSource: PhoneSecurityBadgeStabilizer.SourceKey {
+        PhoneSecurityBadgeStabilizer.SourceKey(tabId: tab?.id, url: tab?.url)
+    }
+
     private var displayedSecurityState: TabSecurityState? {
-        badgeStabilizer.displayedState(for: tab?.id, liveState: currentSecurityState)
+        badgeStabilizer.displayedState(for: securityBadgeSource, liveState: currentSecurityState)
     }
 
     /// The capsule's leading control: displays the page menu glyph paired with
@@ -769,15 +773,22 @@ private struct PhoneAddressMenuIdentityIcon: View, Equatable {
     }
 }
 
-/// Stabilizes transient `.unknown` dips on the same tab (e.g. while an active
-/// topology change is being re-queried during streaming) so the badge pill does
-/// not blink out and shift the address text horizontally. Tab switches, nil
-/// states, and any resolved verdict apply immediately; sustained `.unknown`
-/// clears after `unknownGraceDuration`.
+/// Stabilizes transient `.unknown` dips for the same tab and app URL (e.g.
+/// while an active topology change is being re-queried during streaming) so the
+/// badge pill does not blink out and shift the address text horizontally. Tab
+/// switches, in-place app/URL replacements, nil states, and any resolved
+/// verdict apply immediately; sustained `.unknown` clears after
+/// `unknownGraceDuration`.
 @MainActor
 final class PhoneSecurityBadgeStabilizer: ObservableObject {
+    struct SourceKey: Equatable, Sendable {
+        let tabId: UUID?
+        let url: URL?
+    }
+
     @Published private(set) var displayed: TabSecurityState?
-    private var trackedTabId: UUID?
+    private var trackedSource: SourceKey?
+    private var generation: UInt64 = 0
     private var pendingUnknownTask: Task<Void, Never>?
     private let unknownGraceDuration: Duration
 
@@ -789,33 +800,40 @@ final class PhoneSecurityBadgeStabilizer: ObservableObject {
         pendingUnknownTask?.cancel()
     }
 
-    func displayedState(for tabId: UUID?, liveState: TabSecurityState?) -> TabSecurityState? {
-        guard tabId == trackedTabId else { return liveState }
+    func displayedState(for source: SourceKey, liveState: TabSecurityState?) -> TabSecurityState? {
+        guard source == trackedSource else { return liveState }
         return displayed
     }
 
-    func update(tabId: UUID?, state: TabSecurityState?) {
-        if tabId != trackedTabId {
+    func update(source: SourceKey, state: TabSecurityState?) {
+        if source != trackedSource {
+            generation &+= 1
             pendingUnknownTask?.cancel()
             pendingUnknownTask = nil
-            trackedTabId = tabId
+            trackedSource = source
             displayed = state
             return
         }
 
         if state == .unknown, let current = displayed, current != .unknown, current != .unavailable {
             guard pendingUnknownTask == nil else { return }
-            let expectedTabId = tabId
+            let expectedSource = source
+            let expectedGeneration = generation
             let grace = unknownGraceDuration
             pendingUnknownTask = Task { [weak self] in
                 do { try await Task.sleep(for: grace) } catch { return }
-                guard let self, self.trackedTabId == expectedTabId else { return }
+                guard !Task.isCancelled,
+                      let self,
+                      self.trackedSource == expectedSource,
+                      self.generation == expectedGeneration
+                else { return }
                 self.pendingUnknownTask = nil
                 self.displayed = .unknown
             }
             return
         }
 
+        generation &+= 1
         pendingUnknownTask?.cancel()
         pendingUnknownTask = nil
         if displayed != state {
