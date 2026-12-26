@@ -615,6 +615,7 @@ impl RtcPeerController {
             RtcPeerInput::StateTick(tick) => Some(tick.generation),
             RtcPeerInput::Lane(LaneEvent::Opened { generation, .. })
             | RtcPeerInput::Lane(LaneEvent::Closed { generation, .. })
+            | RtcPeerInput::Lane(LaneEvent::AuthenticationRejected { generation, .. })
             | RtcPeerInput::LaneCreationFailed { generation, .. }
             | RtcPeerInput::TrackMutationTimedOut { generation }
             | RtcPeerInput::MailboxOverflow { generation } => Some(*generation),
@@ -1350,7 +1351,10 @@ impl RtcPeerController {
             RtcPeerInput::Lane(LaneEvent::Opened { generation, lane }) => {
                 self.lanes.mark_ready(*generation, *lane);
             }
-            RtcPeerInput::Lane(LaneEvent::Closed { generation, lane }) => {
+            RtcPeerInput::Lane(
+                LaneEvent::Closed { generation, lane }
+                | LaneEvent::AuthenticationRejected { generation, lane },
+            ) => {
                 self.lanes.remove(*generation, *lane);
             }
             _ => {}

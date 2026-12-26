@@ -166,3 +166,32 @@ diff --git a/src/Supramark.tsx b/src/Supramark.tsx
 +    scheduleDocumentParse,
      documentCache,
      documentCacheKey,
+diff --git a/src/DiagramNode.tsx b/src/DiagramNode.tsx
+--- a/src/DiagramNode.tsx
++++ b/src/DiagramNode.tsx
+@@ -5,3 +5,4 @@
+   type LayoutChangeEvent,
++  ScrollView,
+   StyleSheet,
+   Text,
+@@ -34,3 +35,5 @@
+    */
+-  diagramConfig?: SupramarkDiagramConfig;
++  diagramConfig?: SupramarkDiagramConfig & {
++    renderError?: (engine: string, code: string, error: string) => React.ReactElement | null;
++  };
+   /** Global cache option used only when diagram-specific policies do not override it. */
+@@ -252,6 +255,12 @@
+   if (error) {
++    const fallback = diagramConfig?.renderError?.(normalizedEngine, node.code, error);
++    const Container = height === undefined ? View : ScrollView;
+     return (
+       <View style={placeholderStyle} testID="supramark-diagram-error">
+-        <Text style={styles.errorText}>Diagram render error: {error}</Text>
++        {fallback ? (
++          <Container style={{ width: '100%' }}>{fallback}</Container>
++        ) : (
++          <Text style={styles.errorText}>Diagram render error: {error}</Text>
++        )}
+       </View>
+     );

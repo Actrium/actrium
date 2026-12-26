@@ -502,9 +502,9 @@ mod tests {
         let grant_json = format!(
             r#"{{
                 "challenge": {},
-                "claims": {{"id":{},"revocation_generation":1,"issued_at_ms":100,"not_after_ms":200,"evidence_digest":{},"assessment_digest":{}}},
-                "assessment": {{"permission":"ALLOW","policy_version":"default-v1","tcb":"UpToDate","advisories":[],"warnings":[],"coverage":{{"cpu":"verified","boot":"verified","accelerator":"verified","attachment":"unknown"}},"profile_digest":{},"findings_digest":{},"previous":null,"admission":null}},
-                "current": {{"id":{},"revocation_generation":1,"deadline_ms":200}},
+                "claims": {{"id":{},"revocation_generation":1,"issued_at_ms":100,"evidence_digest":{},"assessment_digest":{}}},
+                "assessment": {{"permission":"ALLOW","policy_version":"default-v1","tcb":"UpToDate","advisories":[],"warnings":[],"coverage":{{"cpu":"verified","boot":"verified","accelerator":"verified","attachment":"unknown"}},"profile_digest":{},"findings_digest":{},"admission":null}},
+                "current": {{"id":{},"revocation_generation":1}},
                 "signature": "{}",
                 "ticket": {{"a":1,"a":2}}
             }}"#,

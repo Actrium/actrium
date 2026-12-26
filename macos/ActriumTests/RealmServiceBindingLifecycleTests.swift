@@ -1199,4 +1199,342 @@ struct RealmServiceBindingLifecycleTests {
         let sharedConnection = try await sharedStartup.value
         #expect(sharedConnection == "late-connection")
     }
+
+    @Test func targetCacheReusesHealthyServiceDuringStreamingAndRediscoversOnExpiryOrFailure() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var reuseCount = 0
+        var rediscoverCount = 0
+
+        // Simulate 50 rapid streaming PollResponse RPCs over 25 seconds: zero
+        // RouteCandidates rediscoveries while the target remains fresh.
+        for poll in 0..<50 {
+            let now = start.advanced(by: .milliseconds(poll * 500))
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: targetA,
+                cache: cache,
+                now: now,
+                reuse: {
+                    reuseCount += 1
+                    return targetA
+                },
+                rediscover: {
+                    rediscoverCount += 1
+                    return targetB
+                }
+            )
+            #expect(outcome.connection == targetA)
+            #expect(!outcome.rediscovered)
+        }
+        #expect(reuseCount == 50)
+        #expect(rediscoverCount == 0)
+
+        // Forced rediscovery (e.g. after ConnectionNotReady) immediately switches to targetB.
+        let forced = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            forceRediscover: true,
+            now: start.advanced(by: .seconds(2)),
+            reuse: {
+                reuseCount += 1
+                return targetA
+            },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(forced.connection == targetB)
+        #expect(forced.rediscovered)
+        #expect(rediscoverCount == 1)
+
+        // Invalidation after a peer failure forces rediscovery on the next RPC.
+        cache.invalidate(ifTarget: targetB)
+        #expect(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(5))))
+        cache.invalidate(ifTarget: targetA)
+        #expect(!cache.isFresh(for: targetA, at: start.advanced(by: .seconds(5))))
+
+        let afterInvalidation = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetA,
+            cache: cache,
+            now: start.advanced(by: .seconds(5)),
+            reuse: { targetA },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(afterInvalidation.connection == targetB)
+        #expect(afterInvalidation.rediscovered)
+        #expect(rediscoverCount == 2)
+
+        // After recording targetB, TTL expiry triggers a fresh discovery.
+        let refreshedAt = start.advanced(by: .seconds(5))
+        cache.recordVerified(targetB, at: refreshedAt)
+        #expect(cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(29))))
+        #expect(!cache.isFresh(for: targetB, at: refreshedAt.advanced(by: .seconds(30))))
+
+        let afterExpiry = try await RealmServiceBinding.resolveCallConnection(
+            currentTarget: targetB,
+            cache: cache,
+            now: refreshedAt.advanced(by: .seconds(30)),
+            reuse: { targetB },
+            rediscover: {
+                rediscoverCount += 1
+                return targetB
+            }
+        )
+        #expect(afterExpiry.rediscovered)
+        #expect(rediscoverCount == 3)
+    }
+
+    @Test func targetInvalidationMatchesTransportAndSessionErrorsOnly() {
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
+            ActrBindings.ActrError.ConnectionNotReady(info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100))
+        ))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
+            ActrBindings.ActrError.DeliveryUncertain(operationId: "op-1", cause: "transport retired")
+        ))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.Unavailable(msg: "peer down")))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.TimedOut))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.NotFound(msg: "missing")))
+        #expect(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "SessionExpired")))
+        #expect(!RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "Invalid request payload")))
+    }
+
+    @Test func remoteConnectionNotReadyDispatchesOnceWithoutReplayAndNextCallRediscovers() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+        var connectionNotReadyNotified = 0
+
+        func selectConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: currentTarget,
+                cache: cache,
+                now: now,
+                reuse: { currentTarget },
+                rediscover: {
+                    rediscoverCount += 1
+                    currentTarget = targetB
+                    cache.recordVerified(targetB, at: now)
+                    return targetB
+                }
+            )
+            return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+        }
+
+        // First call receives a remote 10011 ConnectionNotReady: must dispatch
+        // exactly once (no automatic replay) and invalidate the cached target.
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.ConnectionNotReady(
+                        info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100)
+                    )
+                },
+                invalidateTarget: { target in
+                    cache.invalidate(ifTarget: target)
+                },
+                onConnectionNotReady: { _ in
+                    connectionNotReadyNotified += 1
+                }
+            )
+            Issue.record("Remote ConnectionNotReady must propagate without replaying.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .ConnectionNotReady = error else {
+                Issue.record("Expected ConnectionNotReady, got \(error)")
+                return
+            }
+        }
+
+        #expect(dispatchedTargets == [targetA])
+        #expect(rediscoverCount == 0)
+        #expect(connectionNotReadyNotified == 1)
+        #expect(!cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        // The next independent caller RPC sees the invalidated cache and rediscovers B.
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "ok-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in connectionNotReadyNotified += 1 }
+        )
+        #expect(reply == "ok-2")
+        #expect(dispatchedTargets == [targetA, targetB])
+        #expect(rediscoverCount == 1)
+    }
+
+    @Test func pinnedReplyPeerFailureNeverDispatchesToReplacementUntilReregistration() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var pinnedReplyTarget: ActrBindings.ActrId? = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+        var failRepliesTargets: [ActrBindings.ActrId] = []
+
+        func selectReplyConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            try await RealmServiceReplySelection.resolve(pinned: {
+                guard let pinned = pinnedReplyTarget else { return nil }
+                return (pinned, .pinned)
+            }) {
+                let outcome = try await RealmServiceBinding.resolveCallConnection(
+                    currentTarget: currentTarget,
+                    cache: cache,
+                    now: now,
+                    reuse: { currentTarget },
+                    rediscover: {
+                        rediscoverCount += 1
+                        currentTarget = targetB
+                        cache.recordVerified(targetB, at: now)
+                        return targetB
+                    }
+                )
+                return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+            }
+        }
+
+        // Triggering RPC on pinned A fails with ConnectionNotReady: failReplies
+        // closes the registration on A and the error propagates without dispatching to B.
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectReplyConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.ConnectionNotReady(
+                        info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100)
+                    )
+                },
+                invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+                onConnectionNotReady: { target in
+                    failRepliesTargets.append(target)
+                    if pinnedReplyTarget == target {
+                        pinnedReplyTarget = nil
+                    }
+                }
+            )
+            Issue.record("Pinned reply peer failure must surface peer loss to the caller.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .ConnectionNotReady = error else {
+                Issue.record("Expected ConnectionNotReady, got \(error)")
+                return
+            }
+        }
+
+        #expect(failRepliesTargets == [targetA])
+        #expect(pinnedReplyTarget == nil)
+        #expect(dispatchedTargets == [targetA])
+        #expect(rediscoverCount == 0)
+
+        // Caller re-registers its reply stream first, which rediscovers and pins B.
+        let reregistered = try await selectReplyConnection(at: start.advanced(by: .seconds(2)))
+        #expect(reregistered.0 == targetB)
+        #expect(reregistered.1 == .rediscovered)
+        #expect(rediscoverCount == 1)
+        pinnedReplyTarget = reregistered.0
+
+        // Only after re-registration on B does the next RPC dispatch to B.
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectReplyConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "reply-from-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in }
+        )
+        #expect(reply == "reply-from-2")
+        #expect(dispatchedTargets == [targetA, targetB])
+    }
+
+    @Test func deliveryUncertainDispatchesOnceInvalidatesCacheAndNextPollRediscovers() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+
+        func selectConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: currentTarget,
+                cache: cache,
+                now: now,
+                reuse: { currentTarget },
+                rediscover: {
+                    rediscoverCount += 1
+                    currentTarget = targetB
+                    cache.recordVerified(targetB, at: now)
+                    return targetB
+                }
+            )
+            return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+        }
+
+        // DeliveryUncertain must propagate after a single dispatch (no replay)
+        // and invalidate the cached target so the next poll does not stick to A.
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.DeliveryUncertain(
+                        operationId: "poll-1",
+                        cause: "WebRTC transport retired"
+                    )
+                },
+                invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+                onConnectionNotReady: { _ in
+                    Issue.record("DeliveryUncertain must not invoke ConnectionNotReady teardown.")
+                }
+            )
+            Issue.record("DeliveryUncertain must propagate without replaying.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .DeliveryUncertain = error else {
+                Issue.record("Expected DeliveryUncertain, got \(error)")
+                return
+            }
+        }
+
+        #expect(dispatchedTargets == [targetA])
+        #expect(rediscoverCount == 0)
+        #expect(!cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        // Next independent poll rediscovers B immediately without waiting for TTL expiry.
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "poll-ok-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in }
+        )
+        #expect(reply == "poll-ok-2")
+        #expect(dispatchedTargets == [targetA, targetB])
+        #expect(rediscoverCount == 1)
+    }
 }

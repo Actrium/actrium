@@ -32,7 +32,7 @@ use actr_protocol::ActrId;
 
 use super::authentication::{ActrChannelCredentials, RtcAuthentication};
 use crate::inbound::MediaFrameRegistry;
-use crate::transport::{SecureCell, SecureChannelState};
+use crate::transport::{NetworkError, SecureCell, SecureChannelState};
 use crate::wire::webrtc::rtc::inbound::InboundRouter;
 use crate::wire::webrtc::rtc::media::TrackMeta;
 use crate::wire::webrtc::rtc::status::LaneKind;
@@ -781,6 +781,7 @@ pub(super) async fn lane_pump(
     // Set when the lane opens: the proof cannot start before then, so budgeting
     // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
     let mut lane_opened = false;
+    let mut auth_rejected = false;
     let mut initial_opened_reported = authentication.is_none();
     let mut peer_supports_in_channel_rotation = false;
     let mut auth_deadline: Option<Instant> = None;
@@ -1044,6 +1045,8 @@ pub(super) async fn lane_pump(
                         ) => result,
                     };
                     if !matches!(start, Ok(Ok(()))) {
+                        auth_rejected =
+                            matches!(start, Ok(Err(NetworkError::AuthenticationError(_))));
                         tracing::warn!(?start, "WebRTC Actr authentication failed to start");
                         break;
                     }
@@ -1079,6 +1082,7 @@ pub(super) async fn lane_pump(
                     if early_authentication.is_some()
                         || actr_relay_security::validate_initial_handshake_record(record).is_err()
                     {
+                        auth_rejected = true;
                         tracing::warn!(
                             peer = %peer_id.to_string_repr(),
                             generation,
@@ -1100,6 +1104,7 @@ pub(super) async fn lane_pump(
                     if let Some(auth) = authentication.as_mut() {
                         if record == super::authentication::RTC_REAUTH_REQUEST_RECORD {
                             if !initial_opened_reported {
+                                auth_rejected = true;
                                 tracing::warn!(
                                     peer = %peer_id.to_string_repr(),
                                     generation,
@@ -1206,6 +1211,8 @@ pub(super) async fn lane_pump(
                         let outcome = match receive {
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(AuthFailure::Fatal(error))) => {
+                                auth_rejected = !initial_opened_reported
+                                    && matches!(error, NetworkError::AuthenticationError(_));
                                 tracing::warn!(
                                     ?error,
                                     "WebRTC Actr authentication failed fatally; closing the lane"
@@ -1532,7 +1539,12 @@ pub(super) async fn lane_pump(
         secure.drive_terminal(SecureChannelState::Closed);
         let _ = channel.close().await;
     }
-    let _ = lane_tx.send(LaneEvent::Closed { generation, lane }).await;
+    let event = if auth_rejected {
+        LaneEvent::AuthenticationRejected { generation, lane }
+    } else {
+        LaneEvent::Closed { generation, lane }
+    };
+    let _ = lane_tx.send(event).await;
 }
 
 /// Owns the physical resources of one PC generation.

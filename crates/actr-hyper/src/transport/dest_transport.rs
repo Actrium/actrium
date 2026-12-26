@@ -702,17 +702,22 @@ impl DestTransport {
             // 5. All attempts failed, wait for connection status change
             tracing::info!("⏳ Waiting for connection status...");
 
-            if self.conn_mgr.is_closed() {
-                return DestSendAttempt::failed_pre_send(NetworkError::ChannelClosed(
-                    "connection manager closed".into(),
-                ));
-            }
-
-            if !self
-                .conn_mgr
-                .has_live_candidate(&candidate_conn_types)
-                .await
+            if self.conn_mgr.is_closed()
+                || !self
+                    .conn_mgr
+                    .has_live_candidate(&candidate_conn_types)
+                    .await
             {
+                if candidate_conn_types.contains(&ConnType::WebRTC)
+                    && let Some(error) = self.conn_mgr.rtc_auth_failure().await
+                {
+                    return DestSendAttempt::failed_pre_send(error);
+                }
+                if self.conn_mgr.is_closed() {
+                    return DestSendAttempt::failed_pre_send(NetworkError::ChannelClosed(
+                        "connection manager closed".into(),
+                    ));
+                }
                 return DestSendAttempt::failed(
                     NetworkError::NoRoute(format!(
                         "all transport candidates exhausted for {payload_type:?}: {candidate_conn_types:?}"
@@ -940,6 +945,9 @@ impl DestTransport {
                 }
             }
             if !self.has_live_connection_candidate().await || ready.changed().await.is_err() {
+                if let Some(error) = self.conn_mgr.rtc_auth_failure().await {
+                    return Err(error);
+                }
                 let message = match self.conn_mgr.failure_summary().await {
                     Some(detail) => format!("Peer has no usable RPC channel ({detail})"),
                     None => "Peer has no usable RPC channel".into(),

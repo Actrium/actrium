@@ -920,6 +920,23 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
 
+  publish-actrium-ios:
+    name: Publish Actrium iOS IPA
+    needs: [context, create-release]
+    if: needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false'
+    uses: ./.github/workflows/_actrium-ios-release.yml
+    with:
+      tag: v${{ needs.context.outputs.version }}
+      source_sha: ${{ needs.context.outputs.release_sha }}
+      publish: ${{ !fromJSON(needs.context.outputs.dry_run) }}
+    secrets:
+      IOS_SIGNING_P12_BASE64: ${{ secrets.IOS_SIGNING_P12_BASE64 }}
+      IOS_SIGNING_P12_PASSWORD: ${{ secrets.IOS_SIGNING_P12_PASSWORD }}
+      IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+
   # ── Publish Loran server binaries ───────────────────────────────────────
   publish-loran:
     name: Publish Loran server binaries
@@ -1021,6 +1038,7 @@ jobs:
       - publish-actrium-macos
       - publish-actrium-windows
       - publish-actrium-android
+      - publish-actrium-ios
       - publish-loran
       - build-asp-agent
       - publish-asp-agent
@@ -1051,6 +1069,7 @@ jobs:
           MACOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-macos.result || '' }}
           WINDOWS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-windows.result || '' }}
           ANDROID_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-android.result || '' }}
+          IOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-ios.result || '' }}
           ASP_AGENT_BUILD_RESULT: ${{ needs.build-asp-agent.result }}
           ASP_AGENT_PUBLISH_RESULT: ${{ needs.publish-asp-agent.result }}
           REGISTRY_PUBLISH_JOB_RESULTS: |

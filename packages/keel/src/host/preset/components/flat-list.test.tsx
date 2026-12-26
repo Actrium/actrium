@@ -985,3 +985,40 @@ test('macOS sizes history from the viewport and measured tail instead of the row
     await history.close();
   }
 });
+
+test('forwards host scroll ownership to native Guest rows and data lists', async () => {
+  for (const tree of [
+    (enabled: boolean) => <FlatList rowIds={['a']} renderedRowIds={[]} onRenderRows={() => {}}
+      scrollEnabled={enabled} />,
+    (enabled: boolean) => <FlatList data={['a']} renderItem={() => null} scrollEnabled={enabled} />,
+  ]) {
+    let list: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => { list = create(tree(false)); });
+      expect(list!.root.findByType(nativeListTag).props.scrollEnabled).toBe(false);
+      await act(async () => { list!.update(tree(true)); });
+      expect(list!.root.findByType(nativeListTag).props.scrollEnabled).toBe(true);
+    } finally {
+      await act(async () => { list?.unmount(); });
+    }
+  }
+});
+
+test('macOS end history forwards scrollEnabled changes to its native scroll view', async () => {
+  const tree = (scrollEnabled?: boolean) => (
+    <FlatList nativeEndFollowing initialScrollPosition="end" rowIds={['a']} renderedRowIds={[]}
+      onRenderRows={() => {}} scrollEnabled={scrollEnabled} />
+  );
+  let list: ReturnType<typeof create> | undefined;
+  const history = () => list!.root.findByProps({ nativeID: 'keel-history' });
+  try {
+    await act(async () => { list = create(tree()); });
+    expect(history().props.scrollEnabled).toBeUndefined();
+    await act(async () => { list!.update(tree(false)); });
+    expect(history().props.scrollEnabled).toBe(false);
+    await act(async () => { list!.update(tree(true)); });
+    expect(history().props.scrollEnabled).toBe(true);
+  } finally {
+    await act(async () => { list?.unmount(); });
+  }
+});

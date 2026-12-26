@@ -377,6 +377,12 @@ message RouteCandidatesRequest {
   // Client's service fingerprint; used by EXACT_MATCH_FIRST ranking factor to
   // prioritise candidates whose fingerprint matches exactly.
   required string client_fingerprint = 4;
+  // Request only instance IDs for the authenticated Front's App topology.
+  optional bool for_app_topology = 5 [default = false];
+  // Must match the current signed App Profile for topology queries.
+  optional uint64 profile_sequence = 6;
+  // Connected primary whose deployed downstream bindings the server checks.
+  optional ActrId service_actr_id = 7;
 }
 
 // WebSocket address entry for a route candidate

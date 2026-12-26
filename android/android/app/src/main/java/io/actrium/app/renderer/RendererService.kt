@@ -1,11 +1,13 @@
 package io.actrium.app.renderer
 
+import android.app.Dialog
 import android.app.Service
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
@@ -15,7 +17,13 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.SurfaceControlViewHost
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactRootView
@@ -34,10 +42,14 @@ import java.util.zip.ZipFile
  * SAME fingerprint (publisher domain); different fingerprints never share a
  * process (site isolation, mirroring the macOS RendererProcessPool).
  *
- * Each tab's view is embedded into the host through SurfaceControlViewHost:
- * the renderer sets the root view, hands out a SurfacePackage, and the host
- * attaches it to its SurfaceView. Input is dispatched by the system according
- * to the SurfaceControl's on-screen placement.
+ * Two presentation paths (see [GuestPresentation]):
+ *  - API 33+: the tab's view is embedded into the host through
+ *    SurfaceControlViewHost: the renderer sets the root view, hands out a
+ *    SurfacePackage, and the host attaches it to its SurfaceView.
+ *  - below API 33: each displayed tab lives in a window of this process that
+ *    belongs to the host Activity and is laid out over the host's content
+ *    area. A real window with a DecorView is what lets the IME, the insertion
+ *    handles, text selection and the floating text toolbar work there.
  *
  * The root view is a ReactRootView running the ActriumGuestHost component;
  * the verified guest bundle arrives via loadPackage and is served to JS by
@@ -100,26 +112,41 @@ open class RendererService : Service() {
     )
 
     private class TabSurface(
-        val scvh: SurfaceControlViewHost,
-        /** Stable root installed into the SCVH; committed Guests swap in as
-         *  its child because ViewRootImpl installs an SCVH root only once. */
+        /** Stable content of the tab's window; committed Guests swap in as its
+         *  child so the window itself survives a navigation. */
         val container: FrameLayout,
         var view: ReactRootView?,
-        val hostToken: IBinder?,
         override var width: Int,
         override var height: Int,
         var displayedRevision: String?,
-        /** A real re-configuration is still owed before frames reach the
-         *  screen. Set on attach and on surface recreation. Main thread only. */
+        /** Embedded path: the SurfaceControlViewHost that renders the tab into
+         *  the host SurfaceView. Null on the Activity-window path. */
+        val scvh: SurfaceControlViewHost? = null,
+        /** Embedded path: the host SurfaceView's host token, null on the
+         *  Activity-window path. */
+        val hostToken: IBinder? = null,
+        /** The window over the host's content area, present only while shown
+         *  on the Activity-window path. */
+        var dialog: Dialog? = null,
+        /** The host Activity the window belongs to. A recreated host Activity
+         *  supplies a new one. */
+        var activityToken: IBinder? = null,
+        var shown: Boolean = false,
+        var left: Int = 0,
+        var top: Int = 0,
+        /** Embedded path: a real re-configuration is still owed before frames
+         *  reach the screen. Set on attach and on surface recreation. */
         override var needsReconfigure: Boolean = false,
-        /** A bounded fallback recovery is armed; cleared when it runs. */
+        /** Embedded path: a bounded fallback recovery is armed. */
         override var deadlineScheduled: Boolean = false,
-        /** Monotonic per-recovery marker; stale deadlines are dropped. Read
-         *  from the settle path off the main thread, so it is volatile. */
+        /** Embedded path: monotonic per-recovery marker; stale deadlines are
+         *  dropped. Read from the settle path off the main thread. */
         @Volatile
         override var recoveryGeneration: Int = 0,
     ) : ReconfigurableSurface {
-        override fun relayout(width: Int, height: Int) = scvh.relayout(width, height)
+        override fun relayout(width: Int, height: Int) {
+            scvh?.relayout(width, height)
+        }
 
         override fun requestLayout() {
             view?.requestLayout()
@@ -128,6 +155,41 @@ open class RendererService : Service() {
 
     private val binder = object : IRendererService.Stub() {
         override fun attachTab(
+            tabId: String,
+            x: Int,
+            y: Int,
+            width: Int,
+            height: Int,
+            config: Bundle?,
+        ) = runOnMainAndWait {
+            config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
+                ?: error("The Front revision is missing")
+            val existing = tabs[tabId]
+            if (existing != null) RendererGuestMenus.dismiss(tabId)
+            if (existing != null) {
+                existing.left = x
+                existing.top = y
+                existing.width = width
+                existing.height = height
+                if (existing.shown) relayoutTabWindow(existing)
+                return@runOnMainAndWait
+            }
+            // A brand-new tab has no root yet: starting one here would let it
+            // pull the committed bundle concurrently with the candidate root.
+            val container = GuestSurfaceContainer.create(displayContext())
+            tabs[tabId] = TabSurface(
+                container = container,
+                view = null,
+                width = width,
+                height = height,
+                displayedRevision = null,
+                left = x,
+                top = y,
+            )
+            AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
+        }
+
+        override fun attachTabEmbedded(
             tabId: String,
             hostToken: IBinder?,
             width: Int,
@@ -138,12 +200,10 @@ open class RendererService : Service() {
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
             if (existing != null) RendererGuestMenus.dismiss(tabId)
-            if (existing != null && existing.hostToken == hostToken) {
+            if (existing != null && existing.hostToken == hostToken && existing.scvh != null) {
                 existing.width = width
                 existing.height = height
                 existing.scvh.relayout(width, height)
-                existing.width = width
-                existing.height = height
                 return@runOnMainAndWait Bundle().apply {
                     putParcelable(KEY_SURFACE_PACKAGE, existing.scvh.surfacePackage)
                 }
@@ -167,20 +227,78 @@ open class RendererService : Service() {
             // Keep this container stable and swap its child on adoption.
             scvh.setView(container, width, height)
             val tab = TabSurface(
-                scvh = scvh,
                 container = container,
                 view = view,
-                hostToken = hostToken,
                 width = width,
                 height = height,
                 displayedRevision = existing?.displayedRevision,
+                scvh = scvh,
+                hostToken = hostToken,
             )
             tabs[tabId] = tab
-            AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
+            AppLog.i(TAG) { "attachTabEmbedded $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             // The first attach can race the host surface and drop the Guest's
             // first frames; mark it so the settle/deadline reconfigures once.
             surfaceRecovery.markNeedsReconfigure(tabId)
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
+        }
+
+        override fun setViewportEmbedded(tabId: String, width: Int, height: Int) {
+            mainHandler.post {
+                val tab = tabs[tabId] ?: return@post
+                surfaceRecovery.onViewportChanged(tabId, tab, width, height)
+            }
+        }
+
+        override fun surfaceRecreatedEmbedded(tabId: String) {
+            mainHandler.post { surfaceRecovery.markNeedsReconfigure(tabId) }
+        }
+
+        override fun showTab(
+            tabId: String,
+            activityToken: IBinder?,
+            x: Int,
+            y: Int,
+            width: Int,
+            height: Int,
+        ) {
+            mainHandler.post {
+                val tab = tabs[tabId] ?: return@post
+                val token = activityToken ?: return@post
+                tab.left = x
+                tab.top = y
+                tab.width = width
+                tab.height = height
+                if (tab.shown && tab.activityToken == token) {
+                    relayoutTabWindow(tab)
+                    return@post
+                }
+                if (tab.shown) removeTabWindow(tab)
+                addTabWindow(tabId, tab, token)
+            }
+        }
+
+        override fun hideTab(tabId: String) {
+            mainHandler.post {
+                val tab = tabs[tabId] ?: return@post
+                if (tab.shown) removeTabWindow(tab)
+            }
+        }
+
+        override fun setTabFocusable(tabId: String, focusable: Boolean) {
+            mainHandler.post {
+                val dialog = tabs[tabId]?.dialog ?: return@post
+                dialog.window?.let { window ->
+                    if (focusable) {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                        // The window may be holding a touch that asked for the
+                        // focus back; it can reach the Guest now.
+                        (dialog as? TabDialog)?.releaseHeldTouch()
+                    } else {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                    }
+                }
+            }
         }
 
         override fun loadPackage(
@@ -306,20 +424,31 @@ open class RendererService : Service() {
                             // Only the displayed root owns the tab's native
                             // menus. Registering the candidate earlier would
                             // let a discarded refresh displace the still-live
-                            // Guest's registration. Menus present through the
-                            // same repaint path as Guest frames; the renderer
-                            // has no Activity to drive vsync on its own.
-                            RendererGuestMenus.register(tabId, candidate.view) {
-                                surfaceRecovery.forceFrame(tabId)
+                            // Guest's registration.
+                            if (tab.scvh != null) {
+                                // Embedded path: menus present through the same
+                                // repaint path as Guest frames; the renderer
+                                // has no Activity to drive vsync on its own.
+                                RendererGuestMenus.register(tabId, candidate.view) {
+                                    surfaceRecovery.forceFrame(tabId)
+                                }
+                                // The adopted Guest's first frames race the
+                                // surface exactly like the first attach does,
+                                // but the attach-time fallback (3 s) may
+                                // already have fired while the commit was still
+                                // mounting the candidate. Re-arm here so the
+                                // settle repaint — or the new bounded deadline —
+                                // reconfigures the surface AFTER the Guest drew.
+                                surfaceRecovery.markNeedsReconfigure(tabId)
+                            } else {
+                                // Activity-window path: the Guest lives in a real
+                                // window with its own ViewRootImpl, so a layout
+                                // or overlay change is drawn without an explicit
+                                // repaint request.
+                                RendererGuestMenus.register(tabId, candidate.view) {
+                                    tab.container.requestLayout()
+                                }
                             }
-                            // The adopted Guest's first frames race the
-                            // surface exactly like the first attach does, but
-                            // the attach-time fallback (3 s) may already have
-                            // fired while the commit was still mounting the
-                            // candidate. Re-arm here so the settle repaint —
-                            // or the new bounded deadline — reconfigures the
-                            // surface AFTER the Guest actually drew.
-                            surfaceRecovery.markNeedsReconfigure(tabId)
                             runCatching { previous?.unmountReactApplication() }
                                 .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
                             AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
@@ -351,15 +480,20 @@ open class RendererService : Service() {
             }
         }
 
-        override fun setViewport(tabId: String, width: Int, height: Int) {
+        override fun setViewport(tabId: String, x: Int, y: Int, width: Int, height: Int) {
             mainHandler.post {
                 val tab = tabs[tabId] ?: return@post
-                surfaceRecovery.onViewportChanged(tabId, tab, width, height)
+                tab.left = x
+                tab.top = y
+                tab.width = width
+                tab.height = height
+                if (tab.shown) relayoutTabWindow(tab)
             }
         }
 
-        override fun surfaceRecreated(tabId: String) {
-            mainHandler.post { surfaceRecovery.markNeedsReconfigure(tabId) }
+        override fun surfaceRecreated(tabId: String, hostToken: IBinder?, x: Int, y: Int, width: Int, height: Int) {
+            // Same work as showing: re-add the window under the new parent.
+            showTab(tabId, hostToken, x, y, width, height)
         }
 
         override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
@@ -492,14 +626,191 @@ open class RendererService : Service() {
     }
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
-     *  the embedded surface and its native resources are released. */
+     *  the window and its native resources are released. */
     private fun releaseTabSurface(tabId: String, tab: TabSurface) {
+        if (tab.shown) removeTabWindow(tab)
         tapPresentation.release(tabId)
         tab.view?.let { view ->
             RendererGuestMenus.unregister(tabId, view)
             view.unmountReactApplication()
         }
-        tab.scvh.release()
+        tab.scvh?.release()
+    }
+
+    /** Adds the tab's window as a window of the host Activity, positioned
+     *  over the host's content area. A Dialog supplies the real DecorView the
+     *  platform needs for the floating text toolbar. Renderer main thread
+     *  only. */
+    private fun addTabWindow(tabId: String, tab: TabSurface, activityToken: IBinder) {
+        val dialog = TabDialog(tabId, displayContext(), activityToken) { host }
+        dialog.setContentView(
+            tab.container,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        applyTabWindowLayout(dialog, tab)
+        dialog.show()
+        tab.dialog = dialog
+        tab.activityToken = activityToken
+        tab.shown = true
+    }
+
+    /** Takes the tab's window down. The Guest's container is detached from
+     *  the dialog first: the dialog only borrows it, and the next window
+     *  needs to add it again. Renderer main thread only. */
+    private fun removeTabWindow(tab: TabSurface) {
+        tab.shown = false
+        tab.activityToken = null
+        tab.dialog?.let { dialog ->
+            (dialog as? TabDialog)?.clearHeldTouch()
+            runCatching { dialog.dismiss() }
+                .onFailure { AppLog.w(TAG, it) { "failed to remove renderer window" } }
+            // dismiss() only takes the dialog's own decor view out of the
+            // window manager; the container is still the dialog's content.
+            (tab.container.parent as? ViewGroup)?.removeView(tab.container)
+        }
+        tab.dialog = null
+    }
+
+    private fun relayoutTabWindow(tab: TabSurface) {
+        tab.dialog?.let { applyTabWindowLayout(it, tab) }
+    }
+
+    /** Forces the tab's window through a real relayout: steps the height
+     *  down by one pixel and back, the window-path analogue of the embedded
+     *  relayout dance. The restore waits for the shrunk traversal to commit;
+     *  applying both sizes back to back would coalesce into a no-op. */
+    private fun danceTabWindow(tab: TabSurface) {
+        val window = tab.dialog?.window ?: return
+        val width = tab.width
+        val height = tab.height
+        if (width <= 0 || height <= 1) return
+        window.setLayout(width, height - 1)
+        mainHandler.postDelayed({
+            if (tabs.values.contains(tab) && tab.width == width && tab.height == height) {
+                window.setLayout(width, height)
+            }
+        }, 100L)
+    }
+
+    /** Positions the tab's window over the host's content area, in the host
+     *  window's coordinates. Renderer main thread only. */
+    private fun applyTabWindowLayout(dialog: Dialog, tab: TabSurface) {
+        dialog.window?.let { window ->
+            // Every field changes in one attributes object: setLayout() and
+            // setGravity() each dispatch on their own, so a later x/y change
+            // would otherwise wait for another layout pass to reach the
+            // window manager.
+            val params = window.attributes
+            params.gravity = Gravity.TOP or Gravity.START
+            params.width = tab.width
+            params.height = tab.height
+            params.x = tab.left
+            params.y = tab.top
+            window.attributes = params
+        }
+    }
+
+    /** A frameless window of the host Activity: it is the guest's content
+     *  area and nothing else. The host keeps navigation (Back) and everything
+     *  outside the content area, so this window adds no dim, animation or
+     *  chrome of its own.
+     *
+     *  [activityToken] makes the window the host Activity's own. A Dialog in
+     *  an Activity gets that token from its Context; this process has no
+     *  Activity, so the host passes the token and it goes into the window's
+     *  layout directly. Only a window of the Activity has a window type
+     *  outside the sub-window range, which is what keeps the platform's text
+     *  handles enabled. */
+    private class TabDialog(
+        private val tabId: String,
+        context: Context,
+        activityToken: IBinder,
+        private val host: () -> IRendererHost?,
+    ) : Dialog(context) {
+        init {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.let { window ->
+                window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                // The host positions this window in its own full-screen
+                // coordinates. Without this flag an Activity window is placed
+                // relative to the area below the status bar, which would push
+                // the guest down by the status bar's height.
+                window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+                // An Activity window is touch-modal by default: it would also
+                // swallow every touch outside its bounds, which here belongs to
+                // the host's toolbar and address bar. Let those reach the host.
+                window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+                // The host resizes its content for the IME and forwards the new
+                // bounds, so the window itself must not move for the IME on
+                // top of that.
+                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                @Suppress("DEPRECATION")
+                window.setWindowAnimations(0)
+                window.attributes.apply {
+                    type = WindowManager.LayoutParams.TYPE_APPLICATION
+                    token = activityToken
+                }
+            }
+            setCancelable(false)
+            setCanceledOnTouchOutside(false)
+        }
+
+        override fun onBackPressed() {
+            // Back belongs to the host, which owns navigation and history.
+            // This window holds the window focus while a Guest is displayed,
+            // so the system delivers Back here instead of to the host.
+            host()?.let { runCatching { it.onGuestWindowBack(tabId) } }
+        }
+
+        /** The touch that asked for the focus back, kept from ACTION_DOWN to
+         *  ACTION_UP while this window is kept from taking focus. */
+        private var heldTouch: MutableList<MotionEvent>? = null
+
+        /** This window can take focus again: hand over the touch that asked
+         *  for it, so that the same tap also reaches the Guest. */
+        fun releaseHeldTouch() {
+            val pending = heldTouch ?: return
+            heldTouch = null
+            pending.forEach { event ->
+                try {
+                    super.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+
+        /** Drops a held touch whose focus hand-back never arrived (the
+         *  window is being removed). */
+        fun clearHeldTouch() {
+            heldTouch?.forEach { it.recycle() }
+            heldTouch = null
+        }
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (window?.attributes?.flags?.let { it and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0 } != true) {
+                return super.dispatchTouchEvent(ev)
+            }
+            // This window is kept from taking focus (the host is editing its
+            // address bar). A touch can do nothing for the Guest yet: it
+            // would neither focus a field nor bring up the keyboard. Hold the
+            // touch and ask the host for the focus back; the host answers by
+            // making this window focusable again, and the touch is then
+            // handed over in full, so one tap is enough.
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    heldTouch = mutableListOf(MotionEvent.obtain(ev))
+                    host()?.let { runCatching { it.onGuestWindowTouched(tabId) } }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    heldTouch?.forEach { it.recycle() }
+                    heldTouch = null
+                }
+                else -> heldTouch?.add(MotionEvent.obtain(ev))
+            }
+            return true
+        }
     }
 
     /** Releases a candidate root whose content never became visible. Runs on
@@ -643,18 +954,33 @@ open class RendererService : Service() {
         /** In-process entry point for the Guest Host's settle repaint. The
          *  Guest Host runs in this process, so no binder hop is needed.
          *
-         *  Two duties: recover the embedded surface when the host recreated
+         *  Embedded path: recovers the embedded surface when the host recreated
          *  it, and — because the renderer process has no Activity driving
-         *  vsync — force the pending Guest frame to present when a Fabric
-         *  commit would otherwise sit unpresented until the next input. */
+         *  vsync — forces the pending Guest frame to present when a Fabric
+         *  commit would otherwise sit unpresented until the next input.
+         *
+         *  Activity-window path: lays out and redraws the tab's window so a
+         *  commit that mounted after the window was shown reaches the screen
+         *  without waiting for the user's next touch. */
         fun requestSurfaceReconfigure(tabId: String) {
             val service = active ?: return
             service.mainHandler.post {
                 val tab = service.tabs[tabId] ?: return@post
-                if (tab.needsReconfigure) {
-                    service.surfaceRecovery.requestReconfigure(tabId)
+                if (tab.scvh != null) {
+                    if (tab.needsReconfigure) {
+                        service.surfaceRecovery.requestReconfigure(tabId)
+                    } else {
+                        service.surfaceRecovery.forceFrame(tabId)
+                    }
                 } else {
-                    service.surfaceRecovery.forceFrame(tabId)
+                    // The renderer process has no Activity driving vsync, so a
+                    // Fabric commit can mount without a frame ever presenting
+                    // until the next input event. Step the window size down and
+                    // back to force a real traversal, like the embedded path.
+                    tab.view?.requestLayout()
+                    tab.container.requestLayout()
+                    tab.container.invalidate()
+                    service.danceTabWindow(tab)
                 }
             }
         }

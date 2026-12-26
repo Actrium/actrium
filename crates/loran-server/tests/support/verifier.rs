@@ -411,10 +411,17 @@ async fn check_rpc_authorization(
         )
         .await;
         let claims = grant.claims.as_ref().unwrap();
+        let credential_claims =
+            IdentityClaims::decode(endpoint.identity.credential.claims.clone()).unwrap();
         assert_eq!(claims.request_digest, request.digest().to_vec());
         assert!(!claims.measured);
         assert_eq!(claims.authority_digest, claims.profile_digest);
-        assert!(claims.not_after_ms - claims.issued_at_ms <= rpc::MAX_TTL_MS);
+        assert!(claims.not_after_ms > claims.issued_at_ms);
+        assert_eq!(
+            claims.not_after_ms,
+            credential_claims.expires_at.saturating_mul(1000)
+        );
+        assert!(claims.not_after_ms - claims.issued_at_ms > 5_000);
         check_proof(
             &config.key().unwrap(),
             &rpc::signing_input(claims).unwrap(),
@@ -1149,8 +1156,7 @@ scope = "app_binding"
         )
         .await
     }
-    // This server has a Verifier but no hosted ASP. Only an explicit
-    // capability response permits the desktop to use ordinary discovery.
+    // Explicit deployment inspection remains unavailable without a hosted ASP.
     let lookup = GetProfileBindingRequest {
         policy_digest: request.policy_digest.clone(),
         scope: Some(ProfileServiceScope {
@@ -1275,8 +1281,8 @@ scope = "app_binding"
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
 
-    // The Service can query a directly selected worker when its ACL permits
-    // the Service. A Front can query a selected replica with its own ACL grant.
+    // The Service has a direct grant to the worker. Only the replica
+    // also grants business discovery to the Front.
     let worker = Reporter::register_with_access(
         &harness,
         REALM,
@@ -1309,17 +1315,18 @@ scope = "app_binding"
     .unwrap();
     tx.commit().await.unwrap();
     assert_ne!(worker.id(), replica.id());
-    for peer in [&worker, &replica] {
-        peer.submit(&peer.evidence(
+    let evidence = |peer: &Reporter| {
+        peer.evidence(
             1,
             &https_service_archive,
             &wasm,
             &rules,
             &["actr.receive", "net.https", WASM_DATA_STREAM_CAPABILITY],
             &[],
-        ))
-        .await;
-    }
+        )
+    };
+    worker.submit(&evidence(&worker)).await;
+    let replica_assurance = replica.submit(&evidence(&replica)).await;
     let graph_query = GetApplicationAssuranceRequest {
         dependency_actr_ids: vec![
             worker.id(),
@@ -1333,7 +1340,6 @@ scope = "app_binding"
     assert_eq!(graph_reply.actrs.len(), 5);
     assert!(matches!(&graph_reply.application_outcome,
         Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"));
-    let replica_assurance = node_assurance(&graph_reply, &replica.id());
     assert_eq!(
         verify_actr_assurance(&config, &replica_assurance, &replica.id(), now_ms())
             .unwrap()
@@ -1350,8 +1356,15 @@ scope = "app_binding"
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
+    // This fixture has no ASP. A direct ACL grant cannot establish a binding.
+    denied(&graph_reply, &replica.id());
     denied(&graph_reply, &worker.id());
     denied(&graph_reply, &unscoped_service.id());
+    let wrong_primary = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        ..request.clone()
+    };
+    denied(&batch(&front, &wrong_primary).await, &worker.id());
     let service_query = GetApplicationAssuranceRequest {
         service_actr_id: Some(worker.id()),
         dependency_actr_ids: vec![replica.id()],
@@ -1380,8 +1393,8 @@ scope = "app_binding"
             .unwrap();
     assert_eq!(revoked.rows_affected(), 1);
     let graph_reply = batch(&front, &graph_query).await;
-    denied(&graph_reply, &replica.id());
     denied(&graph_reply, &worker.id());
+    denied(&graph_reply, &replica.id());
     let denied_detail = GetActrAssuranceRequest {
         scope: None,
         actr_id: replica.id(),

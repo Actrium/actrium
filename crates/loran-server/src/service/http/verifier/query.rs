@@ -1,6 +1,9 @@
 use super::*;
 use actr_protocol::app_profile::AppPackageSelection;
-use platform::realm::acl::{ActrAcl, InspectionPolicy};
+use platform::realm::{
+    acl::{ActrAcl, InspectionPolicy},
+    profile,
+};
 use std::collections::BTreeMap;
 
 fn selection_for_front<'a>(
@@ -87,7 +90,7 @@ pub(super) async fn authorize_target(
 
 // Separate from route authorization. The authenticated Front must already be
 // allowed to discover the exact primary. Derive Inspect rules afresh from its
-// current deployment for each lookup, batch and evidence request.
+// current deployment for each binding lookup and individual query.
 type Bindings = BTreeMap<String, String>;
 
 // A permissive ACL on another replica must not turn it into evidence for a
@@ -106,8 +109,6 @@ fn indirect(selection: &AppPackageSelection, kind: &str) -> bool {
     })
 }
 
-/// The binding lookup is optional for a batch. Keep its error separate from
-/// failures that invalidate the caller or the entire Profile snapshot.
 struct Read {
     tx: sqlx::Transaction<'static, sqlx::Sqlite>,
     context: Context,
@@ -301,6 +302,7 @@ async fn checked_assurance(
 
 pub(super) enum TargetAuthorization<'a> {
     SelfCaller,
+    AppTopology,
     Direct {
         is_service: bool,
     },
@@ -520,8 +522,13 @@ pub(super) async fn application(
     for id in &request.dependency_actr_ids {
         ids.insert(id.clone(), target_id(realm, id)?);
     }
-    if let Some(id) = &request.service_actr_id {
-        ids.insert(id.clone(), target_id(realm, id)?);
+    let primary = request
+        .service_actr_id
+        .as_deref()
+        .map(|id| target_id(realm, id))
+        .transpose()?;
+    if let Some(id) = &primary {
+        ids.insert(id.to_string_repr(), id.clone());
     }
     ids.insert(caller_id.clone(), caller.id.clone());
 
@@ -536,59 +543,63 @@ pub(super) async fn application(
     if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
-    let mut binding_scope = None;
-    if caller_is_front
-        && !request.dependency_actr_ids.is_empty()
-        && let Some(service) = &request.service_actr_id
-        && server.bindings.is_some()
-    {
-        let scope = ProfileServiceScope {
-            service_actr_id: service.clone(),
-            profile_sequence: request.profile_sequence,
-        };
-        read = read
-            .with_bindings(server, &caller, &request.policy_digest, &scope)
-            .await?;
-        binding_scope = Some(scope);
-    }
+    let bindings = if caller_is_front && !request.dependency_actr_ids.is_empty() {
+        // Release the main database connection while reading ASP, then
+        // authenticate again against the same signed Profile.
+        read.tx.commit().await?;
+        let bindings = profile::topology_bindings(
+            server.bindings.as_deref(),
+            primary.as_ref(),
+            &read.context.profile,
+        )
+        .await;
+        let fresh = Read::begin(server, &caller, &request.policy_digest).await?;
+        if read.context.profile_sha256 != fresh.context.profile_sha256 {
+            return Err(Error::Changed);
+        }
+        read = fresh;
+        bindings
+    } else {
+        Bindings::new()
+    };
     let Read {
-        mut tx,
-        context,
-        bindings,
+        mut tx, context, ..
     } = read;
     let selection = selection_for_caller(&context, &caller)?;
-    let caller_is_front = selection.packages[&selection.front_package].r#type
-        == caller.claims.actr_type.to_program_identity();
     let mut targets = Vec::new();
     for (name, id) in ids {
         let is_self = id == caller.id;
-        let is_service =
-            caller_is_front && !is_self && request.service_actr_id.as_deref() == Some(&name);
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
-            let kind = registration.kind.to_program_identity();
-            let is_indirect = if is_self {
-                false
-            } else if caller_is_front
-                && !is_service
-                && server.bindings.is_some()
-                && indirect(selection, &kind)
-            {
-                require_binding(&bindings, &kind, &name)?;
-                if binding_scope.is_none() {
+            let auth = if is_self {
+                TargetAuthorization::SelfCaller
+            } else if caller_is_front {
+                if !profile::allows_app_topology(
+                    &context.profile,
+                    realm,
+                    request.profile_sequence,
+                    &caller.claims.actr_type,
+                    &registration.kind,
+                ) || !profile::topology_instance(
+                    &context.profile,
+                    primary.as_ref(),
+                    &bindings,
+                    &registration.kind,
+                    &id,
+                ) {
                     return Err(Error::Forbidden);
                 }
-                true
+                TargetAuthorization::AppTopology
             } else {
-                authorize_target(&mut tx, selection, &caller, &id, &registration, is_service)
-                    .await?;
-                false
+                // A non-Front caller still needs its own direct dependency and ACL.
+                authorize_target(&mut tx, selection, &caller, &id, &registration, false).await?;
+                TargetAuthorization::Direct { is_service: false }
             };
             let current = match current(&mut tx, &id, &registration).await {
                 Err(Error::Missing) => None,
                 result => Some(result?),
             };
-            Ok((registration, current, is_self, is_service, is_indirect))
+            Ok((registration, current, auth))
         }
         .await;
         targets.push((name, id, item));
@@ -597,43 +608,24 @@ pub(super) async fn application(
     let mut rows = Vec::new();
     for (name, id, target) in targets {
         let item = match target {
-            Ok((registration, current, is_self, is_service, is_indirect)) => {
-                let auth = if is_self {
-                    TargetAuthorization::SelfCaller
-                } else if is_indirect {
-                    TargetAuthorization::IndirectBinding {
-                        scope: binding_scope.as_ref().ok_or(Error::Forbidden)?,
-                        actr_id: &name,
-                    }
-                } else {
-                    TargetAuthorization::Direct { is_service }
-                };
-                match current {
-                    Some(current) => {
-                        reported_assurance(
-                            server,
-                            &caller,
-                            &context,
-                            &id,
-                            &registration,
-                            &current,
-                            auth,
-                        )
-                        .await
-                    }
-                    None => {
-                        runtime_assurance::project(
-                            server,
-                            &caller,
-                            &context,
-                            &id,
-                            &registration,
-                            auth,
-                        )
-                        .await
-                    }
+            Ok((registration, current, auth)) => match current {
+                Some(current) => {
+                    reported_assurance(
+                        server,
+                        &caller,
+                        &context,
+                        &id,
+                        &registration,
+                        &current,
+                        auth,
+                    )
+                    .await
                 }
-            }
+                None => {
+                    runtime_assurance::project(server, &caller, &context, &id, &registration, auth)
+                        .await
+                }
+            },
             Err(error) => Err(error),
         };
         rows.push(ActrAssuranceItem {
@@ -676,6 +668,7 @@ mod tests {
     const SEARCH: &str = "example.com/search@0.1.2";
     const TARGET: &str = "2.chat@example.com";
 
+    #[derive(Debug)]
     struct Deployment;
 
     #[async_trait::async_trait]

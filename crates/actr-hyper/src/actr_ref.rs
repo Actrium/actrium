@@ -271,16 +271,24 @@ impl ActrRef {
     }
 
     /// Look up candidates for an exact type from the system's accepted App
-    /// Profile in one signaling request. The signaling ACL applies even
-    /// when the Front workload has no direct dependency on this type.
+    /// Profile. Only topology queries use the current Profile sequence.
     pub async fn discover_profile_candidates(
         &self,
         target_type: &ActrType,
         count: u32,
+        profile_sequence: u64,
+        service_actr_id: &ActrId,
     ) -> ActrResult<Vec<ActrId>> {
         self.app_context()
             .await
-            .discover_candidates(target_type, count, false)
+            .discover_candidates(
+                target_type,
+                count,
+                crate::context::Discovery::AppTopology {
+                    profile_sequence,
+                    service_actr_id: service_actr_id.clone(),
+                },
+            )
             .await
     }
 

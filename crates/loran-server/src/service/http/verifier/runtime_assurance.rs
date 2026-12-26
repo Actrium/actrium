@@ -62,16 +62,21 @@ struct RuntimeEvidence<'a> {
     placement: &'a Placement,
 }
 
-pub(super) struct Current {
-    pub(super) admission: [u8; 16],
-    pub(super) execution: Execution,
-    pub(super) guest_key_digest: Option<[u8; 32]>,
-    pub(super) authority_digest: Option<[u8; 32]>,
+struct Current {
+    admission: [u8; 16],
+    authority_digest: Option<[u8; 32]>,
     subject: ActrStateRef,
     scope: [u8; 32],
-    pub(super) not_after_ms: u64,
+    not_after_ms: u64,
     warnings: Vec<String>,
-    pub(super) controlled: bool,
+    controlled: bool,
+}
+
+pub(super) struct RpcAdmission {
+    pub(super) admission: [u8; 16],
+    pub(super) execution: Execution,
+    pub(super) guest_key_digest: [u8; 32],
+    pub(super) authority_digest: [u8; 32],
 }
 
 impl Source {
@@ -161,7 +166,7 @@ impl Source {
         })
     }
 
-    pub(super) async fn read(
+    async fn read(
         &self,
         server: &Verifier,
         context: &Context,
@@ -173,7 +178,6 @@ impl Source {
         let placement = self.current_placement(&record, now).await?;
         let (execution, grant, egress_closed) =
             self.authenticate(context, actor, identity, &record, &placement, now)?;
-        let visibility_ceiling = u64::try_from(placement.expires_ms).map_err(|_| Error::Invalid)?;
         let (baseline_deadline, authority_digest) = self
             .baseline_deadline(context, &execution.realm, &record, &grant)
             .await?;
@@ -181,16 +185,7 @@ impl Source {
         if !admission_matches_authority(signed_claims, authority_digest) {
             return Err(Error::Changed);
         }
-        let guest_key_digest = signed_claims["guest_sign"]
-            .as_str()
-            .and_then(decode_digest)
-            .filter(|raw| VerifyingKey::from_bytes(raw).is_ok_and(|key| !key.is_weak()))
-            .map(|raw| hash_bytes(&raw));
-        let mut not_after_ms = grant
-            .claims
-            .not_after_ms
-            .min(visibility_ceiling)
-            .min(baseline_deadline);
+        let mut not_after_ms = baseline_deadline;
         let eligible = signed_claims["reporter_bound"] == json!(true)
             && closed_oci_matches(
                 self.controlled_oci
@@ -251,12 +246,44 @@ impl Source {
                 ]),
             ),
             subject: execution.subject.clone(),
-            execution,
-            guest_key_digest,
             authority_digest,
             not_after_ms,
             controlled,
             warnings: grant.assessment.warnings,
+        })
+    }
+
+    /// Read the current startup-once runtime admission for RPC authorization,
+    /// independent of Discovery's `controlled` assessment, release-baseline
+    /// status polling, and `actr-state` reports.
+    pub(super) async fn read_for_rpc(
+        &self,
+        context: &Context,
+        actor: &ActrId,
+        identity: &Identity,
+        now: u64,
+    ) -> Result<RpcAdmission> {
+        let record = self.current_record(actor, now).await?;
+        let placement = self.current_placement(&record, now).await?;
+        let (execution, grant, _) =
+            self.authenticate(context, actor, identity, &record, &placement, now)?;
+        let signed_claims = &grant.ticket["claims"];
+        let guest_key_digest = signed_claims["guest_sign"]
+            .as_str()
+            .and_then(decode_digest)
+            .filter(|raw| VerifyingKey::from_bytes(raw).is_ok_and(|key| !key.is_weak()))
+            .map(|raw| hash_bytes(&raw))
+            .ok_or(Error::Invalid)?;
+        let authority_digest = signed_claims["authority_digest"]
+            .as_str()
+            .and_then(decode_digest)
+            .filter(|digest| *digest != [0; 32])
+            .ok_or(Error::Invalid)?;
+        Ok(RpcAdmission {
+            admission: grant.claims.id,
+            execution,
+            guest_key_digest,
+            authority_digest,
         })
     }
 
@@ -547,17 +574,7 @@ impl Source {
         let current = CurrentResult {
             id: row.id.as_slice().try_into().map_err(|_| Error::Invalid)?,
             revocation_generation: row.generation.try_into().map_err(|_| Error::Invalid)?,
-            deadline_ms: row
-                .expires
-                .min(row.deadline)
-                .try_into()
-                .map_err(|_| Error::Invalid)?,
         };
-        if now >= current.deadline_ms
-            || i64::try_from(now).map_err(|_| Error::Invalid)? >= placement.expires_ms
-        {
-            return Err(Error::Expired);
-        }
         let key = context.config.key().map_err(|_| Error::Trust)?;
         grant
             .receipt(&grant.signature_bytes().map_err(|_| Error::Invalid)?)
@@ -847,7 +864,10 @@ pub(super) async fn project(
                 .read(server, &latest, actor, identity, now_ms())
                 .await?
         }
+        // For topology, the unchanged signed Profile and both identities
+        // below preserve the original authorization across the projection.
         super::query::TargetAuthorization::SelfCaller
+        | super::query::TargetAuthorization::AppTopology
         | super::query::TargetAuthorization::Direct { .. } => {
             let mut tx = server.pool.begin().await?;
             let latest = server
@@ -909,17 +929,17 @@ mod tests {
         let actor = canonical_actr_id("1.demo@example.test").map_err(anyhow::Error::msg)?;
         sqlx::raw_sql(
             "CREATE TABLE compute_v1_launch (instance TEXT, service TEXT, assignment BLOB,
-                 generation INTEGER, deadline INTEGER, retired INTEGER, ready BLOB);
+                 generation INTEGER, retired INTEGER, ready BLOB);
              CREATE TABLE compute_v1_scope (instance TEXT, scope TEXT, result BLOB, revoked INTEGER);
              CREATE TABLE compute_v1_challenge (id BLOB, result BLOB, instance TEXT,
-                 scope TEXT, expires INTEGER, consumed INTEGER);
+                 scope TEXT, consumed INTEGER);
              CREATE TABLE compute_v1_receipt (id BLOB, projection BLOB);
              INSERT INTO compute_v1_scope VALUES ('first','runtime-admission',X'01',0);
-             INSERT INTO compute_v1_challenge VALUES (X'01',X'01','first','runtime-admission',300,1);",
+             INSERT INTO compute_v1_challenge VALUES (X'01',X'01','first','runtime-admission',1);",
         )
         .execute(&authority)
         .await?;
-        sqlx::query("INSERT INTO compute_v1_launch VALUES ('first',?,X'01',7,400,0,X'01')")
+        sqlx::query("INSERT INTO compute_v1_launch VALUES ('first',?,X'01',7,0,X'01')")
             .bind(service_id.to_string())
             .execute(&authority)
             .await?;
@@ -934,8 +954,8 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE services (id TEXT, document TEXT);
              CREATE TABLE accelerator_leases (generation INTEGER, pool_id TEXT, slot INTEGER,
-                 instance_id TEXT, owner TEXT, issued_ms INTEGER, expires_ms INTEGER, state TEXT);
-             INSERT INTO accelerator_leases VALUES (7,'pool',0,'first','{}',50,200,'active');",
+                 instance_id TEXT, owner TEXT, issued_ms INTEGER, state TEXT);
+             INSERT INTO accelerator_leases VALUES (7,'pool',0,'first','{}',50,'active');",
         )
         .execute(&authority)
         .await?;
@@ -1200,9 +1220,7 @@ mod tests {
         assert_eq!(record.instance, "first");
         assert_eq!(record.assignment, [1]);
         assert_eq!(record.generation, 7);
-        assert_eq!(record.deadline, 200);
         assert_eq!(record.id, [1]);
-        assert_eq!(record.expires, 300);
 
         let other = canonical_actr_id("2.demo@example.test").map_err(anyhow::Error::msg)?;
         assert!(matches!(
@@ -1220,13 +1238,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compute_and_gpu_deadlines_are_exclusive() -> anyhow::Result<()> {
+    async fn startup_once_records_and_placements_do_not_expire_with_time() -> anyhow::Result<()> {
         let (source, actor) = fixture().await?;
-        let record = source.current_record(&actor, 199).await.unwrap();
-        assert!(source.current_placement(&record, 199).await.is_ok());
-        assert!(source.current_placement(&record, 200).await.is_err());
-        assert!(source.current_record(&actor, 200).await.is_err());
-        assert!(source.current_record(&actor, 300).await.is_err());
+        let far_future = 9_999_999_999_u64;
+        let record = source.current_record(&actor, far_future).await.unwrap();
+        assert_eq!(record.id, [1]);
+        assert!(source.current_placement(&record, far_future).await.is_ok());
+        // Before lease issuance timestamp is still rejected.
+        assert!(source.current_record(&actor, 49).await.is_err());
+        assert!(source.current_placement(&record, 49).await.is_err());
+        // Explicit fencing still blocks projection immediately.
+        sqlx::query("UPDATE accelerator_leases SET state='fenced' WHERE generation=7")
+            .execute(&source.authority)
+            .await?;
+        assert!(source.current_record(&actor, far_future).await.is_err());
+        assert!(source.current_placement(&record, far_future).await.is_err());
         Ok(())
     }
 
@@ -1295,12 +1321,12 @@ mod tests {
     async fn replacing_instance_fences_even_a_retained_old_receipt() -> anyhow::Result<()> {
         let (source, actor) = fixture().await?;
         let record = source.current_record(&actor, 100).await.unwrap();
-        sqlx::query("INSERT INTO compute_v1_launch VALUES ('replacement',?,X'02',8,400,0,NULL)")
+        sqlx::query("INSERT INTO compute_v1_launch VALUES ('replacement',?,X'02',8,0,NULL)")
             .bind(source.service_id.to_string())
             .execute(&source.authority)
             .await?;
         sqlx::query(
-            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','{}',90,200,'active')",
+            "INSERT INTO accelerator_leases VALUES (8,'pool',0,'replacement','{}',90,'active')",
         )
         .execute(&source.authority)
         .await?;
@@ -1355,6 +1381,385 @@ mod tests {
             baseline_status_request_error(&connect_err),
             "release baseline status connect failed"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_for_rpc_uses_startup_admission_without_baseline_or_controlled_state()
+    -> anyhow::Result<()> {
+        use actr_protocol::verifier::compute::{
+            POLICY_VERSION,
+            evidence::{Coverage, EvidenceCoverage},
+            execution::Challenge,
+            proofs::ResultClaims,
+            receipt::{Assessment, Permission, Tcb},
+        };
+        use ed25519_dalek::{Signer as _, SigningKey};
+
+        let authority = SqlitePool::connect("sqlite::memory:").await?;
+        let signer = SigningKey::from_bytes(&[42; 32]);
+        let guest_signer = SigningKey::from_bytes(&[43; 32]);
+        let actor_signer = SigningKey::from_bytes(&[44; 32]);
+        let guest_key = guest_signer.verifying_key().to_bytes();
+        let actor_key = actor_signer.verifying_key().to_bytes();
+
+        let service_id = Uuid::from_u128(1);
+        let instance_id = Uuid::from_u128(2);
+        let pool_id = Uuid::from_u128(3);
+        let operation_id = Uuid::from_u128(4);
+        let actor = canonical_actr_id("1.demo@example.test").map_err(anyhow::Error::msg)?;
+        let service_kind = ActrType::from_program_identity("example.org/service@1.0.0")?;
+        let archive_digest = [0x22; 32];
+        let model_digest = [0x33; 32];
+        let hardware_profile = [0x44; 32];
+        let deployment_digest = [0x55; 32];
+        let authority_digest = [0x66; 32];
+        let admission_id = [0x01; 16];
+        let generation = 7_u64;
+        let revision = 5_u64;
+        let profile_sequence = 3_u64;
+
+        let policy = LoadedPolicy::new(
+            &PrecheckPolicy {
+                assurance_ttl_ms: "30000".into(),
+                host_catalogs: Vec::new(),
+            },
+            Vec::new(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let config = RealmVerifier {
+            url: "https://loran.example.test/verifier/v1".into(),
+            public_key: hex::encode(signer.verifying_key().to_bytes()),
+            policy_digest: hex::encode(policy.digest),
+        };
+        let profile_doc = serde_json::to_string(&json!({
+            "schema": "actr.app/v1",
+            "sequence": profile_sequence,
+            "app": {
+                "name": actor.realm,
+                "display_name": "Demo",
+                "status": "active",
+                "application_template_id": "demo"
+            },
+            "primary_package": "service",
+            "front_package": "front",
+            "packages": {
+                "front": {
+                    "href": "https://example.test/front.actr",
+                    "sha256": hex::encode([0x11; 32]),
+                    "type": "example.org/front@1.0.0",
+                    "dependencies": { "service": "service" }
+                },
+                "service": {
+                    "href": "https://example.test/service.actr",
+                    "sha256": hex::encode(archive_digest),
+                    "type": service_kind.to_program_identity(),
+                    "measured_rpc": true
+                }
+            },
+            "issuer": { "url": "https://issuer.example.test", "keys": [] },
+            "provider": { "id": "example.test", "signaling": [], "ice": [] },
+            "policy": { "membership": "invite-only" },
+            "verifier": config,
+            "issued_at": "2026-01-01T00:00:00Z",
+            "signature": { "key_id": "rs-1", "algorithm": "Ed25519", "value": "" }
+        }))?;
+        let profile: AppProfile = serde_json::from_str(&profile_doc)?;
+        let profile_sha256 = hash_bytes(profile_doc.as_bytes());
+        let context = Context {
+            profile,
+            profile_sha256,
+            config,
+            config_digest: [0x12; 32],
+            policy: Arc::new(policy),
+        };
+        let identity = Identity {
+            kind: service_kind.clone(),
+            member: "member".into(),
+            client: "client".into(),
+            public_key: Some(actor_key.to_vec()),
+            owner: false,
+        };
+
+        let issued_at_ms = 1_000_u64;
+        let challenge = Challenge {
+            id: admission_id,
+            nonce: [0x02; 32],
+            expires_ms: issued_at_ms + 60_000,
+        };
+        let execution = Execution {
+            challenge_id: challenge.id,
+            nonce: challenge.nonce,
+            realm: actor.realm.clone(),
+            subject: ActrStateRef {
+                actr_id: actor.to_string_repr(),
+                principal_id: principal_id(&actor.realm, &identity.member),
+                revision: 1,
+                actr_state_digest: vec![0x03; 32].into(),
+            },
+            actr_key_digest: hash_bytes(&actor_key),
+            instance_id,
+            service_id,
+            deployment_revision: revision,
+            lease_generation: generation,
+            profile_sequence,
+            policy_digest: context.policy.digest,
+            deployment_digest,
+            reference_digest: [0x04; 32],
+            launch_digest: [0x05; 32],
+            audience: "runtime-verifier".into(),
+            purpose: Purpose::RuntimeAdmission,
+            model_digest,
+            archive_digest,
+            recipient_key_digest: [0x06; 32],
+            channel_digest: [0x07; 32],
+            expires_at_ms: challenge.expires_ms,
+        };
+        let fields = execution.fields().map_err(anyhow::Error::msg)?;
+        let context_commitment = Binding::parse(&fields).map_err(anyhow::Error::msg)?.context;
+        let assessment = Assessment {
+            permission: Permission::Allow,
+            policy_version: POLICY_VERSION.into(),
+            tcb: Tcb::UpToDate,
+            advisories: Vec::new(),
+            warnings: Vec::new(),
+            coverage: EvidenceCoverage {
+                cpu: Coverage::Verified,
+                boot: Coverage::Verified,
+                accelerator: Coverage::Verified,
+                attachment: Coverage::Unknown,
+            },
+            profile_digest: hardware_profile,
+            findings_digest: [0x08; 32],
+            admission: None,
+        };
+        let claims = ResultClaims {
+            id: admission_id,
+            revocation_generation: generation,
+            issued_at_ms,
+            evidence_digest: [0x09; 32],
+            assessment_digest: assessment.digest().map_err(anyhow::Error::msg)?,
+        };
+        let receipt_signature = hex::encode(
+            signer
+                .sign(
+                    &claims
+                        .signing_input(&execution)
+                        .map_err(anyhow::Error::msg)?,
+                )
+                .to_bytes(),
+        );
+        // Deliberately omit controlled-OCI claims (reporter_bound, closed_oci_network,
+        // guest_log_capture) and provide no actr-state table.
+        let ticket_claims = json!({
+            "domain": TICKET_DOMAIN,
+            "id": hex::encode(admission_id),
+            "context": hex::encode(context_commitment),
+            "profile": hex::encode(profile_sha256),
+            "model_digest": hex::encode(model_digest),
+            "archive_digest": hex::encode(archive_digest),
+            "guest_sign": hex::encode(guest_key),
+            "authority_digest": hex::encode(authority_digest),
+        });
+        let ticket_signature = hex::encode(signer.sign(jcs(&ticket_claims).as_bytes()).to_bytes());
+        let grant = Grant {
+            challenge,
+            claims,
+            assessment,
+            current: CurrentResult {
+                id: admission_id,
+                revocation_generation: generation,
+            },
+            signature: receipt_signature,
+            ticket: json!({
+                "claims": ticket_claims,
+                "signature": ticket_signature,
+            }),
+        };
+        let projection = serde_json::to_vec(&json!({
+            "context": fields,
+            "grant": grant,
+        }))?;
+
+        let owner = Owner {
+            pool_id,
+            slot: 0,
+            service_id,
+            operation_id,
+            instance_id,
+            revision,
+            release_digest: archive_digest,
+        };
+        let service_document = json!({
+            "id": service_id,
+            "name": "fixture",
+            "package": {
+                "name": "fixture",
+                "profile": "actr.container/1",
+                "front": null,
+                "service": {
+                    "sha256": hex::encode(archive_digest),
+                    "actor_type": service_kind.to_program_identity(),
+                    "public_key": "key",
+                    "key_id": "key-id"
+                }
+            },
+            "state": "running",
+            "pool_id": pool_id,
+            "lease_id": null,
+            "lease_until": null,
+            "actr_id": actor.to_string_repr(),
+            "realm": actor.realm,
+            "revision": revision,
+            "deployment": {
+                "package_ref": "service",
+                "package": {
+                    "name": "fixture",
+                    "profile": "actr.container/1",
+                    "front": null,
+                    "service": {
+                        "sha256": hex::encode(archive_digest),
+                        "actor_type": service_kind.to_program_identity(),
+                        "public_key": "key",
+                        "key_id": "key-id"
+                    }
+                },
+                "realm": actor.realm,
+                "issuer": "https://issuer.example.test",
+                "signaling": "wss://signaling.example.test",
+                "ice_urls": [],
+                "service_href": "https://example.test/service.actr",
+                "open_join": false,
+                "profile_sequence": profile_sequence,
+                "realm_profile": profile_doc,
+                "cpu_millis": 1000,
+                "memory_bytes": 1024,
+                "storage_bytes": 1024
+            },
+            "dependency_detail": null,
+            "application": null
+        });
+
+        sqlx::raw_sql(
+            "CREATE TABLE compute_v1_launch (instance TEXT, service TEXT, assignment BLOB,
+                 generation INTEGER, retired INTEGER, ready BLOB);
+             CREATE TABLE compute_v1_scope (instance TEXT, scope TEXT, result BLOB, revoked INTEGER);
+             CREATE TABLE compute_v1_challenge (id BLOB, result BLOB, instance TEXT,
+                 scope TEXT, consumed INTEGER);
+             CREATE TABLE compute_v1_receipt (id BLOB, projection BLOB);
+             CREATE TABLE compute_v1_release_baseline_audit
+                 (result BLOB PRIMARY KEY, commitment BLOB, hardware_findings BLOB);
+             CREATE TABLE services (id TEXT, document TEXT);
+             CREATE TABLE accelerator_leases (generation INTEGER, pool_id TEXT, slot INTEGER,
+                 instance_id TEXT, owner TEXT, issued_ms INTEGER, state TEXT);",
+        )
+        .execute(&authority)
+        .await?;
+        sqlx::query("INSERT INTO compute_v1_launch VALUES (?,?,?,?,0,?)")
+            .bind(instance_id.to_string())
+            .bind(service_id.to_string())
+            .bind(deployment_digest.as_slice())
+            .bind(generation as i64)
+            .bind(admission_id.as_slice())
+            .execute(&authority)
+            .await?;
+        sqlx::query("INSERT INTO compute_v1_scope VALUES (?,'runtime-admission',?,0)")
+            .bind(instance_id.to_string())
+            .bind(admission_id.as_slice())
+            .execute(&authority)
+            .await?;
+        sqlx::query("INSERT INTO compute_v1_challenge VALUES (?,?,?,'runtime-admission',1)")
+            .bind(admission_id.as_slice())
+            .bind(admission_id.as_slice())
+            .bind(instance_id.to_string())
+            .execute(&authority)
+            .await?;
+        sqlx::query("INSERT INTO compute_v1_receipt VALUES (?,?)")
+            .bind(admission_id.as_slice())
+            .bind(projection)
+            .execute(&authority)
+            .await?;
+        // Include a baseline audit row and an unreachable baseline endpoint to prove
+        // read_for_rpc never contacts release-baseline-status.
+        sqlx::query("INSERT INTO compute_v1_release_baseline_audit VALUES (?,?,?)")
+            .bind(admission_id.as_slice())
+            .bind([0x77_u8; 32].as_slice())
+            .bind([0x88_u8; 32].as_slice())
+            .execute(&authority)
+            .await?;
+        sqlx::query("INSERT INTO services VALUES (?,?)")
+            .bind(service_id.to_string())
+            .bind(service_document.to_string())
+            .execute(&authority)
+            .await?;
+        sqlx::query("INSERT INTO accelerator_leases VALUES (?,?,0,?,?,50,'active')")
+            .bind(generation as i64)
+            .bind(pool_id.to_string())
+            .bind(instance_id.to_string())
+            .bind(serde_json::to_string(&owner)?)
+            .execute(&authority)
+            .await?;
+
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let closed_addr = closed_listener.local_addr()?;
+        drop(closed_listener);
+        let baseline_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()?;
+
+        let source = Source {
+            realm: actor.realm.clone(),
+            service_id,
+            hardware_profile,
+            authority,
+            baseline_endpoint: Some((
+                baseline_client,
+                format!("http://{closed_addr}{}", baseline_status::PATH),
+            )),
+            controlled_oci: None,
+        };
+
+        let admitted = source
+            .read_for_rpc(&context, &actor, &identity, 9_999_999_999)
+            .await
+            .expect("read_for_rpc should succeed without baseline endpoint, actr-state, or controlled_oci");
+        assert_eq!(admitted.admission, admission_id);
+        assert_eq!(admitted.execution.instance_id, instance_id);
+        assert_eq!(admitted.execution.lease_generation, generation);
+        assert_eq!(admitted.execution.launch_digest, execution.launch_digest);
+        assert_eq!(admitted.execution.deployment_digest, deployment_digest);
+        assert_eq!(admitted.guest_key_digest, hash_bytes(&guest_key));
+        assert_eq!(admitted.authority_digest, authority_digest);
+
+        // Fenced GPU lease is still rejected immediately.
+        sqlx::query("UPDATE accelerator_leases SET state='fenced' WHERE generation=?")
+            .bind(generation as i64)
+            .execute(&source.authority)
+            .await?;
+        assert!(matches!(
+            source
+                .read_for_rpc(&context, &actor, &identity, 9_999_999_999)
+                .await,
+            Err(Error::Missing)
+        ));
+
+        // Revoked admission scope is still rejected immediately.
+        sqlx::query("UPDATE accelerator_leases SET state='active' WHERE generation=?")
+            .bind(generation as i64)
+            .execute(&source.authority)
+            .await?;
+        sqlx::query("UPDATE compute_v1_scope SET revoked=1 WHERE instance=?")
+            .bind(instance_id.to_string())
+            .execute(&source.authority)
+            .await?;
+        assert!(matches!(
+            source
+                .read_for_rpc(&context, &actor, &identity, 9_999_999_999)
+                .await,
+            Err(Error::Missing)
+        ));
         Ok(())
     }
 }
