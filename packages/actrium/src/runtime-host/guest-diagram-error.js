@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { I18nManager, NativeModules, Pressable, Text, View } from 'react-native';
 import { useCopyCode } from './DocumentSelectionSurface';
-import zh from './locales/zh-Hans/diagram.json';
+import zhHant from './locales/zh-Hant/diagram.json';
+import zhHans from './locales/zh-Hans/diagram.json';
 
 const en = {
   title: 'Unable to display this diagram',
@@ -21,6 +22,14 @@ export function diagramFailure(error, code) {
   return reference.test(code) ? 'resource' : 'unsupported';
 }
 
+function diagramLabels() {
+  const manager = NativeModules.SettingsManager;
+  const settings = manager?.settings ?? manager?.getConstants?.()?.settings;
+  const language = settings?.AppleLanguages?.[0] ?? I18nManager.getConstants().localeIdentifier;
+  if (!/^zh(?:[-_]|$)/i.test(language)) return en;
+  return /^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(language) ? zhHant : zhHans;
+}
+
 export function DiagramError({ code, error, dark }) {
   const [expanded, setExpanded] = useState(false);
   const copy = useCopyCode();
@@ -33,9 +42,7 @@ export function DiagramError({ code, error, dark }) {
       setCopyLabel('copyFailed');
     }
   }
-  const language = NativeModules.SettingsManager?.settings?.AppleLanguages?.[0]
-    ?? I18nManager.getConstants().localeIdentifier;
-  const labels = /^zh(?:[-_]|$)/i.test(language) ? zh : en;
+  const labels = diagramLabels();
   const reason = diagramFailure(error, code);
   useEffect(() => {
     console.warn('[Supramark] Diagram render failed:', reason);

@@ -145,8 +145,11 @@ test('Guest Markdown replaces native PlantUML diagnostics without exposing sourc
     success: false, error: { message: 'supramark_plantuml_render returned 2', details: 'native FFI' },
   });
   await act(async () => {
-    tree = create(<GuestMarkdown markdown={'```plantuml\n' + code + '\n```'} sourceState="complete" />);
+    tree = create(<GuestMarkdown markdown={'```plantuml\n' + code + '\n```'} sourceState="complete" diagramHeight={300} diagramAlign="right" />);
   });
+  const box = tree.root.findByProps({ testID: 'supramark-diagram-error' });
+  expect(Object.assign({}, ...[box.props.style].flat())).toMatchObject({ height: 300, alignSelf: 'flex-end' });
+  expect(box.findByType('scroll')).toBeDefined();
   const output = JSON.stringify(tree.toJSON());
   expect(output).toContain('Rendering failed');
   expect(output).not.toMatch(/private\.puml|native FFI|supramark_plantuml_render|privacy|Copy source/);
