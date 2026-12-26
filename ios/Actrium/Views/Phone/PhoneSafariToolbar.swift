@@ -256,7 +256,8 @@ struct PhoneSafariToolbar: View {
     }
 
     private var securityBadgeSource: PhoneSecurityBadgeStabilizer.SourceKey {
-        PhoneSecurityBadgeStabilizer.SourceKey(tabId: tab?.id, url: tab?.url)
+        let bindingId = tab.flatMap { realmBindings.bindingId(for: $0.id, windowId: viewModel.windowId) }
+        return PhoneSecurityBadgeStabilizer.SourceKey(tabId: tab?.id, url: tab?.url, bindingId: bindingId)
     }
 
     private var displayedSecurityState: TabSecurityState? {
@@ -784,6 +785,13 @@ final class PhoneSecurityBadgeStabilizer: ObservableObject {
     struct SourceKey: Equatable, Sendable {
         let tabId: UUID?
         let url: URL?
+        let bindingId: UUID?
+
+        init(tabId: UUID?, url: URL?, bindingId: UUID? = nil) {
+            self.tabId = tabId
+            self.url = url
+            self.bindingId = bindingId
+        }
     }
 
     @Published private(set) var displayed: TabSecurityState?

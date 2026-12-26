@@ -553,36 +553,44 @@ final class RealmDiscoveryTests: XCTestCase {
     func testStabilizerSameTabAppSwitchAppliesImmediately() {
         let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(500))
         let tabA = UUID()
-        let app1 = PhoneSecurityBadgeStabilizer.SourceKey(
-            tabId: tabA,
-            url: URL(string: "actr://example.test/app-1")!
-        )
-        let app2 = PhoneSecurityBadgeStabilizer.SourceKey(
-            tabId: tabA,
-            url: URL(string: "actr://example.test/app-2")!
-        )
+        let url1 = URL(string: "actr://example.test/app-1")!
+        let url2 = URL(string: "actr://example.test/app-2")!
+        let binding1 = UUID()
+        let binding2 = UUID()
+
+        let app1 = PhoneSecurityBadgeStabilizer.SourceKey(tabId: tabA, url: url1, bindingId: binding1)
+        let app2BeforeAttach = PhoneSecurityBadgeStabilizer.SourceKey(tabId: tabA, url: url2, bindingId: binding1)
+        let app2AfterAttach = PhoneSecurityBadgeStabilizer.SourceKey(tabId: tabA, url: url2, bindingId: binding2)
 
         stabilizer.update(source: app1, state: .danger)
         XCTAssertEqual(stabilizer.displayedState(for: app1, liveState: .danger), .danger)
 
-        // Replacing the app in the same tab must immediately reflect `.unknown` rather than app 1's verdict.
-        stabilizer.update(source: app2, state: .unknown)
-        XCTAssertEqual(stabilizer.displayedState(for: app2, liveState: .unknown), .unknown)
+        // Even if the URL update lands before the new binding attaches (delivering the
+        // old badge once under url2), attaching binding2 resets to `.unknown` immediately.
+        stabilizer.update(source: app2BeforeAttach, state: .danger)
+        stabilizer.update(source: app2AfterAttach, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: app2AfterAttach, liveState: .unknown), .unknown)
+    }
+
+    private func blockCurrentThread(for seconds: TimeInterval) {
+        Thread.sleep(forTimeInterval: seconds)
     }
 
     func testStabilizerCancelledGraceTaskDoesNotOverwriteResolvedState() async throws {
         let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(25))
         let source = PhoneSecurityBadgeStabilizer.SourceKey(
             tabId: UUID(),
-            url: URL(string: "actr://example.test/app-a")!
+            url: URL(string: "actr://example.test/app-a")!,
+            bindingId: UUID()
         )
 
         stabilizer.update(source: source, state: .danger)
         stabilizer.update(source: source, state: .unknown)
 
-        // Block the main actor past the grace deadline so the sleep finishes and
-        // its continuation is queued before the resolved verdict cancels it.
-        Thread.sleep(forTimeInterval: 0.08)
+        // Yield briefly so the grace task actually enters `Task.sleep` before we
+        // block the main actor past its deadline.
+        try await Task.sleep(for: .milliseconds(5))
+        blockCurrentThread(for: 0.05)
 
         stabilizer.update(source: source, state: .danger)
         await Task.yield()

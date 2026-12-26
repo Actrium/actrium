@@ -201,6 +201,10 @@ final class RealmServiceBindings: ObservableObject {
         badges[GuestSessionKey(tabId: tabId, windowId: windowId)]
     }
 
+    func bindingId(for tabId: UUID, windowId: UUID? = nil) -> UUID? {
+        bindings[GuestSessionKey(tabId: tabId, windowId: windowId)]?.id
+    }
+
     func attachAssuranceMonitor(
         for tabId: UUID,
         windowId: UUID? = nil,
