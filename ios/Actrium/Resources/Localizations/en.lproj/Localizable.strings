@@ -34,3 +34,10 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* Empty Active Page */
 "emptyActiveTitle" = "Apps will show here";
 "emptyActiveSubtitle" = "Tap \"+\" above";
+
+/* Permission Prompts */
+"permission.capability.title" = "Allow \"%@\" to use %@?";
+"permission.capability.sessionOnlyMessage" = "This applies to the current session only.";
+"permission.capability.defaultRequester" = "this application";
+"permission.button.allowSession" = "Allow This Session";
+"permission.button.dontAllow" = "Don't Allow";

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace Actrium.Windows;
 
@@ -96,9 +97,40 @@ internal static class BrowserStrings
             ["menu.syncStatus"] = "Show Sync &Status",
             ["menu.clearBrowsingData"] = "Clear Bro&wsing Data",
             ["menu.resetGuestPermissions"] = "Reset &Guest Permissions…",
-            ["dialog.actr.resetGuestPermissionsTitle"] = "Reset Guest Permissions",
-            ["dialog.actr.resetGuestPermissions"] = "Clear the permission decisions for {0}? The Guest will ask again when it needs access.",
-            ["status.actr.guestPermissionsReset"] = "Guest permissions reset.",
+            ["dialog.actr.resetGuestPermissionsTitle"] = "Reset Permissions",
+            ["dialog.actr.resetGuestPermissions"] = "Reset saved permissions for \"{0}\"? It will ask again next time.",
+            ["status.actr.guestPermissionsReset"] = "Permissions reset.",
+            ["permission.request.caption"] = "Permission Request",
+            ["permission.error.caption"] = "Permission Error",
+            ["permission.error.saveFailed"] = "Couldn't save your permission choice.",
+            ["permission.guest.heading"] = "Allow \"{0}\" to {1}?",
+            ["permission.guest.bodyPersist"] = "Always Allow and Don't Allow will be remembered next time.",
+            ["permission.guest.bodySession"] = "This applies to the current session only.",
+            ["permission.guest.bodyUnavailable"] = "Saved permissions are unavailable. This applies to the current session only.",
+            ["permission.button.allowSession"] = "Allow This Session",
+            ["permission.button.alwaysAllow"] = "Always Allow",
+            ["permission.button.allow"] = "Allow",
+            ["permission.button.dontAllow"] = "Don't Allow",
+            ["permission.web.title"] = "Allow \"{0}\" to use {1}?",
+            ["permission.web.message"] = "{0} wants to access {1}.",
+            ["permission.kind.camera"] = "camera",
+            ["permission.kind.microphone"] = "microphone",
+            ["permission.kind.location"] = "location",
+            ["permission.kind.notifications"] = "notifications",
+            ["permission.kind.sensors"] = "device sensors",
+            ["permission.kind.clipboardRead"] = "clipboard read access",
+            ["permission.kind.multipleDownloads"] = "multiple automatic downloads",
+            ["permission.kind.fileReadWrite"] = "file read/write access",
+            ["permission.kind.autoplay"] = "autoplay",
+            ["permission.kind.localFonts"] = "local fonts",
+            ["permission.kind.midi"] = "MIDI system exclusive access",
+            ["permission.kind.windowManagement"] = "window management",
+            ["permission.kind.unknown"] = "a browser permission",
+            ["permission.guest.clipboardWrite"] = "write to the clipboard",
+            ["permission.guest.fileImportPick"] = "open the file picker",
+            ["permission.guest.fileExportSave"] = "save a file",
+            ["permission.origin.thisPage"] = "This page",
+            ["permission.origin.localFile"] = "A local file",
             ["menu.exit"] = "E&xit",
 
             // Find bar and find results
@@ -302,8 +334,30 @@ internal static class BrowserStrings
     /// degrades to a visible-but-harmless label instead of crashing chrome
     /// code, and the miss stays observable in tests and on screen.
     /// </summary>
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> ZhCnTable = new(LoadZhCnTable);
+
+    private static IReadOnlyDictionary<string, string> LoadZhCnTable()
+    {
+        try
+        {
+            using var stream = typeof(BrowserStrings).Assembly.GetManifestResourceStream("BrowserStrings.zh-CN.json");
+            if (stream is null) return new Dictionary<string, string>(StringComparer.Ordinal);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+            return parsed ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+        catch
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+    }
+
     public static string Get(string key)
     {
+        if (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase)
+            && ZhCnTable.Value.TryGetValue(key, out var localized))
+        {
+            return localized;
+        }
         return Table.TryGetValue(key, out var value) ? value : key;
     }
 

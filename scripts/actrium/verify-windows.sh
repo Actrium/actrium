@@ -695,7 +695,7 @@ else
   print_ok "Windows shell attaches the browser permission manager"
 fi
 
-for permission_manager_symbol in HandlePermissionRequested MessageBox CoreWebView2PermissionState; do
+for permission_manager_symbol in HandlePermissionRequested TaskDialog 'DefaultButton = deny' CoreWebView2PermissionState; do
   if ! rg -q "$permission_manager_symbol" windows/src/BrowserPermissionManager.cs; then
     print_failure "Windows browser permission manager is missing behavior: $permission_manager_symbol"
   fi

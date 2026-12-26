@@ -18,15 +18,21 @@ internal sealed class BrowserPermissionManager
     {
         args.Handled = true;
         var prompt = BrowserPermissionPolicy.BuildPrompt(args.PermissionKind.ToString(), args.Uri);
-        var result = MessageBox.Show(
-            owner,
-            prompt.Message,
-            prompt.Title,
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2);
+        var allow = new TaskDialogButton(BrowserStrings.Get("permission.button.allow"));
+        var deny = new TaskDialogButton(BrowserStrings.Get("permission.button.dontAllow"));
+        var dialog = new TaskDialogPage
+        {
+            Caption = BrowserStrings.Get("permission.request.caption"),
+            Heading = prompt.Title,
+            Text = prompt.Message,
+            AllowCancel = true,
+            DefaultButton = deny,
+        };
+        dialog.Buttons.Add(allow);
+        dialog.Buttons.Add(deny);
 
-        if (result == DialogResult.Yes)
+        var clicked = TaskDialog.ShowDialog(owner.Handle, dialog);
+        if (clicked == allow)
         {
             args.State = CoreWebView2PermissionState.Allow;
             setStatus($"Allowed {prompt.PermissionLabel} for {prompt.Origin}");

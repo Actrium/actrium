@@ -12,9 +12,9 @@ internal sealed class ActrWindowsHost(
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
-        ["host:clipboard.write"] = "write to the clipboard",
-        ["host:file-import.pick"] = "open the file picker",
-        ["host:file-export.save"] = "save a file",
+        ["host:clipboard.write"] = "permission.guest.clipboardWrite",
+        ["host:file-import.pick"] = "permission.guest.fileImportPick",
+        ["host:file-export.save"] = "permission.guest.fileExportSave",
     };
     private readonly SynchronizationContext ui = SynchronizationContext.Current
         ?? throw new InvalidOperationException("The Windows Host requires the browser UI thread.");
@@ -138,8 +138,12 @@ internal sealed class ActrWindowsHost(
         }
         catch (IOException)
         {
-            MessageBox.Show(owner, "The permission decision could not be saved.", "ACTR permission",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(
+                owner,
+                BrowserStrings.Get("permission.error.saveFailed"),
+                BrowserStrings.Get("permission.error.caption"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
             throw;
         }
         finally { prompting = false; }
@@ -148,18 +152,18 @@ internal sealed class ActrWindowsHost(
     private ActrGuestPermissionChoice PromptForPermission(string label, bool databaseUnavailable)
     {
         var canPersist = permissions.CanPersist && !databaseUnavailable;
-        var allowForSession = new TaskDialogButton("Allow for This Session");
-        var alwaysAllow = new TaskDialogButton("Always Allow");
-        var deny = new TaskDialogButton("Deny");
+        var allowForSession = new TaskDialogButton(BrowserStrings.Get("permission.button.allowSession"));
+        var alwaysAllow = new TaskDialogButton(BrowserStrings.Get("permission.button.alwaysAllow"));
+        var deny = new TaskDialogButton(BrowserStrings.Get("permission.button.dontAllow"));
         var dialog = new TaskDialogPage
         {
-            Caption = "ACTR permission",
-            Heading = $"Allow {package.Title} to {label}?",
+            Caption = BrowserStrings.Get("permission.request.caption"),
+            Heading = BrowserStrings.Format("permission.guest.heading", package.Title, BrowserStrings.Get(label)),
             Text = databaseUnavailable
-                ? "Saved Guest permissions are unavailable. Your decision applies to this Guest session."
+                ? BrowserStrings.Get("permission.guest.bodyUnavailable")
                 : canPersist
-                    ? "Always Allow and Deny will be remembered when you reopen this Guest."
-                    : "Your decision applies to this Guest session.",
+                    ? BrowserStrings.Get("permission.guest.bodyPersist")
+                    : BrowserStrings.Get("permission.guest.bodySession"),
             AllowCancel = true,
             DefaultButton = deny,
         };
