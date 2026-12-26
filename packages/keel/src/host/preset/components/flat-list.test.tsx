@@ -724,9 +724,9 @@ async function mountHistory(ids: string[], following = true) {
   const initial: number[] = [];
   const requests: string[][] = [];
   const scrollToEnd = mock(() => {});
-  const tree = (rows: string[]) => (
+  const tree = (rows: string[], follow = following) => (
     <FlatList rowIds={rows} renderedRowIds={rows.slice(-1)} nativeEndFollowing
-      initialScrollPosition="end" scrollToEndOnLayout={following}
+      initialScrollPosition="end" scrollToEndOnLayout={follow}
       onRenderRows={next => requests.push(next)} onInitialScrollComplete={({ y }) => initial.push(y)}>
       {rows.slice(-1).map(id => <Text key={id}>{id}</Text>)}
     </FlatList>
@@ -741,9 +741,9 @@ async function mountHistory(ids: string[], following = true) {
   await act(async () => { native().props.onLayout({ nativeEvent: { layout: { width: 860, height: 700 } } }); });
   await measure(ids.length * 180);
   return {
-    initial, requests, scrollToEnd, native, measure,
-    async update(next: string[]) {
-      await act(async () => { list.update(tree(next)); });
+    initial, requests, scrollToEnd, native, measure, flush: frames.flush,
+    async update(next: string[], follow = following) {
+      await act(async () => { list.update(tree(next, follow)); });
       await act(async () => { frames.flush(); });
     },
     async close() {
@@ -752,6 +752,32 @@ async function mountHistory(ids: string[], following = true) {
     },
   };
 }
+
+test('macOS preserves the reading window when a row arrives before following pauses', async () => {
+  const ids = Array.from({ length: 120 }, (_, i) => String(i));
+  const history = await mountHistory(ids);
+  const scroll = (y: number, height: number) => act(async () => {
+    history.native().props.onScroll({
+      nativeEvent: { contentOffset: { x: 0, y }, contentSize: { height }, layoutMeasurement: { height: 700 } },
+    });
+    history.flush();
+  });
+  try {
+    await scroll(1800, 21600);
+    expect(history.requests.at(-1)).toContain('10');
+    const appended = [...ids, '120'];
+    await history.update(appended);
+    expect(history.requests.at(-1)).toContain('10');
+    await history.update(appended, false);
+    expect(history.requests.at(-1)).toContain('10');
+
+    await scroll(21780 - 700, 21780);
+    await history.update([...appended, '121', '122', '123', '124'], true);
+    expect(history.requests.at(-1)).toContain('124');
+  } finally {
+    await history.close();
+  }
+});
 
 test('macOS keeps the same message in view across a prepend and falls back if it disappears', async () => {
   const ids = Array.from({ length: 200 }, (_, i) => String(i));

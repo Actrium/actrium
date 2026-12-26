@@ -588,9 +588,10 @@ function useHistoryRange(props: RowsFlatListProps, layout: HistoryLayout, size: 
     const anchor = layout.positions.get(rows[index - first]!) ?? Math.min(ids.length - 1, index);
     // Native anchoring adjusts the offset before the next scroll event. Keep
     // the same offset inside the anchor if a content-size event arrives first.
-    const top = scrollToEndOnLayout
-      ? layout.offset(ids.length) - size.viewport
-      : layout.offset(anchor) + current.inset;
+    const top =
+      scrollToEndOnLayout && !size.scrolledAway
+        ? layout.offset(ids.length) - size.viewport
+        : layout.offset(anchor) + current.inset;
     size.offset = Math.max(0, top);
     previous.current = historyWindow(ids, layout, top, size.viewport);
     const replacement = previous.current.rows;
