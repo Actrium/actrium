@@ -635,12 +635,12 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         let mut initial = crate::transport::secure_channel::test_context(1);
-        initial.channel_id = "rtc:gen-1".into();
+        initial.channel_id = "rtc:correlation-gen-1".into();
         let cell = crate::transport::SecureCell::new_verified(initial.clone());
 
         let mut rotated = initial.clone();
         rotated.channel_generation = 2;
-        rotated.channel_id = "rtc:gen-2".into();
+        rotated.channel_id = "rtc:correlation-gen-2".into();
         rotated.handshake_hash = vec![41; 32];
         rotated.transcript_digest = vec![42; 32];
         rotated.peer_credential_expires_at_epoch_secs += 300;

@@ -1160,7 +1160,7 @@ mod tests {
     #[test]
     fn in_channel_rotation_preserves_epoch_and_chains_pin_lineage_until_path_or_state_reset() {
         let mut initial = test_context(1);
-        initial.channel_id = "rtc:gen-1".into();
+        initial.channel_id = "rtc:lineage-gen-1".into();
         initial.peer_credential_expires_at_epoch_secs = 4_000_000_000;
         let cell = SecureCell::new_verified(initial.clone());
         let epoch_before = cell.epoch();
@@ -1171,7 +1171,7 @@ mod tests {
 
         let mut rotated = initial.clone();
         rotated.channel_generation = 2;
-        rotated.channel_id = "rtc:gen-2".into();
+        rotated.channel_id = "rtc:lineage-gen-2".into();
         rotated.handshake_hash = vec![21; 32];
         rotated.transcript_digest = vec![22; 32];
         rotated.local_noise_public_key = vec![23; 32];
@@ -1239,7 +1239,7 @@ mod tests {
     #[tokio::test]
     async fn publish_in_channel_rotation_notifies_changed_without_waking_epoch_waiters() {
         let mut initial = test_context(1);
-        initial.channel_id = "rtc:gen-1".into();
+        initial.channel_id = "rtc:epoch-gen-1".into();
         initial.peer_credential_expires_at_epoch_secs = 4_000_000_000;
         let cell = SecureCell::new_verified(initial.clone());
         let epoch_before = cell.epoch();
@@ -1254,7 +1254,7 @@ mod tests {
 
         let mut rotated = initial;
         rotated.channel_generation = 2;
-        rotated.channel_id = "rtc:gen-2".into();
+        rotated.channel_id = "rtc:epoch-gen-2".into();
         rotated.peer_credential_expires_at_epoch_secs = 4_000_000_300;
         assert!(cell.publish_in_channel_rotation(rotated));
 
