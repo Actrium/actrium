@@ -16,9 +16,10 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
-import android.view.SurfaceView
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -52,6 +53,7 @@ import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.GuestPresentation
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
@@ -312,10 +314,16 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var startPageView: StartPageView
     /** The address field owns focus: the bar is in its editing layout. */
     private var isEditingAddress = false
+
+    /** The window is temporarily marked as wanting the keyboard for the
+     *  address bar, until it holds the window focus again. */
+    private var restoreSoftInputModeWhenFocused = false
     /** Tracks the keyboard so dismissing it ends address editing. */
     private var addressKeyboardVisible = false
     /** Tallest content height seen, the baseline for keyboard detection. */
     private var addressRootHeight = 0
+    /** Pending confirmation that the keyboard really left address editing. */
+    private var addressKeyboardDismissalCheck: Runnable? = null
     /** Whether the edge-to-edge status bar has been restyled for the shell. */
     private var statusBarConfigured = false
     /** Whether the back circle was expanded into the back/forward pair. */
@@ -397,21 +405,40 @@ class HomeActivity : AppCompatActivity() {
         setContentView(binding.root)
         configureKeyboardAvoidance()
 
-        // The content area hosts the renderer process's SurfacePackage.
-        val surfaceView = SurfaceView(this)
+        // The content area hosts the guest: on API 33+ the renderer's surface
+        // is embedded in a SurfaceView; below that the guest lives in a window
+        // of the renderer process over a placeholder view.
+        val guestHostView: View = if (GuestPresentation.useEmbeddedSurface) {
+            SurfaceView(this)
+        } else {
+            View(this)
+        }
         binding.flGuestContent.addView(
-            surfaceView,
+            guestHostView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool) { tabId ->
+        guestSurfaceController = GuestSurfaceController(guestHostView, rendererPool) { tabId ->
             guestFileImporter.showVideosFor(tabId)
             // The bar names whatever page the content area shows, so a surface
             // commit or a blank switch repaints it.
             renderAddressBarText()
         }
+        // While the address bar is edited, the Guest's window is kept from
+        // taking focus (see onAddressFocusChanged). A touch on the Guest means
+        // the user is done with the address bar, so leave editing before the
+        // touch is handled: otherwise tapping a Guest field would only move
+        // the address bar's caret and typing would go to the address bar.
+        // Both listeners are no-ops on the embedded path.
+        guestSurfaceController.onGuestWindowTouched {
+            if (isEditingAddress) exitAddressEditing(hideKeyboard = false)
+        }
+        // The Guest's window holds the window focus while a Guest tab is
+        // displayed, so the system delivers Back to that window, not to this
+        // Activity. Run the usual Back handling in the host.
+        guestSurfaceController.onGuestWindowBack { onBackRequested() }
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -920,9 +947,9 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /** Applies the window insets: the content area stays below the status bar,
-     *  and both the native address bar and the embedded guest viewport stay
-     *  above the IME. Resizing the root also shrinks the SurfaceView, whose
-     *  changed callback forwards the new dimensions to the renderer process. */
+     *  and both the native address bar and the renderer-owned guest window stay
+     *  above the IME. The renderer window follows the content placeholder's
+     *  layout, which shrinks with the keyboard. */
     private fun configureKeyboardAvoidance() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -953,11 +980,44 @@ class HomeActivity : AppCompatActivity() {
             val height = view.height
             if (addressRootHeight == 0 || height > addressRootHeight) addressRootHeight = height
             val keyboardShowing = addressRootHeight - height > dp(120)
-            if (addressKeyboardVisible && !keyboardShowing && isEditingAddress) {
+            val hadKeyboard = addressKeyboardVisible
+            addressKeyboardVisible = keyboardShowing
+            if (keyboardShowing) {
+                cancelAddressKeyboardDismissalCheck()
+            } else if (hadKeyboard && isEditingAddress) {
+                if (GuestPresentation.useEmbeddedSurface) {
+                    // Embedded path: the keyboard is not shared with a second
+                    // window, so leaving editing can follow the keyboard at
+                    // once.
+                    exitAddressEditing()
+                } else {
+                    // Window focus moving between the Guest's window and the
+                    // address bar makes the IME drop the keyboard for a moment
+                    // before showing it again. Only a keyboard that stays down
+                    // means the user dismissed it.
+                    scheduleAddressKeyboardDismissalCheck()
+                }
+            }
+        }
+    }
+
+    /** Ends address editing once the keyboard has stayed down; a keyboard
+     *  that comes back before then (focus moving between windows) cancels. */
+    private fun scheduleAddressKeyboardDismissalCheck() {
+        if (addressKeyboardDismissalCheck != null) return
+        val check = Runnable {
+            addressKeyboardDismissalCheck = null
+            if (isEditingAddress && addressRootHeight - binding.root.height <= dp(120)) {
                 exitAddressEditing()
             }
-            addressKeyboardVisible = keyboardShowing
         }
+        addressKeyboardDismissalCheck = check
+        binding.root.postDelayed(check, KEYBOARD_DISMISSAL_CONFIRM_MS)
+    }
+
+    private fun cancelAddressKeyboardDismissalCheck() {
+        addressKeyboardDismissalCheck?.let { binding.root.removeCallbacks(it) }
+        addressKeyboardDismissalCheck = null
     }
 
     /** Grabs a thumbnail of the visible guest for the tab overview, then runs
@@ -2245,6 +2305,12 @@ class HomeActivity : AppCompatActivity() {
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
+        if (!GuestPresentation.useEmbeddedSurface) {
+            // The Guest lives in a window of its own. While the address bar
+            // is edited, that window must not hold window focus, or the
+            // keyboard would stay with the Guest instead of the address bar.
+            guestSurfaceController.setGuestFocusable(!focused)
+        }
         if (focused) {
             // The resting bar names the page on screen; editing needs the
             // address itself. Rendered here, not from the resting text, so the
@@ -2254,10 +2320,49 @@ class HomeActivity : AppCompatActivity() {
                 binding.etAddress.setText(address)
                 binding.etAddress.setSelection(address.length)
             }
+            if (!GuestPresentation.useEmbeddedSurface) {
+                // The IME shows itself for a window that gains focus with a
+                // focused field, but only when that window does not ask it to
+                // stay hidden, and it treats a window that was not its client
+                // as asking exactly that. Mark the window as wanting the
+                // keyboard until it has regained the focus; the IME reads this
+                // when the focus arrives and the window then goes back to
+                // normal.
+                window.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                )
+                restoreSoftInputModeWhenFocused = true
+                if (binding.root.hasWindowFocus()) restoreAddressSoftInputMode()
+            }
         } else {
+            if (!GuestPresentation.useEmbeddedSurface) restoreAddressSoftInputMode()
             renderAddressBarText()
         }
         updateAddressBarMode()
+    }
+
+    /** Returns the window's keyboard behaviour to normal once the IME has
+     *  had the chance to show the keyboard for the address bar. */
+    private fun restoreAddressSoftInputMode() {
+        if (!restoreSoftInputModeWhenFocused) return
+        restoreSoftInputModeWhenFocused = false
+        // Keep adjustResize: setSoftInputMode() replaces the whole field, and
+        // dropping the adjust bits would stop the window shrinking for the
+        // keyboard.
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Window focus comes back here from the Guest's window when the
+        // address bar starts being edited (see onAddressFocusChanged).
+        if (hasFocus && restoreSoftInputModeWhenFocused) {
+            binding.root.post { restoreAddressSoftInputMode() }
+        }
     }
 
     /** Paints the bar for its current mode: the address while the field is
@@ -2347,8 +2452,14 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun exitAddressEditing() {
+    /** Leaves address editing. [hideKeyboard] is off when the keyboard is
+     *  about to be used elsewhere, such as by a Guest field the user just
+     *  tapped: hiding it there would close the keyboard between the two
+     *  fields and the user would have to tap again to keep typing. */
+    private fun exitAddressEditing(hideKeyboard: Boolean = true) {
+        cancelAddressKeyboardDismissalCheck()
         binding.etAddress.clearFocus()
+        if (!hideKeyboard) return
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         imm?.hideSoftInputFromWindow(binding.etAddress.windowToken, 0)
     }
@@ -2624,6 +2735,13 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun navigateBack() {
+        // Editing the address bar is the innermost state: Back leaves it and
+        // does nothing else. The keyboard normally consumes that press, but
+        // it is not up when the field is focused without it.
+        if (isEditingAddress) {
+            exitAddressEditing()
+            return
+        }
         // A restore in flight owns the next completion; ignore extra taps.
         if (pendingRestore != null) return
         // The WebView owns in-page history within the current web stretch.
@@ -2765,6 +2883,8 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+        /** How long the keyboard must stay down before leaving address editing. */
+        private const val KEYBOARD_DISMISSAL_CONFIRM_MS = 300L
         private const val HISTORY_PAGE_SIZE = 200
         /** One silent reload per tab within this window; a second exit shows
          *  the crash dialog instead of reloading a crash loop forever. */
