@@ -364,6 +364,38 @@ dependency edge. Managed WASM and OCI Services use their signed egress
 contracts and the assigned dependency Actr IDs to constrain outbound business
 calls.
 
+### Keep Syd state on one mount inside the workload
+
+Syd 3.60 resolves its state root below the first path component with
+`RESOLVE_NO_XDEV`. With `ProtectSystem=strict`, naming a nested state
+directory in `ReadWritePaths` can introduce a bind mount in the middle
+of the path. The runtime then fails during create and delete with
+`EXDEV` (exit 18), even when the service account can read the files.
+
+Give every service UUID its own state directory. Hyper checks that each
+bundle matches the current cgroup and runtime during reconciliation. Sharing
+state across units fails this ownership check even when a sibling is live.
+Keep the check intact. Bind just the current unit’s directory to a top-level
+location in the workload unit's mount namespace. For example, the
+following entries supplement the image and scratch volume grants.
+
+```ini
+[Service]
+ProtectSystem=strict
+StateDirectory=asp-oci-state/%i
+StateDirectoryMode=0700
+BindPaths=/var/lib/asp-oci-state/%i:/actr-oci-state
+ReadWritePaths=/actr-oci-state
+```
+
+Set `state-dir = "/actr-oci-state"` in the corresponding OCI host
+template. Use the same path mapping in any GC, doctor or operator unit.
+Keep existing cgroup delegation, quotas and credential isolation.
+Do not grant write access to the entire data volume. Before retrying a
+failed deployment, check that its cgroup is empty and use the managed
+reconciliation procedure for any leftover bundles. Test actual OCI
+create and delete under the same unit settings as the workload.
+
 ### Prepositioned OCI archives on ordinary VM pools
 
 Deploy the updated ASP Agent and workload binary on each participating VM
