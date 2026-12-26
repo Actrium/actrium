@@ -1223,9 +1223,15 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private var activeReplyConnection: RuntimeConnection? {
         replyStreams.values.lazy.filter { !$0.cancelled && !$0.peerLost }.compactMap(\.connection).first
     }
+    nonisolated enum ConnectionSelectionSource: Equatable, Sendable {
+        case pinned
+        case cached
+        case rediscovered
+    }
+
     private struct ResolvedConnection: Sendable {
         let connection: RuntimeConnection
-        let rediscovered: Bool
+        let source: ConnectionSelectionSource
     }
 
     private let eventRelay: RealmServiceEventRelay
@@ -1389,65 +1395,33 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             throw ActrBindings.ActrError.TimedOut
         }
         let eventGeneration = await eventPeers.activeGeneration()
-        let resolved = try await deadline.waitForConnection(
-            operation: { try await self.selectReplyConnection(eventGeneration: eventGeneration) },
-            lastFailure: { await self.setupFailures.currentError }
-        )
-        guard !stopped else { throw CancellationError() }
-        do {
-            return try await deadline.dispatch { remainingMs in
-                try await resolved.connection.call(
-                    route: request.route,
-                    capability: routeCapabilities[request.route] ?? "service",
-                    payload: request.payload,
-                    timeoutMs: remainingMs
+        return try await Self.dispatchCall(
+            select: {
+                let resolved = try await deadline.waitForConnection(
+                    operation: { try await self.selectReplyConnection(eventGeneration: eventGeneration) },
+                    lastFailure: { await self.setupFailures.currentError }
                 )
-            }
-        } catch {
-            if Self.shouldInvalidateDiscoveredTarget(error) {
-                targetCache.invalidate(ifTarget: resolved.connection.target)
-            }
-            if let actrError = error as? ActrBindings.ActrError, case .ConnectionNotReady = actrError {
-                failReplies(for: resolved.connection.target)
-                uploads.invalidate { $0.id == resolved.connection.id }
-                // ConnectionNotReady is pre-send: when this call reused a cached
-                // target, force one strict rediscovery so peer replacement heals
-                // immediately without waiting for the cache TTL.
-                if !resolved.rediscovered, !stopped, deadline.remainingNanoseconds() > 0 {
-                    let retry = try await deadline.waitForConnection(
-                        operation: {
-                            try await self.selectReplyConnection(
-                                eventGeneration: eventGeneration,
-                                forceRediscover: true
-                            )
-                        },
-                        lastFailure: { await self.setupFailures.currentError }
+                guard !self.stopped else { throw CancellationError() }
+                return (resolved.connection, resolved.source)
+            },
+            dispatch: { connection in
+                try await deadline.dispatch { remainingMs in
+                    try await connection.call(
+                        route: request.route,
+                        capability: self.routeCapabilities[request.route] ?? "service",
+                        payload: request.payload,
+                        timeoutMs: remainingMs
                     )
-                    guard !stopped else { throw CancellationError() }
-                    do {
-                        return try await deadline.dispatch { remainingMs in
-                            try await retry.connection.call(
-                                route: request.route,
-                                capability: routeCapabilities[request.route] ?? "service",
-                                payload: request.payload,
-                                timeoutMs: remainingMs
-                            )
-                        }
-                    } catch {
-                        if Self.shouldInvalidateDiscoveredTarget(error) {
-                            targetCache.invalidate(ifTarget: retry.connection.target)
-                        }
-                        if let retryActrError = error as? ActrBindings.ActrError,
-                           case .ConnectionNotReady = retryActrError {
-                            failReplies(for: retry.connection.target)
-                            uploads.invalidate { $0.id == retry.connection.id }
-                        }
-                        throw error
-                    }
                 }
+            },
+            invalidateTarget: { connection in
+                self.targetCache.invalidate(ifTarget: connection.target)
+            },
+            onConnectionNotReady: { connection in
+                self.failReplies(for: connection.target)
+                self.uploads.invalidate { $0.id == connection.id }
             }
-            throw error
-        }
+        )
     }
 
     func callUpload(
@@ -2069,7 +2043,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             guard !forceRediscover, let connection = activeReplyConnection, connection.session == nil else {
                 return nil
             }
-            return ResolvedConnection(connection: connection, rediscovered: false)
+            return ResolvedConnection(connection: connection, source: .pinned)
         }) {
             try await readyConnectionWithMeta(
                 resolveTargetForCall: true,
@@ -2191,9 +2165,12 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                         return recovered
                     }
                 )
-                return ResolvedConnection(connection: outcome.connection, rediscovered: outcome.rediscovered)
+                return ResolvedConnection(
+                    connection: outcome.connection,
+                    source: outcome.rediscovered ? .rediscovered : .cached
+                )
             }
-            return ResolvedConnection(connection: try await self.resumeOrReattach(connection), rediscovered: false)
+            return ResolvedConnection(connection: try await self.resumeOrReattach(connection), source: .cached)
         }
         recovery = (id: id, task: task, discoversTarget: needsDiscovery)
         return try await awaitRecovery(id: id, task: task)
@@ -2261,7 +2238,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                     return recovered
                 }
             )
-            return ResolvedConnection(connection: outcome.connection, rediscovered: outcome.rediscovered)
+            return ResolvedConnection(
+                connection: outcome.connection,
+                source: outcome.rediscovered ? .rediscovered : .cached
+            )
         }
         recovery = (id: id, task: task, discoversTarget: true)
         return try await awaitRecovery(id: id, task: task)
@@ -2390,11 +2370,37 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         return (try await rediscover(), true)
     }
 
+    /// Internal for call-dispatch and failover tests. Selects a connection (pinned
+    /// reply peer, cached healthy target, or fresh discovery), dispatches the RPC
+    /// exactly once without replaying ambiguous failures (such as remote 10011
+    /// `ConnectionNotReady` or `DeliveryUncertain`), invalidates the target cache
+    /// on transport/session errors so the next call rediscovers, and notifies
+    /// connection-loss handlers on `ConnectionNotReady`.
+    static func dispatchCall<Connection: Sendable, Result: Sendable>(
+        select: () async throws -> (connection: Connection, source: ConnectionSelectionSource),
+        dispatch: (Connection) async throws -> Result,
+        invalidateTarget: (Connection) async -> Void,
+        onConnectionNotReady: (Connection) async -> Void
+    ) async throws -> Result {
+        let selected = try await select()
+        do {
+            return try await dispatch(selected.connection)
+        } catch {
+            if shouldInvalidateDiscoveredTarget(error) {
+                await invalidateTarget(selected.connection)
+            }
+            if let actrError = error as? ActrBindings.ActrError, case .ConnectionNotReady = actrError {
+                await onConnectionNotReady(selected.connection)
+            }
+            throw error
+        }
+    }
+
     static func shouldInvalidateDiscoveredTarget(_ error: Error) -> Bool {
         if requiresReattach(error) { return true }
         guard let actrError = error as? ActrBindings.ActrError else { return false }
         switch actrError {
-        case .ConnectionNotReady, .Unavailable, .TimedOut, .NotFound:
+        case .ConnectionNotReady, .DeliveryUncertain, .Unavailable, .TimedOut, .NotFound:
             return true
         default:
             return false

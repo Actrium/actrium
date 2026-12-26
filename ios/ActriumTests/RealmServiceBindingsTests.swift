@@ -374,10 +374,228 @@ final class RealmServiceBindingsTests: XCTestCase {
         XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
             ActrBindings.ActrError.ConnectionNotReady(info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100))
         ))
+        XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(
+            ActrBindings.ActrError.DeliveryUncertain(operationId: "op-1", cause: "transport retired")
+        ))
         XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.Unavailable(msg: "peer down")))
         XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.TimedOut))
         XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(ActrBindings.ActrError.NotFound(msg: "missing")))
         XCTAssertTrue(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "SessionExpired")))
         XCTAssertFalse(RealmServiceBinding.shouldInvalidateDiscoveredTarget(RealmServiceError(message: "Invalid request payload")))
+    }
+
+    func testRemoteConnectionNotReadyDispatchesOnceWithoutReplayAndNextCallRediscovers() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+        var connectionNotReadyNotified = 0
+
+        func selectConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: currentTarget,
+                cache: cache,
+                now: now,
+                reuse: { currentTarget },
+                rediscover: {
+                    rediscoverCount += 1
+                    currentTarget = targetB
+                    cache.recordVerified(targetB, at: now)
+                    return targetB
+                }
+            )
+            return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+        }
+
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.ConnectionNotReady(
+                        info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100)
+                    )
+                },
+                invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+                onConnectionNotReady: { _ in connectionNotReadyNotified += 1 }
+            )
+            XCTFail("Remote ConnectionNotReady must propagate without replaying.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .ConnectionNotReady = error else {
+                return XCTFail("Expected ConnectionNotReady, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(dispatchedTargets, [targetA])
+        XCTAssertEqual(rediscoverCount, 0)
+        XCTAssertEqual(connectionNotReadyNotified, 1)
+        XCTAssertFalse(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "ok-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in connectionNotReadyNotified += 1 }
+        )
+        XCTAssertEqual(reply, "ok-2")
+        XCTAssertEqual(dispatchedTargets, [targetA, targetB])
+        XCTAssertEqual(rediscoverCount, 1)
+    }
+
+    func testPinnedReplyPeerFailureNeverDispatchesToReplacementUntilReregistration() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var pinnedReplyTarget: ActrBindings.ActrId? = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+        var failRepliesTargets: [ActrBindings.ActrId] = []
+
+        func selectReplyConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            try await RealmServiceReplySelection.resolve(pinned: {
+                guard let pinned = pinnedReplyTarget else { return nil }
+                return (pinned, .pinned)
+            }) {
+                let outcome = try await RealmServiceBinding.resolveCallConnection(
+                    currentTarget: currentTarget,
+                    cache: cache,
+                    now: now,
+                    reuse: { currentTarget },
+                    rediscover: {
+                        rediscoverCount += 1
+                        currentTarget = targetB
+                        cache.recordVerified(targetB, at: now)
+                        return targetB
+                    }
+                )
+                return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+            }
+        }
+
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectReplyConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.ConnectionNotReady(
+                        info: ActrBindings.ConnectionNotReadyInfo(retryAfterMs: 100)
+                    )
+                },
+                invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+                onConnectionNotReady: { target in
+                    failRepliesTargets.append(target)
+                    if pinnedReplyTarget == target {
+                        pinnedReplyTarget = nil
+                    }
+                }
+            )
+            XCTFail("Pinned reply peer failure must surface peer loss to the caller.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .ConnectionNotReady = error else {
+                return XCTFail("Expected ConnectionNotReady, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(failRepliesTargets, [targetA])
+        XCTAssertNil(pinnedReplyTarget)
+        XCTAssertEqual(dispatchedTargets, [targetA])
+        XCTAssertEqual(rediscoverCount, 0)
+
+        let reregistered = try await selectReplyConnection(at: start.advanced(by: .seconds(2)))
+        XCTAssertEqual(reregistered.0, targetB)
+        XCTAssertEqual(reregistered.1, .rediscovered)
+        XCTAssertEqual(rediscoverCount, 1)
+        pinnedReplyTarget = reregistered.0
+
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectReplyConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "reply-from-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in }
+        )
+        XCTAssertEqual(reply, "reply-from-2")
+        XCTAssertEqual(dispatchedTargets, [targetA, targetB])
+    }
+
+    func testDeliveryUncertainDispatchesOnceInvalidatesCacheAndNextPollRediscovers() async throws {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var currentTarget = targetA
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+        cache.recordVerified(targetA, at: start)
+
+        var dispatchedTargets: [ActrBindings.ActrId] = []
+        var rediscoverCount = 0
+
+        func selectConnection(at now: ContinuousClock.Instant) async throws -> (ActrBindings.ActrId, RealmServiceBinding.ConnectionSelectionSource) {
+            let outcome = try await RealmServiceBinding.resolveCallConnection(
+                currentTarget: currentTarget,
+                cache: cache,
+                now: now,
+                reuse: { currentTarget },
+                rediscover: {
+                    rediscoverCount += 1
+                    currentTarget = targetB
+                    cache.recordVerified(targetB, at: now)
+                    return targetB
+                }
+            )
+            return (outcome.connection, outcome.rediscovered ? .rediscovered : .cached)
+        }
+
+        do {
+            _ = try await RealmServiceBinding.dispatchCall(
+                select: { try await selectConnection(at: start.advanced(by: .seconds(1))) },
+                dispatch: { target in
+                    dispatchedTargets.append(target)
+                    throw ActrBindings.ActrError.DeliveryUncertain(
+                        operationId: "poll-1",
+                        cause: "WebRTC transport retired"
+                    )
+                },
+                invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+                onConnectionNotReady: { _ in
+                    XCTFail("DeliveryUncertain must not invoke ConnectionNotReady teardown.")
+                }
+            )
+            XCTFail("DeliveryUncertain must propagate without replaying.")
+        } catch let error as ActrBindings.ActrError {
+            guard case .DeliveryUncertain = error else {
+                return XCTFail("Expected DeliveryUncertain, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(dispatchedTargets, [targetA])
+        XCTAssertEqual(rediscoverCount, 0)
+        XCTAssertFalse(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        let reply: String = try await RealmServiceBinding.dispatchCall(
+            select: { try await selectConnection(at: start.advanced(by: .seconds(2))) },
+            dispatch: { target in
+                dispatchedTargets.append(target)
+                return "poll-ok-\(target.serialNumber)"
+            },
+            invalidateTarget: { target in cache.invalidate(ifTarget: target) },
+            onConnectionNotReady: { _ in }
+        )
+        XCTAssertEqual(reply, "poll-ok-2")
+        XCTAssertEqual(dispatchedTargets, [targetA, targetB])
+        XCTAssertEqual(rediscoverCount, 1)
     }
 }
