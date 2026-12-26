@@ -19,7 +19,7 @@ use nonce_auth::{NonceError, storage::NonceStorage};
 use platform::{
     aid::credential::AIdCredentialValidator,
     config::verifier::RealmPolicyLookup,
-    realm::VerifierPolicyBinding,
+    realm::{VerifierPolicyBinding, profile::BindingProvider},
     storage::{db::get_database, nonce::SqliteNonceStorage},
 };
 use sqlx::{SqliteConnection, SqlitePool};
@@ -27,8 +27,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 pub mod attestation;
 mod baseline_status;
-mod binding_provider;
-pub(super) use binding_provider::{BindingProvider, asp_provider};
 mod package;
 pub(super) use package::record_publication;
 mod query;

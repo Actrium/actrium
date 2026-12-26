@@ -666,15 +666,23 @@ test('a red transitive node colors the application and links to its signed findi
   expect(texts()).toContain('net.https');
 });
 
-test('an undiscovered package stays in the graph and leaves the application pending', async () => {
-  downstream = [];
-  await show(async scope => graphReview(scope, []));
+test('only bound instances affect the graph and verdict even if an unrelated replica has a red row', async () => {
+  downstream = ['search-a'];
+  await show(async scope => graphReview(scope, [['search-a', 'PRECHECK_CONTROLLED'], ['search-b', 'UNCONTROLLED']]));
   await press('First app');
-  expect(texts()).toContain('Worker');
+  expect(node('search-a')).toBe(light);
+  expect(button('node-search-b')).toBeUndefined();
+  expect(appColor()).toBe(light);
+});
+
+test('a missing active binding hides its node and edge and cannot be covered by a green replica', async () => {
+  downstream = [];
+  await show(async scope => graphReview(scope, [['search-b', 'PRECHECK_CONTROLLED']]));
+  await press('First app');
   expect(appColor()).toBe(yellow);
-  expect(node('missing-c')).toBe(yellow);
-  await tap('node-missing-c');
-  expect(texts()).toContain('No instances discovered');
+  expect(button('node-search-b')).toBeUndefined();
+  expect(button('node-missing-c')).toBeUndefined();
+  expect(button('edge-b-c')).toBeUndefined();
   await tap('inspect-app');
   expect(texts().filter(label => label === 'Unknown').length).toBeGreaterThan(1);
   await press('Raw JSON');
@@ -682,6 +690,17 @@ test('an undiscovered package stays in the graph and leaves the application pend
     && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
   expect(node(front)).toBe(light);
   expect(node(service)).toBe(light);
+});
+
+test('a confirmed red Front still takes precedence over a missing active binding', async () => {
+  downstream = [];
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    result.rows[0].status = 'UNCONTROLLED';
+    return result;
+  });
+  await press('First app');
+  expect(appColor()).toBe(red);
 });
 
 test('two instances of the same package have distinct IDs and either can color the application', async () => {
@@ -938,6 +957,10 @@ test('layers follow dependencies independent of profile order and keep shared an
   snapshot.packages.push({ reference: 'e', actrType: 'Cache', dependencies: [{ alias: 'leaf', targetPackage: 'd' }] });
   snapshot.packages.find(p => p.reference === 'b')!.dependencies.push({ alias: 'cache', targetPackage: 'e' });
   snapshot.packages.find(p => p.reference === 'c')!.dependencies.push({ alias: 'leaf', targetPackage: 'd' });
+  snapshot.instances.push(
+    { actrType: 'Leaf', actrIds: ['leaf'], limitReached: false },
+    { actrType: 'Cache', actrIds: ['cache'], limitReached: false },
+  );
   const { groups, paths } = topologyLayout(discoveredPackages(snapshot), snapshot.connection);
   const y = (name: string) => groups.find(g => g.item.reference === name)!.y;
   expect(y('a')).toBeLessThan(y('b'));
@@ -1023,12 +1046,10 @@ test('two downstream references share a lookup without claiming candidates in pr
   expect(appColor()).toBe(yellow);
   expect(screen!.root.findAllByType('Pressable').filter(n => n.props.testID === 'node-worker1')).toHaveLength(1);
   for (const reference of ['c', 'other']) {
-    await tap('node-missing-' + reference);
-    expect(texts()).toContain('Shared candidates · membership unconfirmed');
-    expect(texts()).not.toContain('No instances discovered');
-    await press('Shared candidate · worker1');
-    expect(texts()).toContain('c, other');
+    expect(button('node-missing-' + reference)).toBeUndefined();
   }
+  await tap('node-worker1');
+  expect(texts()).toContain('c, other');
 });
 
 async function layeredSnapshot(width: number, replicas: number) {
@@ -1082,7 +1103,7 @@ async function drawWindows(snapshot: DiscoverySnapshot, zoom: number) {
 }
 
 test('the default renderer draws solid native borders for connected and declared edges', async () => {
-  downstream = [];
+  downstream = ['worker'];
   await showSnapshot(await bridge.discover('system', 'app-tab-a', 'binding-a', 1));
   const strokes = screen!.root.findAll(n => n.type === defaultWires.EdgeStroke);
   expect(strokes.length).toBeGreaterThanOrEqual(2);
@@ -1096,7 +1117,7 @@ test('the default renderer draws solid native borders for connected and declared
 });
 
 test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
-  downstream = [];
+  downstream = ['worker'];
   const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
   const surfaces = await drawWindows(snapshot, 0.8);
   expect(surfaces).toHaveLength(4);

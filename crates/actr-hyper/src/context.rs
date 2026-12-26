@@ -868,13 +868,13 @@ impl RuntimeContext {
 
     /// Discover up to `candidate_count` route candidates for `target_type`.
     ///
-    /// With `require_dependency`, a loaded manifest.lock.toml must declare
+    /// For dependency discovery, a loaded manifest.lock.toml must declare
     /// `target_type`; otherwise its fingerprint is only used when present.
     pub(crate) async fn discover_candidates(
         &self,
         target_type: &ActrType,
         candidate_count: u32,
-        require_dependency: bool,
+        discovery: Discovery,
     ) -> ActrResult<Vec<ActrId>> {
         self.ensure_session_ready().await?;
 
@@ -892,7 +892,7 @@ impl RuntimeContext {
         let client_fingerprint = match self.get_dependency_fingerprint(target_type) {
             Some(fingerprint) => fingerprint,
             None => {
-                if self.actr_lock.is_none() || !require_dependency {
+                if self.actr_lock.is_none() || !matches!(discovery, Discovery::Dependency) {
                     tracing::debug!(
                         "no dependency fingerprint; sending discovery without fingerprint for '{}'",
                         service_name
@@ -929,7 +929,7 @@ impl RuntimeContext {
         // Step 2: Send discovery request to signaling server
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         let result = self
-            .send_discovery_request(target_type, candidate_count, client_fingerprint)
+            .send_discovery_request(target_type, candidate_count, client_fingerprint, discovery)
             .await?;
 
         tracing::info!(
@@ -962,7 +962,8 @@ impl RuntimeContext {
         package_type: &ActrType,
         count: u32,
     ) -> ActrResult<Vec<ActrId>> {
-        self.discover_candidates(package_type, count, false).await
+        self.discover_candidates(package_type, count, Discovery::Service)
+            .await
     }
 
     /// Internal: Send discovery request to signaling server
@@ -971,6 +972,7 @@ impl RuntimeContext {
         target_type: &ActrType,
         candidate_count: u32,
         client_fingerprint: String,
+        discovery: Discovery,
     ) -> ActrResult<InternalDiscoveryResult> {
         let criteria = route_candidates_request::NodeSelectionCriteria {
             candidate_count,
@@ -985,12 +987,22 @@ impl RuntimeContext {
             minimal_health_requirement: None,
         };
 
-        let request = RouteCandidatesRequest {
+        let mut request = RouteCandidatesRequest {
             target_type: target_type.clone(),
             criteria: Some(criteria),
             client_location: None,
             client_fingerprint,
+            ..Default::default()
         };
+        if let Discovery::AppTopology {
+            profile_sequence,
+            service_actr_id,
+        } = discovery
+        {
+            request.for_app_topology = Some(true);
+            request.profile_sequence = Some(profile_sequence);
+            request.service_actr_id = Some(service_actr_id);
+        }
 
         let (source_id, credential) = if let Some(session_state) = &self.session_state {
             (
@@ -1025,6 +1037,15 @@ impl RuntimeContext {
             )),
         }
     }
+}
+
+pub(crate) enum Discovery {
+    Dependency,
+    Service,
+    AppTopology {
+        profile_sequence: u64,
+        service_actr_id: ActrId,
+    },
 }
 
 /// Internal discovery result structure
@@ -1369,7 +1390,7 @@ impl Context for RuntimeContext {
         )
     )]
     async fn discover_route_candidate(&self, target_type: &ActrType) -> ActrResult<ActrId> {
-        self.discover_candidates(target_type, 1, true)
+        self.discover_candidates(target_type, 1, Discovery::Dependency)
             .await?
             .into_iter()
             .next()

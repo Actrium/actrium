@@ -84,6 +84,7 @@ fn route_candidates_request() -> RouteCandidatesRequest {
         }),
         client_location: None,
         client_fingerprint: "service_semantic:test".to_string(),
+        ..Default::default()
     }
 }
 
