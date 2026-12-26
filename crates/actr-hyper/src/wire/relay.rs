@@ -1870,6 +1870,21 @@ fn enrollment_failed(status: Option<u16>) -> NetworkError {
     NetworkError::ConnectionError(format!("Relay identity enrollment failed: {reason}{hint}"))
 }
 
+/// Bind the session generation and identity/assurance claims across certificate
+/// rotations. Only the access credential's lifetime and signature envelope are
+/// renewable. The exact credential remains independently verified, signed into
+/// the channel certificate, and covered by both peers' transcript proofs.
+fn channel_state_digest(generation: u64, claims: &actr_protocol::IdentityClaims) -> [u8; 32] {
+    let mut stable = claims.clone();
+    stable.expires_at = 0;
+    sha2::Sha256::new()
+        .chain_update(b"actrium.channel.state.v1\0")
+        .chain_update(generation.to_be_bytes())
+        .chain_update(stable.encode_to_vec())
+        .finalize()
+        .into()
+}
+
 impl RelayClient {
     pub(crate) async fn actr_channel_identity(&self) -> NetworkResult<Arc<ActrChannelIdentity>> {
         let snapshot = self.session.snapshot().await;
@@ -1903,9 +1918,9 @@ impl RelayClient {
             }
             let credential = snapshot.credential.encode_to_vec();
             let credential_digest = actr_relay_security::actr_credential_digest(&credential);
-            let mut state_input = credential_digest.to_vec();
-            state_input.extend_from_slice(&snapshot.generation.to_be_bytes());
-            let state_digest: [u8; 32] = sha2::Sha256::digest(&state_input).into();
+            let claims = actr_protocol::IdentityClaims::decode(snapshot.credential.claims.as_ref())
+                .map_err(|_| closed())?;
+            let state_digest = channel_state_digest(snapshot.generation, &claims);
             if let Some(identity) = self
                 .local_identity
                 .read()
@@ -1934,8 +1949,6 @@ impl RelayClient {
                 }
             }
             let key = IdentityKey::generate().map_err(secure_error)?;
-            let claims = actr_protocol::IdentityClaims::decode(snapshot.credential.claims.as_ref())
-                .map_err(|_| closed())?;
             let signer = crate::issuer_client::actr_signer_for_scoped(
                 storage_root,
                 &claims.realm,
@@ -2614,7 +2627,16 @@ mod identity_cache_review_tests {
             .await
             .unwrap();
         assert_ne!(second.claims().actr_credential_digest, first_digest);
-        assert_ne!(second.claims().actr_state_digest, first_state);
+        assert_eq!(second.claims().actr_state_digest, first_state);
+
+        // Even assurance claims that are not separate VerifiedPeerContext
+        // fields must remain part of the state binding.
+        let mut development = claims.clone();
+        development.development = Some(true);
+        assert_ne!(channel_state_digest(1, &development), first_state);
+        let mut other_provider = claims.clone();
+        other_provider.provider.push_str(".other");
+        assert_ne!(channel_state_digest(1, &other_provider), first_state);
 
         let mut rebound = session.snapshot().await;
         rebound.generation = 2;

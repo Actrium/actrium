@@ -1178,10 +1178,23 @@ mod tests {
         rotated.peer_noise_public_key = vec![24; 32];
         rotated.peer_credential_expires_at_epoch_secs = 4_000_000_300;
 
-        // Changed runtime instance or policy/state binding must be rejected.
-        let mut changed_runtime = rotated.clone();
-        changed_runtime.peer_runtime_instance_id = "restarted-runtime".into();
-        assert!(!cell.publish_in_channel_rotation(changed_runtime));
+        // Rejected replacements must leave the active pin intact.
+        let changes: &[fn(&mut VerifiedPeerContext)] = &[
+            |c| c.peer_actr_id.serial_number += 1,
+            |c| c.peer_role.push_str("-changed"),
+            |c| c.peer_actr_public_key[0] ^= 1,
+            |c| c.local_actr_public_key[0] ^= 1,
+            |c| c.peer_runtime_instance_id.push_str("-restarted"),
+            |c| c.current_policy_binding[0] ^= 1,
+            |c| c.current_state_binding[0] ^= 1,
+            |c| c.transport_binding[0] ^= 1,
+        ];
+        for change in changes {
+            let mut changed = rotated.clone();
+            change(&mut changed);
+            assert!(!cell.publish_in_channel_rotation(changed));
+            assert_eq!(cell.verified_peer().as_deref(), Some(&initial));
+        }
 
         assert!(cell.publish_in_channel_rotation(rotated.clone()));
         assert_eq!(cell.epoch(), epoch_before);
