@@ -104,11 +104,10 @@ test('does not associate a child with the wrong row while a Guest snapshot is in
 });
 
 test.each([
-  ['windows', 'end', 'keel-history'],
-  ['windows', 'start', undefined],
-  ['ios', 'end', undefined],
-  ['android', 'end', undefined],
-] as const)('marks only Windows history for tail retention (%s, %s)', async (os, position, nativeID) => {
+  ['windows', 'start'],
+  ['ios', 'end'],
+  ['android', 'end'],
+] as const)('keeps regular virtual lists on the native FlatList (%s, %s)', async (os, position) => {
   const original = Platform.OS;
   let list: ReturnType<typeof create> | undefined;
   try {
@@ -118,7 +117,7 @@ test.each([
         initialScrollPosition={position} />);
     });
     const native = list!.root.findByType(nativeListTag);
-    expect(native.props.nativeID).toBe(nativeID);
+    expect(native.props.nativeID).toBeUndefined();
     expect(native.props.windowSize).toBe(7);
     expect(native.props.initialNumToRender).toBe(12);
   } finally {
