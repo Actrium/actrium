@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import React, { act, useEffect, useRef } from 'react';
 import { create } from 'react-test-renderer';
 import { createDocumentSelection } from './document-selection';
@@ -48,7 +48,16 @@ mock.module('@goaskaway/supramark-engines/rn', () => ({
   getNativeEngineAdapter: () => ({ engine: 'plantuml', render: nativeRender }),
   registerNativeEngineAdapter: adapter => { plantuml = adapter; },
 }));
-mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
+mock.module('@goaskaway/supramark-rn', () => ({
+  Supramark: Renderer,
+  createSupramarkViewport: () => {
+    const listeners = new Set();
+    return {
+      update: range => listeners.forEach(listener => listener(range)),
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    };
+  },
+}));
 mock.module('keel/host/preset', () => ({ FlatList: 'flat-list', InitialScrollContent: ({ children }) => children }));
 const { Platform } = await import('react-native');
 const { GuestFlatList } = await import('./GuestFlatList');
@@ -502,4 +511,152 @@ test('macOS still clears on primary mouse down and ignores a secondary click', a
   expect(clearSelection).not.toHaveBeenCalled();
   surface.onTouchStartCapture({ nativeEvent: { button: 0 } });
   expect(clearSelection).toHaveBeenCalledTimes(1);
+});
+
+describe('desktop diagram viewport', () => {
+  let frame;
+  const requestFrame = globalThis.requestAnimationFrame;
+  function flushFrame() {
+    const next = frame;
+    frame = undefined;
+    next?.();
+  }
+  beforeEach(() => {
+    globalThis.requestAnimationFrame = callback => {
+      expect(frame).toBeUndefined();
+      frame = callback;
+      return 1;
+    };
+  });
+  afterEach(() => {
+    frame = undefined;
+    globalThis.requestAnimationFrame = requestFrame;
+  });
+
+  for (const [os, Markdown] of [['macos', Supramark], ['windows', WindowsSupramark]]) {
+    test(`${os} publishes document-relative ranges after positioning and tracks reflow without measuring on scroll`, async () => {
+      Platform.OS = os;
+      const inner = {};
+      const measureLayout = mock((target, done) => {
+        expect(target).toBe(inner);
+        done(0, 900, 400, 1200);
+      });
+      const scroll = mock();
+      const ref = React.createRef();
+      const list = { getScrollResponder: () => ({ getInnerViewRef: () => inner }) };
+      const skipped = Symbol('skipped');
+      const initial = mock(() => 'delivered').mockReturnValueOnce(skipped);
+      await act(async () => {
+        renderer = create(
+          <GuestFlatList ref={ref} rowIds={['a']} initialScrollPosition="end"
+            onInitialScrollComplete={initial} onScroll={scroll}>
+            <Markdown markdown="Diagram" theme="light" sourceState="complete" />
+          </GuestFlatList>,
+          { createNodeMock: node => node.type === 'flat-list' ? list : { measureLayout } }
+        );
+      });
+      expect(ref.current).toBe(list);
+      const props = renderer.root.findByType('flat-list').props;
+      const received = mock();
+      const viewport = renderer.root.findByType(Renderer).props.viewport;
+      expect(viewport).toBeDefined();
+      const unsubscribe = viewport.subscribe(received);
+      props.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      flushFrame();
+      expect(received).not.toHaveBeenCalled();
+      expect(props.onInitialScrollComplete({ x: 0, y: 500 })).toBe(skipped);
+      flushFrame();
+      expect(received).not.toHaveBeenCalled();
+      expect(props.onInitialScrollComplete({ x: 0, y: 1500 })).toBe('delivered');
+      flushFrame();
+      expect(received).toHaveBeenLastCalledWith({ top: 600, bottom: 1100 });
+      const measured = measureLayout.mock.calls.length;
+      const event = { nativeEvent: { contentOffset: { y: 800 }, layoutMeasurement: { height: 500 } } };
+      props.onScroll(event);
+      expect(scroll).toHaveBeenCalledWith(event);
+      expect(received).toHaveBeenLastCalledWith({ top: -100, bottom: 400 });
+      expect(measureLayout).toHaveBeenCalledTimes(measured);
+      measureLayout.mockImplementation((_, done) => done(0, 1100, 410, 1400));
+      props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+      await Promise.resolve();
+      props.onContentSizeChange(410, 2500);
+      flushFrame();
+      expect(received).toHaveBeenLastCalledWith({ top: -300, bottom: 0 });
+      expect(measureLayout).toHaveBeenCalledTimes(measured + 1);
+      unsubscribe();
+      props.onContentSizeChange(410, 2600);
+      flushFrame();
+      expect(measureLayout).toHaveBeenCalledTimes(measured + 1);
+    });
+  }
+
+  test.each(hosts)('%s keeps a streaming document mounted and rejects stale diagram measurements', async (name, Host) => {
+    Platform.OS = name === 'windows' ? 'windows' : 'macos';
+    const pending = [];
+    const mockNode = node => node.type === 'flat-list'
+      ? { getScrollResponder: () => ({ getInnerViewRef: () => ({}) }) }
+      : { measureLayout: (_, done, fail) => pending.push({ done, fail }) };
+    const update = (markdown, sourceState = 'streaming') => act(async () => {
+      const view = <GuestFlatList rowIds={['reply']}>
+        <Host markdown={markdown} sourceState={sourceState} />
+      </GuestFlatList>;
+      if (renderer) renderer.update(view);
+      else renderer = create(view, { createNodeMock: mockNode });
+    });
+    await update('prefix');
+    const document = renderer.root.findByType(Renderer);
+    const { viewport, scheduleDocumentParse } = document.props;
+    const list = () => renderer.root.findByType('flat-list').props;
+    list().onLayout({ nativeEvent: { layout: { height: 400 } } });
+    const ranges = mock();
+    const stop = viewport.subscribe(ranges);
+    flushFrame();
+    await update('prefix with a closed diagram');
+    expect(renderer.root.findByType(Renderer)).toBe(document);
+    expect(document.props.viewport).toBe(viewport);
+    expect(document.props.scheduleDocumentParse).toBe(scheduleDocumentParse);
+    list().onRowLayout('reply', { y: 900 });
+    flushFrame();
+    list().onScroll({ nativeEvent: { contentOffset: { y: 200 }, layoutMeasurement: { height: 400 } } });
+    pending[1].done(0, 900);
+    pending[0].done(0, 0);
+    expect(ranges.mock.calls).toEqual([[{ top: -700, bottom: -300 }]]);
+    stop();
+    await update('prefix with a closed diagram and another fence', 'complete');
+    const second = mock();
+    const detach = viewport.subscribe(second);
+    expect(second).not.toHaveBeenCalled();
+    flushFrame();
+    detach();
+    pending.at(-1).done(0, 100);
+    expect(second).not.toHaveBeenCalled();
+    expect(document.props.sourceState).toBe('complete');
+  });
+
+  test('a missing scroll content ref falls back to eager rendering', async () => {
+    Platform.OS = 'macos';
+    await act(async () => {
+      renderer = create(
+        <ScrollRecoveryProvider tabId="tab" scrollViewComponent="scroll">
+          <RecoverableScrollView><Supramark markdown="diagram" /></RecoverableScrollView>
+        </ScrollRecoveryProvider>, { createNodeMock: () => ({}) }
+      );
+    });
+    const document = renderer.root.findByType(Renderer);
+    const unsubscribe = document.props.viewport.subscribe(mock());
+    await act(async () => {
+      renderer.root.findByType('scroll').props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+      flushFrame();
+    });
+    expect(document.props.viewport).toBeUndefined();
+    unsubscribe();
+  });
+
+  test.each(['ios', 'android'])('%s preserves eager rendering even with the new renderer', async os => {
+    Platform.OS = os;
+    await act(async () => {
+      renderer = create(<GuestFlatList rowIds={['a']}><Supramark markdown="diagram" /></GuestFlatList>);
+    });
+    expect(renderer.root.findByType(Renderer).props.viewport).toBeUndefined();
+  });
 });
