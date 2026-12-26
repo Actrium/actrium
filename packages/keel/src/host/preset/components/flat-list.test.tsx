@@ -940,3 +940,22 @@ test('forwards host scroll ownership to native Guest rows and data lists', async
     }
   }
 });
+
+test('macOS end history forwards scrollEnabled changes to its native scroll view', async () => {
+  const tree = (scrollEnabled?: boolean) => (
+    <FlatList nativeEndFollowing initialScrollPosition="end" rowIds={['a']} renderedRowIds={[]}
+      onRenderRows={() => {}} scrollEnabled={scrollEnabled} />
+  );
+  let list: ReturnType<typeof create> | undefined;
+  const history = () => list!.root.findByProps({ nativeID: 'keel-history' });
+  try {
+    await act(async () => { list = create(tree()); });
+    expect(history().props.scrollEnabled).toBeUndefined();
+    await act(async () => { list!.update(tree(false)); });
+    expect(history().props.scrollEnabled).toBe(false);
+    await act(async () => { list!.update(tree(true)); });
+    expect(history().props.scrollEnabled).toBe(true);
+  } finally {
+    await act(async () => { list?.unmount(); });
+  }
+});

@@ -800,6 +800,7 @@ const HistoryRows = React.forwardRef<unknown, RowsFlatListProps>((props, ref) =>
   return (
     <ScrollView
       nativeID="keel-history"
+      scrollEnabled={props.scrollEnabled}
       ref={list}
       testID={props.testID}
       style={hidden ? [props.style, { opacity: 0 }] : props.style}

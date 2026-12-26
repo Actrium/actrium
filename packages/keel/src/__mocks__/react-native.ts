@@ -24,6 +24,7 @@ export type LayoutChangeEvent = NativeSyntheticEvent<{
 }>;
 
 export interface FlatListProps<T> {
+  scrollEnabled?: boolean;
   data?: readonly T[] | null;
   style?: ViewStyle | ViewStyle[];
   contentContainerStyle?: ViewStyle | ViewStyle[];
