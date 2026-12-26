@@ -4009,7 +4009,7 @@ async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_
             .discover_profile_candidates(&service_type, 8, 1)
             .await
             .unwrap(),
-        [service_id.clone()]
+        std::slice::from_ref(&service_id)
     );
     assert!(
         front

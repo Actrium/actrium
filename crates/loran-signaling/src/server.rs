@@ -4528,7 +4528,7 @@ mod tests {
                     panic!("lookup failed")
                 };
                 if mode == Some(true) {
-                    assert_eq!(ok.candidates, [target.id.clone()]);
+                    assert_eq!(ok.candidates, std::slice::from_ref(&target.id));
                 } else {
                     assert!(ok.candidates.is_empty());
                 }
