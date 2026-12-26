@@ -3,7 +3,12 @@ import { StyleSheet } from 'react-native';
 import { skippedRowCallback } from '../../receiver/row-callback';
 import type { ListSize, RowsFlatListProps } from './flat-list-rows';
 import type { Motion } from './list-motion';
-import { type HistoryLayout, type HistoryWindow, rowWindow } from './list-window';
+import {
+  type HistoryLayout,
+  type HistoryWindow,
+  rememberVisibleRows,
+  rowWindow,
+} from './list-window';
 
 function requestHistoryRows(window: HistoryWindow, send: RowsFlatListProps['onRenderRows']) {
   window.pending = Object.is(send(window.rows), skippedRowCallback);
@@ -47,14 +52,35 @@ function useHistoryRange(props: RowsFlatListProps, layout: HistoryLayout, size: 
   return previous;
 }
 
+function requestWindow(
+  next: HistoryWindow,
+  props: RowsFlatListProps,
+  recent: Set<string>,
+  layout: HistoryLayout,
+  motion: Motion
+) {
+  const rendered = new Set(props.renderedRowIds);
+  const missing = next.rows.filter((id) => !rendered.has(id));
+  if (missing.length) {
+    motion.requestedAt = Date.now();
+    motion.requested = missing;
+  }
+  if (!recent.size) return requestHistoryRows(next, props.onRenderRows);
+  const keep = [...recent].filter(
+    (id) => layout.positions.has(id) && rendered.has(id) && !next.rows.includes(id)
+  );
+  return requestHistoryRows(next, (rows) => props.onRenderRows([...rows, ...keep]));
+}
+
 export function useHistoryWindow(
   props: RowsFlatListProps,
   layout: HistoryLayout,
   size: ListSize,
   motion: Motion
 ) {
-  const { rowIds: ids, onRenderRows } = props;
+  const { rowIds: ids } = props;
   const previous = useHistoryRange(props, layout, size);
+  const recent = React.useRef(new Set<string>()).current;
   const style = StyleSheet.flatten(props.contentContainerStyle);
   const padding = style?.paddingBottom ?? style?.paddingVertical ?? style?.padding;
   return (y: number, content?: number, force = false) => {
@@ -65,8 +91,21 @@ export function useHistoryWindow(
       content === undefined
         ? y
         : layout.offset(ids.length) - (content - y) + (typeof padding === 'number' ? padding : 0);
-    const next = rowWindow(ids, layout, top, size.viewport, motion.reserve);
+    const next = rowWindow(
+      ids,
+      layout,
+      top,
+      size.viewport,
+      motion.reserve,
+      props.unmeasuredRowLimit
+    );
     const current = previous.current;
+    if (force || !current || !props.retainedRowLimit) recent.clear();
+    else if (motion.departing) {
+      const { renderedRowIds, retainedRowLimit } = props;
+      rememberVisibleRows(recent, current, layout, size.viewport, renderedRowIds, retainedRowLimit);
+    }
+    motion.departing = false;
     if (
       !force &&
       current &&
@@ -79,13 +118,7 @@ export function useHistoryWindow(
       return !current.pending;
     }
     previous.current = next;
-    const rendered = new Set(props.renderedRowIds);
-    const missing = next.rows.filter((id) => !rendered.has(id));
-    if (missing.length) {
-      motion.requestedAt = Date.now();
-      motion.requested = missing;
-    }
-    return requestHistoryRows(previous.current, onRenderRows);
+    return requestWindow(next, props, recent, layout, motion);
   };
 }
 

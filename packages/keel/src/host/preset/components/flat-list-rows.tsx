@@ -49,6 +49,10 @@ export interface RowsFlatListProps
   nativeEndFollowing?: boolean;
   /** Host handles scrolling with a single bounded window of Guest rows. */
   windowedRows?: boolean;
+  /** Maximum number of already visible rows kept for a return gesture. */
+  retainedRowLimit?: number;
+  /** Bound speculative work while the directional reserve is active. */
+  unmeasuredRowLimit?: number;
   scrollRequest?: ScrollRequest;
 }
 

@@ -1105,3 +1105,50 @@ test('mobile follows growing content until the user scrolls away, then preserves
     frames.restore();
   }
 });
+
+test('a bounded list keeps the departure viewport, never previously crossed gaps or stale IDs', async () => {
+  const frames = animationFrames();
+  const ids = Array.from({length: 100}, (_, i) => String(i));
+  const requests: string[][] = [];
+  let list: ReturnType<typeof create>;
+  const tree = (data: string[], keys: string[]) => (
+    <FlatList rowIds={data} renderedRowIds={keys} windowedRows retainedRowLimit={4}
+      onRenderRows={rows => requests.push(rows)}>
+      {keys.map(id => <Text key={id}>{id}</Text>)}
+    </FlatList>
+  );
+  const native = () => list.root.findByProps({ nativeID: 'keel-history' }).props;
+  async function move(y: number) {
+    await act(async () => {
+      native().onScroll({nativeEvent:{contentOffset:{y}, contentSize:{height:18000},layoutMeasurement:{height:350}}});
+      frames.flush();
+    });
+  }
+  try {
+    await act(async () => { list = create(tree(ids, ids.slice(0, 4)), {createNodeMock: () => ({scrollTo() {}})}); });
+    await act(async () => {
+      native().onLayout({nativeEvent:{layout:{width:660,height:350}}});
+      native().onContentSizeChange(660,18000);
+      frames.flush();
+    });
+    await move(3600);
+    expect(requests.at(-1)).toContain('0');
+    expect(requests.at(-1)).toContain('1');
+    expect(requests.at(-1)).not.toContain('2');
+    const previous = requests.at(-1)!;
+    await act(async () => {list.update(tree(ids,previous));});
+    await move(9000);
+    expect(requests.at(-1)).toContain('0');
+    expect(requests.at(-1)).not.toContain('20');
+    expect(requests.at(-1)).not.toContain('29');
+    const next = [...ids];
+    next[0] = 'changed';
+    await act(async () => {list.update(tree(next,requests.at(-1)!.filter(id => id !== '0')));});
+    await move(13500);
+    expect(requests.at(-1)).not.toContain('0');
+    expect(requests.at(-1)).not.toContain('changed');
+  } finally {
+    await act(async () => { list?.unmount(); });
+    frames.restore();
+  }
+});

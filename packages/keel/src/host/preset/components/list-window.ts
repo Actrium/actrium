@@ -73,31 +73,75 @@ export function historyWindow(
 const maxExtraRows = 12;
 const minExtraRows = 2;
 
+// Estimated heights can fit many large documents in a small reserve. Stop at
+// the first over-budget row on each side, keeping the visible interval intact.
+function measuredEdge(
+  ids: readonly string[],
+  layout: HistoryLayout,
+  visible: number,
+  edge: number,
+  budget: number
+) {
+  const direction = Math.sign(edge - visible);
+  let remaining = budget;
+  for (let i = visible; i !== edge; i += direction) {
+    if (!layout.measured(ids[i + direction]!) && --remaining < 0) return i;
+  }
+  return edge;
+}
+
 export function rowWindow(
   ids: readonly string[],
   layout: HistoryLayout,
   top: number,
   height: number,
-  ahead: number
+  ahead: number,
+  unmeasuredRowLimit?: number
 ): HistoryWindow {
   const count = ids.length;
   const y = Math.max(0, Math.min(top, layout.offset(count) - height));
   const index = layout.indexAt(y);
   const last = layout.indexAt(y + height, true);
-  const first = Math.max(
+  let first = Math.max(
     0,
     index - maxExtraRows,
     Math.min(index - minExtraRows, layout.indexAt(y - height * 2 + Math.min(0, ahead)))
   );
-  const end = Math.min(
+  let end = Math.min(
     count,
     last + 1 + maxExtraRows,
     1 + Math.max(last + minExtraRows, layout.indexAt(y + height * 3 + Math.max(0, ahead), true))
   );
+  if (ahead && count && unmeasuredRowLimit !== undefined) {
+    first = measuredEdge(ids, layout, index, first, unmeasuredRowLimit);
+    end = measuredEdge(ids, layout, last, end - 1, unmeasuredRowLimit) + 1;
+  }
   return { first, index, inset: y - layout.offset(index), count, rows: ids.slice(first, end) };
 }
 
 export function scrollReserve(delta: number, elapsed: number, height: number, latency: number) {
   const projected = (Math.abs(delta) * latency) / Math.max(16, elapsed);
   return Math.sign(delta) * Math.min(height * 3, Math.max(0, projected - height * 2));
+}
+
+// Remember where a gesture started, not each row passed during the gesture.
+// Only keep mounted IDs. The Guest still owns the contents of every retained row.
+export function rememberVisibleRows(
+  recent: Set<string>,
+  previous: HistoryWindow,
+  layout: HistoryLayout,
+  height: number,
+  rendered: readonly string[],
+  limit: number
+) {
+  const { index, first, inset, rows } = previous;
+  const end = layout.indexAt(layout.offset(index) + inset + height, true);
+  const mounted = new Set(rendered);
+  for (let i = index; i <= end && i < first + rows.length; i++) {
+    const id = rows[i - first]!;
+    if (!mounted.has(id)) continue;
+    recent.delete(id);
+    recent.add(id);
+    if (recent.size > limit) recent.delete(recent.values().next().value!);
+  }
 }

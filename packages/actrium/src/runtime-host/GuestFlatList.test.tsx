@@ -51,6 +51,8 @@ test.each([
 
   const [props, forwardedRef] = forwardRefSpy.mock.calls[0]!;
   expect(props).toMatchObject({ data, renderItem, testID: 'messages', nativeEndFollowing: expected, windowedRows: os !== 'windows' });
+  expect(props.retainedRowLimit).toBe(0);
+  expect(props.unmeasuredRowLimit).toBeUndefined();
   expect(forwardedRef).toBe(ref);
   act(() => renderer?.unmount());
 });

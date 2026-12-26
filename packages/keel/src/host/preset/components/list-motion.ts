@@ -3,6 +3,7 @@ import { scrollReserve } from './list-window';
 
 export type Motion = {
   reserve: number;
+  departing?: boolean;
   latency: number;
   lastTime?: number;
   lastY?: number;
@@ -37,6 +38,8 @@ export function trackMotion(
   motion.lastTime = now;
   motion.lastY = y;
   if (!delta) return;
+  // A reader can pause and reverse before the directional reserve expires.
+  if (motion.idle === undefined || elapsed >= 80) motion.departing = true;
   const reserve = scrollReserve(delta, elapsed, size.viewport, motion.latency);
   if (
     Math.sign(delta) !== Math.sign(motion.reserve) ||
@@ -46,6 +49,7 @@ export function trackMotion(
   }
   clearTimeout(motion.idle);
   motion.idle = setTimeout(() => {
+    motion.idle = undefined;
     motion.lastTime = undefined;
     motion.lastY = undefined;
     if (!motion.reserve) return;

@@ -30,7 +30,7 @@ const { Linking } = await import('react-native');
 const { Supramark, clearSupramarkRenderCache } = await import('@goaskaway/supramark-rn');
 
 mock.module('./supramark-runtime', () => ({}));
-mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
+mock.module('keel/host/preset', () => ({ FlatList: 'flat-list', InitialScrollContent: ({ children }) => children }));
 mock.module('./DocumentSelectionSurface', () => ({
   DocumentSelectionContext: React.createContext(null), useCopyCode: () => undefined,
 }));
@@ -206,6 +206,48 @@ test.each(hosts)('%s isolates a failed Mermaid diagram from adjacent text and SV
   expect(output).toContain('View source');
   expect(output).toContain('supramark-diagram-svg');
   expect(output).not.toContain('No native engine in tests');
+});
+
+test('a fast macOS pass keeps text and diagram geometry, then mounts the settled SVG once', async () => {
+  const { GuestFlatList } = await import('./GuestFlatList');
+  const svg = await import('react-native-svg');
+  const original = globalThis.requestAnimationFrame;
+  let frame;
+  globalThis.requestAnimationFrame = callback => { frame = callback; return 1; };
+  const flush = () => { const run = frame; frame = undefined; run?.(); };
+  const createNodeMock = node => node.type === 'flat-list' ? { getInnerViewRef: () => ({}) } : {
+    measureLayout: (_, done) => done(0, node.props.testID === 'supramark-diagram-svg' ? 2000 : 0, 400, 150),
+  };
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [
+      ...doc('Continuous text').children,
+      { type: 'diagram', engine: 'mermaid', code: 'flowchart TD; C-->D', fence_closed: true },
+    ],
+  });
+  svg.parse.mockReturnValueOnce({ tag: 'svg', children: [] });
+  renderDiagram.mockResolvedValueOnce({ success: true, format: 'svg', payload: '<svg viewBox="0 0 10 10"><rect/></svg>' });
+  try {
+    await act(async () => {
+      tree = create(<GuestFlatList rowIds={['a']}>
+        <GuestMarkdown markdown="test-fling" sourceState="complete" />
+      </GuestFlatList>, { createNodeMock });
+    });
+    const list = tree.root.findByType('flat-list').props;
+    const scroll = y => list.onScroll({ nativeEvent: { contentOffset: { y }, layoutMeasurement: { height: 500 } } });
+    await act(async () => { list.onLayout({ nativeEvent: { layout: { height: 500 } } }); flush(); scroll(10); });
+    expect(tree.root.findAllByType('svg')).toHaveLength(0);
+    await act(async () => { scroll(1100); scroll(1700); flush(); });
+    expect(JSON.stringify(tree.toJSON())).toContain('Continuous text');
+    expect(tree.root.findAllByProps({ testID: 'supramark-diagram-svg' })).toHaveLength(1);
+    expect(tree.root.findAllByType('svg')).toHaveLength(0);
+    await act(async () => { await Bun.sleep(150); flush(); });
+    expect(tree.root.findAllByType('svg')).toHaveLength(1);
+    await act(async () => { scroll(0); scroll(1700); });
+    expect(tree.root.findAllByType('svg')).toHaveLength(1);
+    expect(renderDiagram).toHaveBeenCalledTimes(1);
+  } finally {
+    globalThis.requestAnimationFrame = original;
+  }
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {
