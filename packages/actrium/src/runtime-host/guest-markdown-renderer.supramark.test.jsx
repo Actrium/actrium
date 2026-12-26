@@ -37,6 +37,7 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 mock.module('react-native', () => ({
   Text: 'text', View: 'view', Pressable: 'pressable',
   DeviceEventEmitter: { addListener: () => ({ remove() {} }) }, NativeModules: {},
+  I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
 }));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
@@ -86,6 +87,24 @@ async function render(props, surface, Component = Supramark) {
     else renderer = create(tree);
   });
 }
+
+test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback for every engine', async os => {
+  const { Platform } = await import('react-native');
+  const original = Platform.OS;
+  try {
+    Platform.OS = os;
+    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 }, undefined,
+      os === 'windows' ? WindowsSupramark : GuestMarkdown);
+    const fallback = renderer.root.findByType(Renderer).props.config.diagram.renderError;
+    for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
+      expect(fallback(engine, 'source', 'error').props).toMatchObject({
+        code: 'source', error: 'error', dark: true,
+      });
+    }
+  } finally {
+    Platform.OS = original;
+  }
+});
 
 test('GuestMarkdown schedules parsing without a host override', async () => {
   await render({ markdown: 'Hello' }, undefined, GuestMarkdown);

@@ -1,6 +1,7 @@
 import './supramark-runtime';
 import React, { useContext, useLayoutEffect, useMemo } from 'react';
 import { Platform, Text } from 'react-native';
+import { DiagramError } from './guest-diagram-error';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
@@ -10,11 +11,22 @@ import { renderHtmlCard, useHtmlPageHandler } from './guest-html-page';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Keep adjacent history windows warm while retaining the renderer's byte limit.
-const defaultConfig = {
-  options: { cache: true },
-  diagram: { defaultCache: { maxSize: 256 } },
-  features: [{ id: '@supramark/feature-math', enabled: true }],
-};
+function createConfig(dark) {
+  return {
+    options: { cache: true },
+    diagram: {
+      defaultCache: { maxSize: 256 },
+      // TODO(GoAskAway/supramark#335): Switch to the released fallback API and
+      // remove only the DiagramNode.tsx changes from the Supramark RN patch.
+      renderError(engine, code, error) {
+        return <DiagramError key={engine + ':' + code} code={code} error={error} dark={dark} />;
+      },
+    },
+    features: [{ id: '@supramark/feature-math', enabled: true }],
+  };
+}
+
+const configs = { light: createConfig(false), dark: createConfig(true) };
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
 function useMarkdownSelection() {
@@ -57,12 +69,13 @@ function MarkdownDocument({
   const openPage = useHtmlPageHandler(onOpenHtmlPage);
   const scheduleDocumentParse = useMemo(createMessageScheduler, [createMessageScheduler]);
   const config = useMemo(() => {
-    if (diagramHeight === undefined && diagramAlign === undefined) return defaultConfig;
+    const base = configs[theme];
+    if (diagramHeight === undefined && diagramAlign === undefined) return base;
     return {
-      ...defaultConfig,
-      diagram: { ...defaultConfig.diagram, height: diagramHeight, align: diagramAlign },
+      ...base,
+      diagram: { ...base.diagram, height: diagramHeight, align: diagramAlign },
     };
-  }, [diagramHeight, diagramAlign]);
+  }, [diagramHeight, diagramAlign, theme]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
