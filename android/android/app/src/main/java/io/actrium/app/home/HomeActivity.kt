@@ -3,6 +3,7 @@ package io.actrium.app.home
 import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -1685,6 +1686,16 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The menu window is sized and placed for the configuration it opened
+        // in. The manifest keeps this activity through resizes and UI-mode
+        // changes, so its fixed width and top margin can leave the card
+        // off-screen while its transparent overlay still takes touches.
+        // Close it; the next open measures the address bar again.
+        dismissPageMenu()
     }
 
     private fun hasLiveCommittedRegistration(tabId: String): Boolean {
