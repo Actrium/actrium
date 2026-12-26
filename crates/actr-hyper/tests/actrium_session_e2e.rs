@@ -931,6 +931,7 @@ async fn certificate_rollover(heartbeat: Duration) {
 async fn inflight_session_rpc_survives_in_channel_certificate_rotation_and_original_expiry() {
     let mut server = TestSignalingServer::start().await.unwrap();
     server.set_actr_channel_certificate_ttl(8);
+    server.set_heartbeat_interval_secs(1);
     let service_dir = TempDir::new().unwrap();
     let front_dir = TempDir::new().unwrap();
     let slow_entered = Arc::new(tokio::sync::Notify::new());
@@ -992,6 +993,35 @@ async fn inflight_session_rpc_survives_in_channel_certificate_rotation_and_origi
     tokio::time::timeout(Duration::from_secs(5), entered_wait)
         .await
         .expect("slow RPC reaches the Service before rotation");
+
+    // #1081: trigger actual /renew calls via signaling Pong warnings while
+    // the RPC is pinned. Require two distinct soft renewals on both nodes.
+    let front_state = front.session_state().unwrap();
+    let service_state = service.session_state().unwrap();
+    let mut front_snapshot = front_state.snapshot().await;
+    let mut service_snapshot = service_state.snapshot().await;
+    server.warn_credential_expiring(true);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for _ in 0..2 {
+            loop {
+                let f = front_state.snapshot().await;
+                let s = service_state.snapshot().await;
+                assert_eq!(f.generation, front_snapshot.generation);
+                assert_eq!(s.generation, service_snapshot.generation);
+                if f.credential != front_snapshot.credential
+                    && s.credential != service_snapshot.credential
+                {
+                    front_snapshot = f;
+                    service_snapshot = s;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    })
+    .await
+    .expect("both nodes renew credentials without rebinding");
+    server.warn_credential_expiring(false);
 
     // Wait until at least two in-channel certificate rotations have completed,
     // the session lease has migrated, AND wall time has passed the initial
