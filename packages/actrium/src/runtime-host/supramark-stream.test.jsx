@@ -5,8 +5,9 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
+  AccessibilityInfo: { addEventListener: () => ({ remove() {} }), isScreenReaderEnabled: async () => false },
   NativeModules: { SettingsManager: { settings: { AppleLanguages: ['en-US'] } } },
-  AccessibilityInfo: {}, I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
+  I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
   StyleSheet: { create: styles => styles, flatten: style => style },

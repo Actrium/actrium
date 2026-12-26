@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { I18nManager, NativeModules, Pressable, ScrollView, Text, View } from 'react-native';
+import { I18nManager, NativeModules, Pressable, Text, View } from 'react-native';
 import { useCopyCode } from './DocumentSelectionSurface';
 import zhHant from './locales/zh-Hant/diagram.json';
 import zhHans from './locales/zh-Hans/diagram.json';
@@ -13,27 +13,14 @@ const en = {
 };
 
 // This classification only selects copy. The adapter enforces the policy.
-export function diagramFailure({ code, message }) {
+export function diagramFailure({ code, message, details }) {
+  // JS engines put the loader rejection in details.
+  const reason = details || message;
   // The RN engine wraps native rejections as render_error, retaining only the message.
   if (code === 'RESOURCE_DENIED' || message === 'PlantUML resource access denied'
-    || message.endsWith('Guest Graphviz diagrams cannot load external files.')
-    || message.endsWith('Guest charts cannot load external resources.')) return 'resource';
+    || reason.endsWith('Guest Graphviz diagrams cannot load external files.')
+    || reason.endsWith('Guest charts cannot load external resources.')) return 'resource';
   return 'failed';
-}
-
-export function DiagramError({ layout: { height, align }, ...props }) {
-  const Container = height === undefined ? View : ScrollView;
-  let alignSelf = align;
-  if (align === 'left' || align === 'right') {
-    alignSelf = (align === 'left') !== I18nManager.isRTL ? 'flex-start' : 'flex-end';
-  }
-  return (
-    <View testID="supramark-diagram-error" style={{ width: '100%', height, alignSelf, overflow: 'hidden' }}>
-      <Container style={{ width: '100%' }}>
-        <DiagramErrorCard {...props} />
-      </Container>
-    </View>
-  );
 }
 
 function diagramLabels() {
@@ -44,7 +31,7 @@ function diagramLabels() {
   return /^zh[-_](?:Hant|TW|HK|MO)(?:[-_]|$)/i.test(language) ? zhHant : zhHans;
 }
 
-function DiagramErrorCard({ code, error, dark }) {
+export function DiagramError({ code, error, dark }) {
   const [expanded, setExpanded] = useState(false);
   const copy = useCopyCode();
   const [copyLabel, setCopyLabel] = useState('copy');

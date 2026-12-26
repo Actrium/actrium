@@ -36,7 +36,7 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 }
 
 mock.module('react-native', () => ({
-  Text: 'text', View: 'view', Pressable: 'pressable', ScrollView: 'scroll',
+  Text: 'text', View: 'view', ScrollView: 'scroll', Pressable: 'pressable',
   DeviceEventEmitter: { addListener: () => ({ remove() {} }) }, NativeModules: {},
   I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
@@ -95,17 +95,37 @@ test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback f
   const original = Platform.OS;
   try {
     Platform.OS = os;
-    await render({ markdown: 'test', theme: 'dark', diagramHeight: 300 }, undefined,
+    await render({ markdown: 'test', theme: 'dark' }, undefined,
       os === 'windows' ? WindowsSupramark : GuestMarkdown);
-    const { diagramErrorFallback } = renderer.root.findByType(Renderer).props;
-    const error = { code: 'render_error', message: 'error' };
+    const fallback = renderer.root.findByType(Renderer).props.diagramErrorFallback;
+    const error = { code: 'render_error', message: 'error', details: 'native FFI' };
     for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
-      expect(diagramErrorFallback({ engine, source: 'source', error }).props).toMatchObject({
-        code: 'source', error, dark: true, layout: { height: 300 },
+      expect(fallback({ engine, source: 'source', error }).props).toMatchObject({
+        code: 'source', error, dark: true,
       });
     }
   } finally {
     Platform.OS = original;
+  }
+});
+
+test.each([
+  ['left', false, 'flex-start'], ['right', false, 'flex-end'], ['center', false, 'center'],
+  ['left', true, 'flex-end'], ['right', true, 'flex-start'],
+])('preserves %s error alignment in RTL=%s and scrolls only fixed heights', async (diagramAlign, rtl, alignSelf) => {
+  const { I18nManager } = await import('react-native');
+  const previous = I18nManager.isRTL;
+  try {
+    I18nManager.isRTL = rtl;
+    for (const diagramHeight of [undefined, 180]) {
+      await render({ markdown: 'test', diagramHeight, diagramAlign });
+      const { diagramErrorFallback } = renderer.root.findByType(Renderer).props;
+      const box = diagramErrorFallback({ engine: 'plantuml', source: 'A -> B', error: { message: 'error' } });
+      expect(box.props.style).toMatchObject({ height: diagramHeight, alignSelf });
+      expect(box.props.children.type === 'scroll').toBe(diagramHeight !== undefined);
+    }
+  } finally {
+    I18nManager.isRTL = previous;
   }
 });
 

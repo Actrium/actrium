@@ -53,6 +53,14 @@ impl TestSignalingServer {
         self.controlled().set_actr_channel_certificate_ttl(seconds);
     }
 
+    pub fn set_heartbeat_interval_secs(&self, seconds: u32) {
+        self.controlled().set_heartbeat_interval_secs(seconds);
+    }
+
+    pub fn warn_credential_expiring(&self, enabled: bool) {
+        self.controlled().warn_credential_expiring(enabled);
+    }
+
     pub fn pause_relay_enrollment(&self) {
         self.controlled().pause_relay_enrollment();
     }

@@ -5,27 +5,16 @@
     android:background="#FFFFFF"
     android:orientation="vertical">
 
-    <!-- Guest content area: the .actr guest (guest.bundle.js via KeelHost)
-         renders here. The embedded renderer surface is z-ordered above this
-         window, so the content area ends above the bottom bar; otherwise the
-         guest surface covers the address bar and swallows its taps. -->
-    <FrameLayout
-        android:id="@+id/flGuestContent"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <!-- Bottom bar: back / address pill / tabs -->
+    <!-- Top bar: back / address pill / tabs -->
     <LinearLayout
-        android:id="@+id/llBottomBar"
+        android:id="@+id/llTopBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#FFFFFF"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="16dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="24dp">
+        android:paddingVertical="8dp">
 
         <FrameLayout
             android:layout_width="wrap_content"
@@ -152,4 +141,14 @@
             android:padding="12dp"
             android:src="@drawable/ic_home_tabs" />
     </LinearLayout>
+
+    <!-- Guest content area: the .actr guest (guest.bundle.js via KeelHost)
+         renders here. The embedded renderer surface is z-ordered above this
+         window, so the content area starts below the top bar; otherwise the
+         guest surface would cover the address bar and swallow its taps. -->
+    <FrameLayout
+        android:id="@+id/flGuestContent"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 </LinearLayout>

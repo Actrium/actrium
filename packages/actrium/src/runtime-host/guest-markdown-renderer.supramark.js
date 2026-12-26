@@ -1,6 +1,6 @@
 import './supramark-runtime';
-import React, { useContext, useLayoutEffect, useMemo } from 'react';
-import { Platform, Text } from 'react-native';
+import React, { useCallback, useContext, useLayoutEffect, useMemo } from 'react';
+import { I18nManager, Platform, ScrollView, Text, View } from 'react-native';
 import { DiagramError } from './guest-diagram-error';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
@@ -16,6 +16,13 @@ const baseConfig = {
   diagram: { defaultCache: { maxSize: 256 } },
   features: [{ id: '@supramark/feature-math', enabled: true }],
 };
+
+function diagramAlignment(align) {
+  if (align === 'left' || align === 'right') {
+    return (align === 'left') !== I18nManager.isRTL ? 'flex-start' : 'flex-end';
+  }
+  return align;
+}
 
 const containerRenderers = { weather: renderWeatherCard, html: renderHtmlCard };
 
@@ -65,10 +72,14 @@ function MarkdownDocument({
       diagram: { ...baseConfig.diagram, height: diagramHeight, align: diagramAlign },
     };
   }, [diagramHeight, diagramAlign]);
-  const diagramErrorFallback = useMemo(() => ({ engine, source, error }) => (
-    <DiagramError key={engine + ':' + source} code={source} error={error}
-      dark={theme === 'dark'} layout={config.diagram} />
-  ), [config, theme]);
+  const diagramErrorFallback = useCallback(({ engine, source, error }) => {
+    const content = <DiagramError key={engine + ':' + source} code={source} error={error} dark={theme === 'dark'} />;
+    if (diagramHeight === undefined && diagramAlign === undefined) return content;
+    const style = { width: '100%', height: diagramHeight, alignSelf: diagramAlignment(diagramAlign) };
+    return <View style={style} testID="supramark-diagram-error">
+      {diagramHeight === undefined ? content : <ScrollView>{content}</ScrollView>}
+    </View>;
+  }, [diagramHeight, diagramAlign, theme]);
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
