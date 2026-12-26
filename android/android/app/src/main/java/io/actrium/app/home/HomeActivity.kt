@@ -952,28 +952,27 @@ class HomeActivity : AppCompatActivity() {
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
     }
 
-    /** Applies the window insets: the content area stays below the status bar,
-     *  and both the native address bar and the renderer-owned guest window stay
-     *  above the IME. The renderer window follows the content placeholder's
-     *  layout, which shrinks with the keyboard. */
+    /** Applies the window insets: the top bar starts below the status bar, and
+     *  the content area above the IME/guest window. The renderer window
+     *  follows the content placeholder's layout, which shrinks with the
+     *  keyboard. */
     private fun configureKeyboardAvoidance() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val statusBar = insets.getInsets(WindowInsetsCompat.Type.statusBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             // Only the keyboard pushes the content up. The system navigation
-            // bar no longer reserves a bottom strip: pages and the start page
-            // extend behind it, so no black band sits under the bottom bar.
+            // bar does not reserve a bottom strip: pages and the start page
+            // extend behind it, so no black band sits under the content.
             // The status bar is different: an edge-to-edge window (Android 15)
-            // would put the page under the clock and the battery, so the
-            // content area starts below it.
-            binding.flGuestContent.setPadding(0, statusBar.top, 0, 0)
+            // would put the top bar under the clock and the battery, so the
+            // whole shell starts below it.
             // A nonzero status bar inset is the edge-to-edge case: the bar is
             // this window's own background, not a system-painted strip.
             if (statusBar.top > 0) configureStatusBar()
             view.setPadding(
                 systemBars.left,
-                0,
+                statusBar.top,
                 systemBars.right,
                 ime.bottom,
             )
@@ -2555,7 +2554,7 @@ class HomeActivity : AppCompatActivity() {
             // from the navigation state rather than the field's text.
             ?: viewModel.state.value.addressBarText.takeIf { it.isNotEmpty() }
 
-    /** The page menu, opening upward from the capsule: bookmark/unbookmark,
+    /** The page menu, opening downward from the capsule: bookmark/unbookmark,
      *  open in a new tab, copy the URL. It never covers the address field. */
     private fun showPageMenu() {
         dismissPageMenu()
@@ -2639,7 +2638,7 @@ class HomeActivity : AppCompatActivity() {
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.elevation = dp(8).toFloat()
             dismissMenu = { window.dismiss() }
-            window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+            window.showAsDropDown(anchor, 0, dp(8))
         } else {
             dismissMenu = showPageMenuWindow(menu, anchor, width)
         }
@@ -2649,11 +2648,11 @@ class HomeActivity : AppCompatActivity() {
      * Presents the page menu in a window of its own on the renderer-window
      * path. Below API 33 the Guest lives in a renderer-owned Activity window
      * stacked above this Activity. A PopupWindow is a sub-window of this
-     * Activity and is therefore drawn below that Guest window, leaving only
-     * the menu's bottom edge visible above the address bar. A Dialog is
-     * another Activity window created after the Guest's, so it stacks on top.
+     * Activity and is therefore drawn below that Guest window, so the menu
+     * would be hidden under the Guest. A Dialog is another Activity window
+     * created after the Guest's, so it stacks on top.
      * Its transparent full-screen content closes the menu on an outside tap,
-     * and the card keeps the popup's width and 8dp gap above the capsule.
+     * and the card keeps the popup's width and 8dp gap below the capsule.
      */
     private fun showPageMenuWindow(menu: LinearLayout, anchor: View, width: Int): () -> Unit {
         val menuHeight = menu.measuredHeight
@@ -2689,8 +2688,8 @@ class HomeActivity : AppCompatActivity() {
                     overlay.getLocationOnScreen(overlayLocation)
                     val leftMargin = (anchorLocation[0] - overlayLocation[0])
                         .coerceIn(0, (overlay.width - width).coerceAtLeast(0))
-                    val topMargin = (anchorLocation[1] - overlayLocation[1] - menuHeight - gap)
-                        .coerceAtLeast(0)
+                    val topMargin = (anchorLocation[1] - overlayLocation[1] + anchor.height + gap)
+                        .coerceIn(0, (overlay.height - menuHeight).coerceAtLeast(0))
                     menu.layoutParams = FrameLayout.LayoutParams(width, menuHeight).apply {
                         this.leftMargin = leftMargin
                         this.topMargin = topMargin
