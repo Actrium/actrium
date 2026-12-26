@@ -137,6 +137,32 @@ test.each([
     .toMatchObject({ height: 240, alignSelf });
 });
 
+test.each(hosts)('%s waits for a closed PlantUML fence and isolates a denial while streaming', async (_, Host) => {
+  const code = '@startuml\n!include private.puml\n@enduml';
+  const prefix = '```plantuml\n' + code;
+  const diagram = { type: 'diagram', engine: 'plantuml', code };
+  parse.mockResolvedValueOnce({ type: 'root', children: [{ ...diagram, fence_closed: false }] });
+  await act(async () => { tree = create(<Host markdown={prefix} sourceState="streaming" />); });
+  expect(renderDiagram).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({ testID: 'supramark-diagram-receiving' })).toBeDefined();
+
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ ...diagram, fence_closed: true }, ...doc('Reply continues').children],
+  });
+  renderDiagram.mockResolvedValueOnce({
+    success: false,
+    error: { code: 'render_error', message: 'PlantUML resource access denied', details: 'native FFI' },
+  });
+  await act(async () => {
+    tree.update(<Host markdown={prefix + '\n```\nReply continues'} sourceState="streaming" />);
+  });
+  expect(renderDiagram).toHaveBeenCalledTimes(1);
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('For your privacy');
+  expect(output).toContain('Reply continues');
+  expect(output).not.toMatch(/private\.puml|native FFI|PlantUML resource access denied/);
+});
+
 test('Guest Markdown replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {
   const code = '@startuml\n!include private.puml\n@enduml';
   parse.mockResolvedValueOnce({

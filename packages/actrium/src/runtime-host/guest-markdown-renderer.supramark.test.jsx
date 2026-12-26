@@ -5,6 +5,7 @@ import { createDocumentSelection } from './document-selection';
 
 let containers = [];
 const nativeRender = mock(async () => '<svg/>');
+const renderRestricted = mock(async () => '<svg/>');
 let plantuml;
 const range = {
   anchor: { unitId: 'text', offset: 0 },
@@ -43,7 +44,7 @@ mock.module('react-native', () => ({
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-markdown-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-mermaid-native-rn', () => ({}));
-mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({}));
+mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({ renderRestricted }));
 mock.module('@goaskaway/supramark-engines/rn', () => ({
   getNativeEngineAdapter: () => ({ engine: 'plantuml', render: nativeRender }),
   registerNativeEngineAdapter: adapter => { plantuml = adapter; },
@@ -73,6 +74,7 @@ afterEach(async () => {
   Platform.OS = 'windows';
   containers = [];
   nativeRender.mockClear();
+  renderRestricted.mockClear();
   globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
 });
 
@@ -96,13 +98,34 @@ test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback f
     await render({ markdown: 'test', theme: 'dark' }, undefined,
       os === 'windows' ? WindowsSupramark : GuestMarkdown);
     const fallback = renderer.root.findByType(Renderer).props.diagramErrorFallback;
+    const error = { code: 'render_error', message: 'error', details: 'native FFI' };
     for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
-      expect(fallback({ engine, source: 'source', error: { message: 'error' } }).props).toMatchObject({
-        code: 'source', error: 'error', dark: true,
+      expect(fallback({ engine, source: 'source', error }).props).toMatchObject({
+        code: 'source', error, dark: true,
       });
     }
   } finally {
     Platform.OS = original;
+  }
+});
+
+test.each([
+  ['left', false, 'flex-start'], ['right', false, 'flex-end'], ['center', false, 'center'],
+  ['left', true, 'flex-end'], ['right', true, 'flex-start'],
+])('preserves %s error alignment in RTL=%s and scrolls only fixed heights', async (diagramAlign, rtl, alignSelf) => {
+  const { I18nManager } = await import('react-native');
+  const previous = I18nManager.isRTL;
+  try {
+    I18nManager.isRTL = rtl;
+    for (const diagramHeight of [undefined, 180]) {
+      await render({ markdown: 'test', diagramHeight, diagramAlign });
+      const { diagramErrorFallback } = renderer.root.findByType(Renderer).props;
+      const box = diagramErrorFallback({ engine: 'plantuml', source: 'A -> B', error: { message: 'error' } });
+      expect(box.props.style).toMatchObject({ height: diagramHeight, alignSelf });
+      expect(box.props.children.type === 'scroll').toBe(diagramHeight !== undefined);
+    }
+  } finally {
+    I18nManager.isRTL = previous;
   }
 });
 
@@ -134,6 +157,7 @@ test.each(hosts)('%s delegates unmodified streams and completion to Supramark', 
   expect(last.markdown).toBe(markdown + 'end');
   expect(last.sourceState).toBe('complete');
   expect(last.scheduleDocumentParse).toBe(first.scheduleDocumentParse);
+  expect(last.diagramErrorFallback).toBe(first.diagramErrorFallback);
   last.onError(new Error('Parse failed'));
   expect(onPreviewError).toHaveBeenCalledTimes(1);
 });
@@ -210,17 +234,19 @@ test.each([
   '@startuml\ntitle %load_json("/tmp/private.json")\n@enduml',
   '@startuml\nAlice -> Bob: <img:/tmp/private.png>\n@enduml',
   '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
-  '@startuml\nAlice -> Bob:   \n@enduml',
-  '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
-  '@startuml\nBob --> Alice\uff1a return\n@enduml',
   '@startuml\nBob --> Alice: \uff08return\uff09 %getenv("HOME")\n@enduml',
-  '@startuml\nparticipant "Alice\uff08A\uff09"\n@enduml',
-])('blocks unsafe PlantUML at the native adapter', code => {
-  expect(() => plantuml.render(code)).toThrow('Unsupported Guest PlantUML diagram.');
+])('propagates restricted PlantUML denials without retrying the trusted adapter', async code => {
+  const denied = Object.assign(new Error('PlantUML resource access denied'), { code: 'RESOURCE_DENIED' });
+  renderRestricted.mockRejectedValueOnce(denied);
+  await expect(plantuml.render(code)).rejects.toBe(denied);
+  expect(renderRestricted).toHaveBeenCalledTimes(1);
+  expect(renderRestricted).toHaveBeenCalledWith(code);
   expect(nativeRender).not.toHaveBeenCalled();
 });
 
 test.each([
+  '@startuml\ntitle Welcome\nAlice -> Bob: Hello: Bob\n@enduml',
+  '@startuml\nparticipant "Alice\uff08A\uff09"\n@enduml',
   '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
   '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
   '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
@@ -228,9 +254,11 @@ test.each([
   '@startuml\nBob -> Alice : 同步消息\nBob --> Alice : 虚线（返回）\nBob ->> Alice : 细箭头\n@enduml',
   // language-allow: Exercise every supported Chinese punctuation mark in a message label.
   '@startuml\nAlice -> Bob: 【通知】“你好，世界！”‘确认’：《指南》；甲、乙（选一）…—继续？完成。\n@enduml',
-])('renders plain PlantUML declarations and relationships', async (code) => {
-  await plantuml.render(code, {});
-  expect(nativeRender).toHaveBeenCalledWith(code, {});
+])('forwards self-contained PlantUML unchanged to restricted rendering', async code => {
+  expect(plantuml.engine).toBe('plantuml');
+  expect(await plantuml.render(code, {})).toBe('<svg/>');
+  expect(renderRestricted).toHaveBeenCalledWith(code);
+  expect(nativeRender).not.toHaveBeenCalled();
 });
 
 async function renderWeather(format, value, theme) {

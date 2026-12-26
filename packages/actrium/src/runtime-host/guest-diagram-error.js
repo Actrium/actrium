@@ -7,19 +7,20 @@ import zhHans from './locales/zh-Hans/diagram.json';
 const en = {
   title: 'Unable to display this diagram',
   resource: 'For your privacy, access to external resources or environment variables was blocked.',
-  unsupported: 'Some syntax in this diagram is not supported yet.',
   failed: 'Rendering failed. Check the diagram source and any resources it references.',
   show: 'View source', hide: 'Hide source', copy: 'Copy source',
   copied: 'Copied', copyFailed: 'Copy failed. Try again',
 };
 
 // This classification only selects copy. The adapter enforces the policy.
-export function diagramFailure(error, code) {
-  if (error.endsWith('Guest Graphviz diagrams cannot load external files.')
-    || error.endsWith('Guest charts cannot load external resources.')) return 'resource';
-  if (!error.startsWith('Unsupported Guest PlantUML diagram.')) return 'failed';
-  const reference = /^\s*!(?:include(?:url|_once|_many)?|import)\b|%(?:getenv|load_json|load_yaml|file_exists)\s*\(|<img\s*:/im;
-  return reference.test(code) ? 'resource' : 'unsupported';
+export function diagramFailure({ code, message, details }) {
+  // JS engines put the loader rejection in details.
+  const reason = details || message;
+  // The RN engine wraps native rejections as render_error, retaining only the message.
+  if (code === 'RESOURCE_DENIED' || message === 'PlantUML resource access denied'
+    || reason.endsWith('Guest Graphviz diagrams cannot load external files.')
+    || reason.endsWith('Guest charts cannot load external resources.')) return 'resource';
+  return 'failed';
 }
 
 function diagramLabels() {
@@ -43,7 +44,7 @@ export function DiagramError({ code, error, dark }) {
     }
   }
   const labels = diagramLabels();
-  const reason = diagramFailure(error, code);
+  const reason = diagramFailure(error);
   useEffect(() => {
     console.warn('[Supramark] Diagram render failed:', reason);
   }, [reason]);

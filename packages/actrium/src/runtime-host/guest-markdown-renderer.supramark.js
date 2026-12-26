@@ -73,8 +73,7 @@ function MarkdownDocument({
     };
   }, [diagramHeight, diagramAlign]);
   const diagramErrorFallback = useCallback(({ engine, source, error }) => {
-    const message = error.details ? error.message + ': ' + error.details : error.message;
-    const content = <DiagramError key={engine + ':' + source} code={source} error={message} dark={theme === 'dark'} />;
+    const content = <DiagramError key={engine + ':' + source} code={source} error={error} dark={theme === 'dark'} />;
     if (diagramHeight === undefined && diagramAlign === undefined) return content;
     const style = { width: '100%', height: diagramHeight, alignSelf: diagramAlignment(diagramAlign) };
     return <View style={style} testID="supramark-diagram-error">

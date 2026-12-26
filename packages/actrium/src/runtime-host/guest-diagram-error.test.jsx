@@ -13,23 +13,24 @@ mock.module('react-native', () => ({
 }));
 mock.module('./DocumentSelectionSurface', () => ({ useCopyCode: () => copy }));
 const { DiagramError, diagramFailure } = await import('./guest-diagram-error');
-const denied = 'Unsupported Guest PlantUML diagram.: engine=plantuml';
-const native = 'supramark_plantuml_render returned 2: engine=plantuml';
+const denied = { code: 'RESOURCE_DENIED', message: 'Resource blocked' };
 
-test('only identifies resource references on explicit policy rejection', () => {
-  for (const line of ['!include file', '!includeurl https://example.org', 'title %getenv("NAME")',
-    'title %load_json("file")', 'A -> B: <img:file>']) {
-    expect(diagramFailure(denied, line)).toBe('resource');
-    expect(diagramFailure(native, line)).toBe('failed');
-  }
-  expect(diagramFailure(denied, 'package "Example" {')).toBe('unsupported');
-  expect(diagramFailure(denied, 'title !include example')).toBe('unsupported');
+test('recognizes both structured and RN engine wrapped denials without inspecting source', () => {
+  expect(diagramFailure(denied)).toBe('resource');
+  expect(diagramFailure({ code: 'render_error', message: 'PlantUML resource access denied' })).toBe('resource');
+  expect(diagramFailure({ code: 'render_error', message: 'supramark_plantuml_render returned 2' })).toBe('failed');
 });
 
 test('uses the resource explanation for specific Graphviz and Vega loader errors', () => {
-  expect(diagramFailure('dot rendering failed: Guest Graphviz diagrams cannot load external files.', '')).toBe('resource');
-  expect(diagramFailure('vega-lite rendering failed: Guest charts cannot load external resources.', '')).toBe('resource');
-  expect(diagramFailure('mermaid rendering failed: invalid label', 'title !include')).toBe('failed');
+  expect(diagramFailure({ message: 'dot rendering failed: Guest Graphviz diagrams cannot load external files.' })).toBe('resource');
+  expect(diagramFailure({ message: 'vega-lite rendering failed: Guest charts cannot load external resources.' })).toBe('resource');
+  expect(diagramFailure({
+    message: 'dot rendering failed', details: 'Guest Graphviz diagrams cannot load external files.',
+  })).toBe('resource');
+  expect(diagramFailure({
+    message: 'vega-lite rendering failed', details: 'Guest charts cannot load external resources.',
+  })).toBe('resource');
+  expect(diagramFailure({ message: 'mermaid rendering failed: invalid label' })).toBe('failed');
 });
 
 test.each([
