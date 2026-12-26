@@ -1,12 +1,12 @@
 import Combine
 import SwiftUI
 
-/// Safari-style bottom controls for iPhone.
+/// Safari-style top controls for iPhone.
 ///
 /// There is no bar plate: three floating Liquid Glass elements sit over the
-/// page — a navigation control on the left, the address capsule in the middle
-/// and the view switcher on the right. The navigation control starts as a bare
-/// back circle and morphs into a back/forward capsule once tapped.
+/// top of the page — a navigation control on the left, the address capsule in
+/// the middle and the view switcher on the right. The navigation control starts
+/// as a bare back circle and morphs into a back/forward capsule once tapped.
 struct PhoneSafariToolbar: View {
     let tab: Tab?
     @ObservedObject var viewModel: BrowserViewModel
@@ -42,7 +42,7 @@ struct PhoneSafariToolbar: View {
     private static let navigationDividerWidth: CGFloat = 0.5
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             // A tap anywhere outside the card dismisses it.
             if isMenuPresented {
                 Color.black.opacity(0.001)
@@ -60,7 +60,7 @@ struct PhoneSafariToolbar: View {
                 }
                 // The capsule keeps its place in the bar while the menu is
                 // open (invisible), so the navigation pair and the view
-                // switcher never move; the menu grows upward from the capsule.
+                // switcher never move; the menu grows downward from the capsule.
                 addressCapsule
                     .opacity(isMenuPresented ? 0 : 1)
                 if isEditingAddress {
@@ -70,17 +70,18 @@ struct PhoneSafariToolbar: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
+            .padding(.top, ActriumTheme.Metrics.iosTopBarTopPadding)
+            .padding(.bottom, ActriumTheme.Metrics.iosTopBarBottomPadding)
         }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .topLeading) {
             if isMenuPresented {
                 // Width first, padding outside it: leading padding inside the
                 // frame was eating the capsule's width and wrapping the rows.
                 pageMenuCapsule
                     .frame(width: menuWidth, alignment: .leading)
                     .padding(.leading, 14 + navigationControlWidth + ActriumTheme.Metrics.iosControlSpacing)
-                    .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.top, ActriumTheme.Metrics.iosTopBarTopPadding)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                     .zIndex(10)
             }
         }

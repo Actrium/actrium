@@ -101,12 +101,20 @@ enum ActriumTheme {
         // MARK: iOS chrome
         // The phone controls are finger targets, so they run larger than the
         // macOS strip's pointer-sized buttons (30pt).
-        /// Height of the bottom-bar circles and the address capsule.
+        /// Height of the floating phone bar circles and the address capsule.
         static let iosControlHeight: CGFloat = 50
-        /// Gap between the floating bottom controls.
+        /// Gap between the floating phone controls.
         static let iosControlSpacing: CGFloat = 10
-        /// Gap below the floating controls, above the home indicator.
+        /// Gap below the bottom floating controls (e.g. tab switcher), above the home indicator.
         static let iosControlBottomPadding: CGFloat = 10
+        /// Gap above the top floating toolbar, below the status bar safe area.
+        static let iosTopBarTopPadding: CGFloat = 4
+        /// Gap below the top floating toolbar before page content begins.
+        static let iosTopBarBottomPadding: CGFloat = 8
+        /// Total vertical height occupied by the floating top toolbar below the status bar.
+        static var iosTopToolbarInset: CGFloat {
+            iosControlHeight + iosTopBarTopPadding + iosTopBarBottomPadding
+        }
     }
 
     // MARK: - Typography
