@@ -461,6 +461,91 @@ final class RealmDiscoveryTests: XCTestCase {
         XCTAssertEqual(refreshed, .trusted)
     }
 
+    func testAssuranceMonitorReconnectDoesNotBlankBadgeToUnknown() async throws {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let danger = try makeAssurance("UNCONTROLLED", "CONTROLLED", until: now + 60_000)
+        let events = AsyncStream<Bool>.makeStream()
+        let updates = AsyncStream<TabSecurityState>.makeStream()
+        var iterator = updates.stream.makeAsyncIterator()
+
+        let monitor = RealmAssuranceMonitor(
+            query: { danger },
+            badge: { state in updates.continuation.yield(state) }
+        )
+        defer {
+            monitor.stop()
+            events.continuation.finish()
+            updates.continuation.finish()
+        }
+
+        monitor.observe(events.stream)
+        events.continuation.yield(true)
+        let first = await iterator.next()
+        XCTAssertEqual(first, .danger)
+
+        // A live reconnect (`true`) should re-query without flashing `.unknown`.
+        events.continuation.yield(true)
+        let afterReconnect = await iterator.next()
+        XCTAssertEqual(afterReconnect, .danger)
+
+        // Disconnection (`false`) must still clear the badge to `.unknown`.
+        events.continuation.yield(false)
+        let afterDisconnect = await iterator.next()
+        XCTAssertEqual(afterDisconnect, .unknown)
+    }
+
+    func testAssuranceMonitorPollsBeforeShortExpiry() async throws {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let shortLived = try makeAssurance("CONTROLLED", "CONTROLLED", until: now + 300)
+        let longLived = try makeAssurance("CONTROLLED", "CONTROLLED", until: now + 60_000)
+        var calls = 0
+        var seen: [TabSecurityState] = []
+        let secondPollDone = expectation(description: "proactive refresh before short expiry")
+
+        let monitor = RealmAssuranceMonitor(
+            query: {
+                calls += 1
+                if calls == 1 { return shortLived }
+                if calls == 2 { secondPollDone.fulfill() }
+                return longLived
+            },
+            badge: { state in seen.append(state) }
+        )
+        defer { monitor.stop() }
+
+        monitor.refresh()
+        await fulfillment(of: [secondPollDone], timeout: 2.0)
+        XCTAssertFalse(seen.contains(.unknown), "Expected proactive refresh before expiry without dropping to .unknown, got \(seen)")
+        XCTAssertEqual(seen.last, .trusted)
+    }
+
+    func testPhoneSecurityBadgeStabilizerSuppressesTransientUnknown() async throws {
+        let stabilizer = PhoneSecurityBadgeStabilizer(unknownGraceDuration: .milliseconds(120))
+        let tabA = UUID()
+        let tabB = UUID()
+
+        stabilizer.update(tabId: tabA, state: .danger)
+        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .danger), .danger)
+
+        // Transient `.unknown` followed quickly by `.danger` must not flicker.
+        stabilizer.update(tabId: tabA, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .unknown), .danger)
+        try await Task.sleep(for: .milliseconds(40))
+        stabilizer.update(tabId: tabA, state: .danger)
+        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .danger), .danger)
+
+        // Sustained `.unknown` clears once the grace window elapses.
+        stabilizer.update(tabId: tabA, state: .unknown)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .unknown), .unknown)
+
+        // Switching tabs applies the new tab's state immediately.
+        stabilizer.update(tabId: tabA, state: .trusted)
+        XCTAssertEqual(stabilizer.displayedState(for: tabA, liveState: .trusted), .trusted)
+        stabilizer.update(tabId: tabB, state: .unknown)
+        XCTAssertEqual(stabilizer.displayedState(for: tabB, liveState: .unknown), .unknown)
+    }
+
     func testDiscoveryTabPayloadIncludesInitialSource() {
         let source = RealmDiscoveryTab(
             tabId: UUID(),
