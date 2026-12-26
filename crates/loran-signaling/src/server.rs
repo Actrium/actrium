@@ -40,7 +40,10 @@ use actr_protocol::{
 use futures_util::{SinkExt, StreamExt};
 use platform::aid::credential::validator::AIdCredentialValidator;
 use platform::config::signaling::EgressQueueConfig;
-use platform::realm::{Realm as RealmEntity, RealmStatus};
+use platform::realm::{
+    Realm as RealmEntity, RealmStatus,
+    profile::{self, BindingProvider},
+};
 use prost::Message as ProstMessage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -306,6 +309,7 @@ pub struct SignalingServer {
     pub queue_metrics: Arc<SignalingQueueMetrics>,
     /// Actr Facility Provider ID that Actr credentials must carry
     pub provider_id: String,
+    pub(crate) bindings: Option<Arc<dyn BindingProvider>>,
 }
 
 /// Client connection info
@@ -354,6 +358,7 @@ pub struct SignalingServerHandle {
     pub queue_metrics: Arc<SignalingQueueMetrics>,
     /// Actr Facility Provider ID that Actr credentials must carry
     pub provider_id: String,
+    pub(crate) bindings: Option<Arc<dyn BindingProvider>>,
 }
 impl SignalingServerHandle {
     /// Create a SignalingEnvelope
@@ -417,6 +422,7 @@ impl SignalingServer {
             target_rate_limiter,
             queue_metrics: Arc::new(SignalingQueueMetrics::default()),
             provider_id: String::new(),
+            bindings: None,
         }
     }
 
@@ -434,6 +440,7 @@ impl SignalingServer {
             target_rate_limiter: self.target_rate_limiter.clone(),
             queue_metrics: self.queue_metrics.clone(),
             provider_id: self.provider_id.clone(),
+            bindings: self.bindings.clone(),
         }
     }
 }
@@ -2931,22 +2938,22 @@ async fn handle_route_candidates_request(
 
     // The source type comes from the authenticated credential. Only previously
     // accepted, signature-verified documents are stored in realm_profile.
-    let topology = req.for_app_topology();
-    if topology {
+    let primary = req.service_actr_id.as_ref();
+    let topology = if req.for_app_topology() {
         let document = platform::realm::AppProfileRecord::get_document(&source.realm).await?;
         let profile = document.as_deref().map(serde_json::from_str).transpose()?;
-        if !profile
-            .zip(req.profile_sequence)
-            .is_some_and(|(profile, sequence)| {
-                platform::realm::profile::allows_app_topology(
-                    &profile,
-                    &source.realm,
-                    sequence,
-                    source_type,
-                    &req.target_type,
-                )
-            })
-        {
+        let Some(profile) = profile.filter(|profile| {
+            primary.is_some_and(|id| id.realm == source.realm)
+                && req.profile_sequence.is_some_and(|sequence| {
+                    profile::allows_app_topology(
+                        profile,
+                        &source.realm,
+                        sequence,
+                        source_type,
+                        &req.target_type,
+                    )
+                })
+        }) else {
             return send_error_response(
                 client_id,
                 &source,
@@ -2956,8 +2963,20 @@ async fn handle_route_candidates_request(
                 Some(request_envelope_id),
             )
             .await;
-        }
-    }
+        };
+        let selection = profile.selection.as_ref().ok_or("missing App selection")?;
+        let kind = req.target_type.to_program_identity();
+        let bindings = if kind == selection.packages[&selection.front_package].r#type
+            || kind == selection.packages[&selection.primary_package].r#type
+        {
+            Default::default()
+        } else {
+            profile::topology_bindings(server.bindings.as_deref(), primary, &profile).await
+        };
+        Some((profile, bindings))
+    } else {
+        None
+    };
 
     // Query all instances of the requester's Realm matching target_type from ActrRegistry
     let registry = server.actr_registry.read().await;
@@ -3009,8 +3028,16 @@ async fn handle_route_candidates_request(
 
     let mut acl_filtered_candidates = Vec::new();
     for candidate in candidates {
-        if topology {
-            acl_filtered_candidates.push(candidate);
+        if let Some((profile, bindings)) = &topology {
+            if profile::topology_instance(
+                profile,
+                primary,
+                bindings,
+                &candidate.actr_type,
+                &candidate.actr_id,
+            ) {
+                acl_filtered_candidates.push(candidate);
+            }
             continue;
         }
         let target_realm = &candidate.actr_id.realm;
@@ -3085,7 +3112,7 @@ async fn handle_route_candidates_request(
         ranked_actr_ids.len(),
     );
 
-    let ws_address_map = if topology {
+    let ws_address_map = if topology.is_some() {
         Vec::new()
     } else {
         let addresses: std::collections::HashMap<_, _> = acl_filtered_candidates
@@ -4428,7 +4455,25 @@ mod tests {
         #[serial]
         async fn topology_candidates_require_the_current_front_and_return_only_online_ids() {
             setup().await;
-            let server = create_test_server_handle();
+            #[derive(Debug)]
+            struct Deployment;
+            #[async_trait::async_trait]
+            impl BindingProvider for Deployment {
+                async fn resolve(
+                    &self,
+                    primary: &ActrId,
+                    sequence: u64,
+                    _: &actr_protocol::app_profile::AppPackageSelection,
+                ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+                    assert_eq!(sequence, 7);
+                    if *primary != create_test_actr_id(705) {
+                        anyhow::bail!("unconfirmed deployment");
+                    }
+                    Ok([("search".into(), create_test_actr_id(701).to_string_repr())].into())
+                }
+            }
+            let mut server = create_test_server_handle();
+            server.bindings = Some(Arc::new(Deployment));
             let mut source = connect(&server, 700, "front").await;
             let target = connect(&server, 701, "search").await;
             let front = ActrType::from_program_identity("example.com/front@1.0.0").unwrap();
@@ -4450,6 +4495,15 @@ mod tests {
                 )
                 .unwrap();
             register(&server, &create_test_actr_id(702), search.clone()).await;
+            let replica = connect(&server, 704, "other-search").await;
+            register(&server, &replica.id, search.clone()).await;
+            let primary = connect(&server, 705, "llm").await;
+            register(&server, &primary.id, service.clone()).await;
+            let other = connect(&server, 706, "other-llm").await;
+            register(&server, &other.id, service.clone()).await;
+            register(&server, &source.id, front.clone()).await;
+            let second = connect(&server, 707, "second-front").await;
+            register(&server, &second.id, front.clone()).await;
             register(
                 &server,
                 &ActrId {
@@ -4484,22 +4538,24 @@ mod tests {
             sqlx::query("INSERT INTO realm_profile(realm,sequence,digest,document,accepted_at) VALUES (?,7,'test',?,0)")
                 .bind(REALM).bind(document.to_string()).execute(pool).await.unwrap();
             let source_id = source.id.clone();
-            let query = async |caller: &ActrType, target: &ActrType, mode, sequence| {
-                let request = actr_protocol::RouteCandidatesRequest {
-                    target_type: target.clone(),
-                    for_app_topology: mode,
-                    profile_sequence: sequence,
-                    ..Default::default()
+            let query =
+                async |caller: &ActrType, target: &ActrType, mode, sequence, service_actr_id| {
+                    let request = actr_protocol::RouteCandidatesRequest {
+                        target_type: target.clone(),
+                        for_app_topology: mode,
+                        profile_sequence: sequence,
+                        service_actr_id,
+                        ..Default::default()
+                    };
+                    let message = ActrToSignaling {
+                        credential: credential(&source_id, caller.clone()),
+                        source: source_id.clone(),
+                        payload: Some(actr_to_signaling::Payload::RouteCandidatesRequest(request)),
+                    };
+                    handle_actr_to_server(message, "front", &server, "q")
+                        .await
+                        .unwrap();
                 };
-                let message = ActrToSignaling {
-                    credential: credential(&source_id, caller.clone()),
-                    source: source_id.clone(),
-                    payload: Some(actr_to_signaling::Payload::RouteCandidatesRequest(request)),
-                };
-                handle_actr_to_server(message, "front", &server, "q")
-                    .await
-                    .unwrap();
-            };
             let wrong_version = ActrType {
                 version: "2.0.0".into(),
                 ..search.clone()
@@ -4510,11 +4566,31 @@ mod tests {
                 (&front, &search, Some(6)),
                 (&front, &wrong_version, Some(7)),
             ] {
-                query(caller, kind, Some(true), sequence).await;
+                query(caller, kind, Some(true), sequence, Some(primary.id.clone())).await;
                 assert_eq!(error_code(next_flow(&mut source)), 403);
             }
-            for mode in [Some(true), Some(false), None] {
-                query(&front, &search, mode, Some(7)).await;
+            let foreign = ActrId {
+                realm: "other@example.com".into(),
+                ..primary.id.clone()
+            };
+            for root in [None, Some(foreign)] {
+                query(&front, &search, Some(true), Some(7), root).await;
+                assert_eq!(error_code(next_flow(&mut source)), 403);
+            }
+            for (kind, mode, root, expected) in [
+                (&search, Some(true), &primary.id, vec![target.id.clone()]),
+                (&search, Some(true), &other.id, vec![]),
+                (&search, Some(false), &primary.id, vec![]),
+                (&search, None, &primary.id, vec![]),
+                (&service, Some(true), &primary.id, vec![primary.id.clone()]),
+                (
+                    &front,
+                    Some(true),
+                    &primary.id,
+                    vec![source.id.clone(), second.id.clone()],
+                ),
+            ] {
+                query(&front, kind, mode, Some(7), Some(root.clone())).await;
                 let Some(signaling_envelope::Flow::ServerToActr(SignalingToActr {
                     payload: Some(signaling_to_actr::Payload::RouteCandidatesResponse(response)),
                     ..
@@ -4527,11 +4603,9 @@ mod tests {
                 else {
                     panic!("lookup failed")
                 };
-                if mode == Some(true) {
-                    assert_eq!(ok.candidates, std::slice::from_ref(&target.id));
-                } else {
-                    assert!(ok.candidates.is_empty());
-                }
+                let mut ids = ok.candidates;
+                ids.sort_by_key(|id| id.serial_number);
+                assert_eq!(ids, expected);
                 assert!(ok.ws_address_map.is_empty());
             }
             sqlx::query("DELETE FROM realm_profile WHERE realm = ?")

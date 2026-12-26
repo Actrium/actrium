@@ -546,7 +546,9 @@ class RealmServiceInvoker(
             kind = "rpc",
             generation = runtime.generation,
             discoverProfileCandidates = { type ->
-                runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT, profileSequence)
+                runtime.reference.discoverProfileCandidates(
+                    actrType(type), DISCOVERY_CANDIDATE_LIMIT, profileSequence, runtime.target,
+                )
             },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 runtime.reference.getApplicationAssurance(frontId, serviceId, dependencyIds)

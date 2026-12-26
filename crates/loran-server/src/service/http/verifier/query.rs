@@ -1,6 +1,9 @@
 use super::*;
 use actr_protocol::app_profile::AppPackageSelection;
-use platform::realm::acl::{ActrAcl, InspectionPolicy};
+use platform::realm::{
+    acl::{ActrAcl, InspectionPolicy},
+    profile,
+};
 use std::collections::BTreeMap;
 
 fn selection_for_front<'a>(
@@ -519,44 +522,71 @@ pub(super) async fn application(
     for id in &request.dependency_actr_ids {
         ids.insert(id.clone(), target_id(realm, id)?);
     }
-    if let Some(id) = &request.service_actr_id {
-        ids.insert(id.clone(), target_id(realm, id)?);
+    let primary = request
+        .service_actr_id
+        .as_deref()
+        .map(|id| target_id(realm, id))
+        .transpose()?;
+    if let Some(id) = &primary {
+        ids.insert(id.to_string_repr(), id.clone());
     }
     ids.insert(caller_id.clone(), caller.id.clone());
 
-    let Read {
-        mut tx, context, ..
-    } = Read::begin(server, &caller, &request.policy_digest).await?;
-    if context.profile.sequence != request.profile_sequence {
+    let mut read = Read::begin(server, &caller, &request.policy_digest).await?;
+    if read.context.profile.sequence != request.profile_sequence {
         return Err(Error::Changed);
     }
     // Reject callers outside the Profile before reporting a malformed primary.
-    let selection = selection_for_caller(&context, &caller)?;
+    let selection = selection_for_caller(&read.context, &caller)?;
     let caller_is_front = selection.packages[&selection.front_package].r#type
         == caller.claims.actr_type.to_program_identity();
     if request.service_actr_id.as_deref() == Some(caller_id.as_str()) {
         return Err(Error::Invalid);
     }
+    let bindings = if caller_is_front && !request.dependency_actr_ids.is_empty() {
+        // Release the main database connection while reading ASP, then
+        // authenticate again against the same signed Profile.
+        read.tx.commit().await?;
+        let bindings = profile::topology_bindings(
+            server.bindings.as_deref(),
+            primary.as_ref(),
+            &read.context.profile,
+        )
+        .await;
+        let fresh = Read::begin(server, &caller, &request.policy_digest).await?;
+        if read.context.profile_sha256 != fresh.context.profile_sha256 {
+            return Err(Error::Changed);
+        }
+        read = fresh;
+        bindings
+    } else {
+        Bindings::new()
+    };
+    let Read {
+        mut tx, context, ..
+    } = read;
+    let selection = selection_for_caller(&context, &caller)?;
     let mut targets = Vec::new();
     for (name, id) in ids {
         let is_self = id == caller.id;
-        let is_service =
-            caller_is_front && !is_self && request.service_actr_id.as_deref() == Some(&name);
         let item = async {
             let registration = identity(&mut tx, &id).await?.ok_or(Error::Missing)?;
             let auth = if is_self {
                 TargetAuthorization::SelfCaller
             } else if caller_is_front {
-                if !platform::realm::profile::allows_app_topology(
+                if !profile::allows_app_topology(
                     &context.profile,
                     realm,
                     request.profile_sequence,
                     &caller.claims.actr_type,
                     &registration.kind,
-                ) || (is_service
-                    && selection.packages[&selection.primary_package].r#type
-                        != registration.kind.to_program_identity())
-                {
+                ) || !profile::topology_instance(
+                    &context.profile,
+                    primary.as_ref(),
+                    &bindings,
+                    &registration.kind,
+                    &id,
+                ) {
                     return Err(Error::Forbidden);
                 }
                 TargetAuthorization::AppTopology
@@ -638,6 +668,7 @@ mod tests {
     const SEARCH: &str = "example.com/search@0.1.2";
     const TARGET: &str = "2.chat@example.com";
 
+    #[derive(Debug)]
     struct Deployment;
 
     #[async_trait::async_trait]

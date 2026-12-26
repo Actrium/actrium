@@ -10,6 +10,7 @@ use actr_protocol::app_profile::{
 };
 use actr_protocol::{ActrId, ActrType, RealmSigningKeys};
 use chrono::Utc;
+use std::collections::BTreeMap;
 
 use super::domain::digest;
 use super::error::RealmError;
@@ -235,6 +236,66 @@ async fn record_service_switch(
     .execute(tx)
     .await?;
     Ok(())
+}
+
+#[async_trait::async_trait]
+pub trait BindingProvider: Send + Sync + std::fmt::Debug {
+    /// Exact package reference -> live Actr ID for this primary and Profile.
+    async fn resolve(
+        &self,
+        primary: &ActrId,
+        sequence: u64,
+        selection: &AppPackageSelection,
+    ) -> anyhow::Result<BTreeMap<String, String>>;
+}
+
+/// Missing or unreadable deployment state confirms no downstream instances.
+pub async fn topology_bindings(
+    provider: Option<&dyn BindingProvider>,
+    primary: Option<&ActrId>,
+    profile: &AppProfile,
+) -> BTreeMap<String, String> {
+    let (Some(provider), Some(primary), Some(selection)) = (provider, primary, &profile.selection)
+    else {
+        return BTreeMap::new();
+    };
+    if primary.realm != profile.app.name {
+        return BTreeMap::new();
+    }
+    provider
+        .resolve(primary, profile.sequence, selection)
+        .await
+        .unwrap_or_default()
+}
+
+/// The ASP map contains downstream packages only. Keep all Fronts and
+/// the connected primary, never a different replica of the primary.
+pub fn topology_instance(
+    profile: &AppProfile,
+    primary: Option<&ActrId>,
+    bindings: &BTreeMap<String, String>,
+    kind: &ActrType,
+    id: &ActrId,
+) -> bool {
+    let Some(selection) = &profile.selection else {
+        return false;
+    };
+    let kind = kind.to_program_identity();
+    let is_primary_type = selection.packages[&selection.primary_package].r#type == kind;
+    if is_primary_type || primary == Some(id) {
+        return is_primary_type && primary == Some(id);
+    }
+    if selection.packages[&selection.front_package].r#type == kind {
+        return true;
+    }
+    let id = id.to_string_repr();
+    bindings.iter().any(|(reference, bound)| {
+        bound == &id
+            && selection
+                .packages
+                .get(reference)
+                .is_some_and(|package| package.r#type == kind)
+    })
 }
 
 /// Visibility of instance IDs and batch verdicts in an accepted App Profile.

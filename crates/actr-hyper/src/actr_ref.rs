@@ -277,13 +277,17 @@ impl ActrRef {
         target_type: &ActrType,
         count: u32,
         profile_sequence: u64,
+        service_actr_id: &ActrId,
     ) -> ActrResult<Vec<ActrId>> {
         self.app_context()
             .await
             .discover_candidates(
                 target_type,
                 count,
-                crate::context::Discovery::AppTopology(profile_sequence),
+                crate::context::Discovery::AppTopology {
+                    profile_sequence,
+                    service_actr_id: service_actr_id.clone(),
+                },
             )
             .await
     }

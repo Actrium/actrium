@@ -4006,14 +4006,14 @@ async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_
     // Topology discovery uses the accepted Profile even without a Verifier.
     assert_eq!(
         front
-            .discover_profile_candidates(&service_type, 8, 1)
+            .discover_profile_candidates(&service_type, 8, 1, &service_id)
             .await
             .unwrap(),
         std::slice::from_ref(&service_id)
     );
     assert!(
         front
-            .discover_profile_candidates(&service_type, 8, 2)
+            .discover_profile_candidates(&service_type, 8, 2, &service_id)
             .await
             .is_err()
     );

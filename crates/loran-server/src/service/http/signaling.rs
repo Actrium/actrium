@@ -58,6 +58,7 @@ impl HttpRouterService for SignalingService {
             &self.config,
             self.cancel.clone(),
             self.counters.clone(),
+            super::binding_provider::asp_provider(&self.config),
         )
         .await?;
 

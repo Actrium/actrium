@@ -862,9 +862,15 @@ impl ActrRefWrapper {
         target_type: ActrType,
         count: u32,
         profile_sequence: u64,
+        service_actr_id: ActrId,
     ) -> ActrResult<Vec<ActrId>> {
         self.inner
-            .discover_profile_candidates(&target_type.into(), count, profile_sequence)
+            .discover_profile_candidates(
+                &target_type.into(),
+                count,
+                profile_sequence,
+                &service_actr_id.into(),
+            )
             .await
             .map(|ids| ids.into_iter().map(Into::into).collect())
             .map_err(ActrError::from)

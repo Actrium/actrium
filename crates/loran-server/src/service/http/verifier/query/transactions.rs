@@ -12,13 +12,15 @@ const WORKER: &str = "example.com/worker@1.0.0";
 const PRIMARY_ID: &str = "2.app@example.com";
 const WORKER_ID: &str = "3.app@example.com";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum DuringLookup {
+    Bound,
     Busy,
     RevokePrimary,
     UpdateProfile,
 }
 
+#[derive(Debug)]
 struct Provider(SqlitePool, DuringLookup);
 
 #[async_trait::async_trait]
@@ -35,6 +37,7 @@ impl BindingProvider for Provider {
             .await
             .expect("ASP lookup held the main database connection");
         match self.1 {
+            DuringLookup::Bound => {}
             DuringLookup::Busy => anyhow::bail!("temporary ASP read failure"),
             DuringLookup::RevokePrimary => {
                 sqlx::query("UPDATE actr_acl SET access = 0 WHERE realm = ?")
@@ -110,7 +113,14 @@ async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> 
         INSERT INTO realm_member(realm,member_id,role,status,created_at) VALUES ('app@example.com','m','owner','active',0);
         INSERT INTO realm_client_key(realm,key_id,public_key,member_id,registered_at) VALUES ('app@example.com','k',zeroblob(32),'m',0);
     ").execute(&pool).await?;
-    for (n, kind) in [(1, FRONT), (2, SERVICE), (3, WORKER)] {
+    for (n, kind) in [
+        (1, FRONT),
+        (2, SERVICE),
+        (3, WORKER),
+        (4, WORKER),
+        (5, FRONT),
+        (6, SERVICE),
+    ] {
         sqlx::query("INSERT INTO issued_actr_identity(realm,serial_number,actr_type,member_id,client_key_id,issued_at,actr_public_key) VALUES (?,?,?,'m','k',0,zeroblob(32))")
             .bind(REALM).bind(n).bind(kind).execute(&pool).await?;
     }
@@ -170,28 +180,42 @@ async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> 
             .actr_id
             .is_none()
     );
-    Arc::get_mut(&mut server.policies).unwrap().inspection = inspection;
-    let batch = application(
-        &server,
-        caller(),
-        GetApplicationAssuranceRequest {
-            policy_digest: digest.to_vec().into(),
-            service_actr_id: Some(PRIMARY_ID.into()),
-            profile_sequence: 1,
-            dependency_actr_ids: vec![WORKER_ID.into()],
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(batch.actrs.len(), 3);
-    for row in batch.actrs {
-        // A hosted binding outage does not gate Profile-scoped verdicts.
-        let expected = "EVIDENCE_UNAVAILABLE";
-        assert!(
-            matches!(row.outcome, Some(actr_assurance_item::Outcome::UnavailableCode(ref code)) if code == expected),
-            "{row:?}"
-        );
+    let request = GetApplicationAssuranceRequest {
+        policy_digest: digest.to_vec().into(),
+        service_actr_id: Some(PRIMARY_ID.into()),
+        profile_sequence: 1,
+        dependency_actr_ids: vec![
+            WORKER_ID.into(),
+            "4.app@example.com".into(),
+            "5.app@example.com".into(),
+            "6.app@example.com".into(),
+        ],
+    };
+    // With Inspect disabled, only the bound worker may reach the evidence read.
+    // An ASP failure must leave both workers unavailable, even with a live replica.
+    for mode in [DuringLookup::Bound, DuringLookup::Busy] {
+        server.bindings = Some(Arc::new(Provider(pool.clone(), mode)));
+        let batch = application(&server, caller(), request.clone())
+            .await
+            .unwrap();
+        assert_eq!(batch.actrs.len(), 6);
+        for row in batch.actrs {
+            let denied = matches!(
+                row.actr_id.as_str(),
+                "4.app@example.com" | "6.app@example.com"
+            ) || (row.actr_id == WORKER_ID && matches!(mode, DuringLookup::Busy));
+            let expected = if denied {
+                "PERMISSION_DENIED"
+            } else {
+                "EVIDENCE_UNAVAILABLE"
+            };
+            assert!(
+                matches!(row.outcome, Some(actr_assurance_item::Outcome::UnavailableCode(ref code)) if code == expected),
+                "{row:?}"
+            );
+        }
     }
+    Arc::get_mut(&mut server.policies).unwrap().inspection = inspection;
     server.bindings = Some(Arc::new(Provider(
         pool.clone(),
         DuringLookup::RevokePrimary,

@@ -1315,17 +1315,18 @@ scope = "app_binding"
     .unwrap();
     tx.commit().await.unwrap();
     assert_ne!(worker.id(), replica.id());
-    for peer in [&worker, &replica] {
-        peer.submit(&peer.evidence(
+    let evidence = |peer: &Reporter| {
+        peer.evidence(
             1,
             &https_service_archive,
             &wasm,
             &rules,
             &["actr.receive", "net.https", WASM_DATA_STREAM_CAPABILITY],
             &[],
-        ))
-        .await;
-    }
+        )
+    };
+    worker.submit(&evidence(&worker)).await;
+    let replica_assurance = replica.submit(&evidence(&replica)).await;
     let graph_query = GetApplicationAssuranceRequest {
         dependency_actr_ids: vec![
             worker.id(),
@@ -1339,7 +1340,6 @@ scope = "app_binding"
     assert_eq!(graph_reply.actrs.len(), 5);
     assert!(matches!(&graph_reply.application_outcome,
         Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"));
-    let replica_assurance = node_assurance(&graph_reply, &replica.id());
     assert_eq!(
         verify_actr_assurance(&config, &replica_assurance, &replica.id(), now_ms())
             .unwrap()
@@ -1356,14 +1356,9 @@ scope = "app_binding"
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
-    // The worker accepts business traffic from the Service alone.
-    let worker_assurance = node_assurance(&graph_reply, &worker.id());
-    assert_eq!(
-        verify_actr_assurance(&config, &worker_assurance, &worker.id(), now_ms())
-            .unwrap()
-            .result,
-        AssuranceResult::Uncontrolled as i32,
-    );
+    // This fixture has no ASP. A direct ACL grant cannot establish a binding.
+    denied(&graph_reply, &replica.id());
+    denied(&graph_reply, &worker.id());
     denied(&graph_reply, &unscoped_service.id());
     let wrong_primary = GetApplicationAssuranceRequest {
         service_actr_id: Some(worker.id()),
@@ -1398,8 +1393,8 @@ scope = "app_binding"
             .unwrap();
     assert_eq!(revoked.rows_affected(), 1);
     let graph_reply = batch(&front, &graph_query).await;
-    assert_eq!(node_assurance(&graph_reply, &worker.id()), worker_assurance);
-    assert!(node_assurance(&graph_reply, &replica.id()).claims.is_some());
+    denied(&graph_reply, &worker.id());
+    denied(&graph_reply, &replica.id());
     let denied_detail = GetActrAssuranceRequest {
         scope: None,
         actr_id: replica.id(),

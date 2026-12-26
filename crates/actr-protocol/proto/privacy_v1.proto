@@ -109,8 +109,8 @@ message GetApplicationAssuranceRequest {
   bytes policy_digest = 1;
   optional string service_actr_id = 2;
   // Other discovered instances of any exact package type selected by the App Profile.
-  // The Front may read verdicts across this Profile. This grants no access
-  // to business routes, individual queries or raw evidence.
+  // Downstream verdicts for the Front require a current deployment binding
+  // to service_actr_id. This grants no business route or evidence access.
   repeated string dependency_actr_ids = 3;
   uint64 profile_sequence = 4;
 }

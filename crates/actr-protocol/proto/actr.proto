@@ -381,6 +381,8 @@ message RouteCandidatesRequest {
   optional bool for_app_topology = 5 [default = false];
   // Must match the current signed App Profile for topology queries.
   optional uint64 profile_sequence = 6;
+  // Connected primary whose deployed downstream bindings the server checks.
+  optional ActrId service_actr_id = 7;
 }
 
 // WebSocket address entry for a route candidate

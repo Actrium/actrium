@@ -67,7 +67,7 @@ internal sealed partial class ActrRealmService
         var profile = plan.Realm.Profile;
         try
         {
-            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit, profile.sequence)
+            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit, profile.sequence, target)
                 .WaitAsync(cancellation).ConfigureAwait(false);
             var ids = candidates.Where(candidate => candidate.Realm == profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

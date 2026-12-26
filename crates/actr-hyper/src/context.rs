@@ -994,9 +994,14 @@ impl RuntimeContext {
             client_fingerprint,
             ..Default::default()
         };
-        if let Discovery::AppTopology(sequence) = discovery {
+        if let Discovery::AppTopology {
+            profile_sequence,
+            service_actr_id,
+        } = discovery
+        {
             request.for_app_topology = Some(true);
-            request.profile_sequence = Some(sequence);
+            request.profile_sequence = Some(profile_sequence);
+            request.service_actr_id = Some(service_actr_id);
         }
 
         let (source_id, credential) = if let Some(session_state) = &self.session_state {
@@ -1037,7 +1042,10 @@ impl RuntimeContext {
 pub(crate) enum Discovery {
     Dependency,
     Service,
-    AppTopology(u64),
+    AppTopology {
+        profile_sequence: u64,
+        service_actr_id: ActrId,
+    },
 }
 
 /// Internal discovery result structure

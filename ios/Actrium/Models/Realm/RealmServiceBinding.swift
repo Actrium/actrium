@@ -1876,7 +1876,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             },
             lookup: { [sequence = profile.sequence] type in
                 try await reference.discoverProfileCandidates(
-                    targetType: type, count: Self.discoveryCandidateLimit, profileSequence: sequence
+                    targetType: type, count: Self.discoveryCandidateLimit,
+                    profileSequence: sequence, serviceActrId: connection.target
                 )
             },
             validate: { [publishedRuntimeID] in
