@@ -44,6 +44,10 @@ class MainApplication : Application(), ReactApplication {
     override fun onCreate() {
         super.onCreate()
         if (android.os.Process.isIsolated()) return
+        // Rust's std::env::temp_dir() falls back to /data/local/tmp on Android 12
+        // and below, which the app's untrusted_app domain cannot write to. Point
+        // TMPDIR at the app-owned cache directory before any Rust code runs.
+        android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true)
         // The Verifier reads the Host capability catalog from the installed
         // archive. A split install has no single APK, so it stays unattested.
         if (applicationInfo.splitSourceDirs.isNullOrEmpty()) {
