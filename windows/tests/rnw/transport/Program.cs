@@ -12,7 +12,7 @@ Environment.SetEnvironmentVariable(childMode, "1");
 Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", Environment.ProcessPath);
 var pool = new ActrRendererPool();
 var failures = new List<Exception>();
-foreach (var test in new Func<Task>[] { CloseOneAsync, CancelMidFrameAsync, BlockedWriterAsync, LastReleaseAsync })
+foreach (var test in new Func<Task>[] { ColdStartAsync, CloseOneAsync, CancelMidFrameAsync, BlockedWriterAsync, LastReleaseAsync })
 {
     try
     {
@@ -29,6 +29,16 @@ Console.WriteLine("Renderer pipe and lifetime checks passed.");
 
 ActrRendererView Rent(string group) =>
     pool.Rent(group, "test", Guid.NewGuid(), 1, (_, _) => Task.FromResult<object?>(null));
+
+async Task ColdStartAsync()
+{
+    Environment.SetEnvironmentVariable("ACTRIUM_TEST_SLOW_START", "1");
+    await using var view = Rent("cold");
+    Environment.SetEnvironmentVariable("ACTRIUM_TEST_SLOW_START", null);
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    if (!(await view.SendAsync("open", new string('x', 256 * 1024), deadline.Token)).GetBoolean())
+        throw new InvalidOperationException("The initial Guest frame failed during renderer startup.");
+}
 
 async Task CloseOneAsync()
 {
@@ -90,6 +100,8 @@ async Task LastReleaseAsync()
 
 static async Task ServeAsync()
 {
+    if (Environment.GetEnvironmentVariable("ACTRIUM_TEST_SLOW_START") == "1")
+        await Task.Delay(TimeSpan.FromSeconds(6));
     using var input = Console.OpenStandardInput();
     using var output = Console.OpenStandardOutput();
     var delayClose = false;
