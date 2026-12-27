@@ -66,6 +66,7 @@ async function checkList(
   try {
     await list.mount();
     await list.layout();
+    if (request) await list.measure();
     await flush();
     await flush();
     await run(list, flush);
@@ -209,4 +210,17 @@ test('a measured destination removed before the next frame cannot move the reade
     await flush();
     expect(list.requests.at(-1)).toContain('30');
   })
+);
+
+test('the first distant request waits for the destination before reporting the initial offset', () =>
+  checkList(async (list, flush) => {
+    expect(list.requests.at(-1)).toContain('50');
+    expect(list.moves).toEqual([]);
+    expect(list.initial).toEqual([]);
+    await list.update(ids, list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([9000]);
+    expect(list.initial).toEqual([9000]);
+  }, false, { id: 1, target: 9000 })
 );

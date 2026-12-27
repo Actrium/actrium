@@ -4,6 +4,7 @@ import { Platform, Text } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ScrollRequest } from '../../../shared/style-types';
 import { animationFrames } from '../../__tests__/animation-frames';
+import { skippedRowCallback } from '../../receiver/row-callback';
 import { FlatList } from './flat-list';
 
 const platforms = ['ios', 'android', 'macos', 'windows'] as const;
@@ -16,9 +17,10 @@ type Options = {
   start?: boolean;
   follow?: boolean;
   data?: string[];
+  skip?: (rows: string[]) => boolean;
 };
 
-function renderList({ os, padding, follow = false, wide, start, data = ids }: Options) {
+function renderList({ os, padding, follow = false, wide, start, data = ids, skip }: Options) {
   const ref = React.createRef<React.ComponentRef<typeof FlatList>>();
   const moves: number[] = [];
   const requests: string[][] = [];
@@ -29,7 +31,7 @@ function renderList({ os, padding, follow = false, wide, start, data = ids }: Op
     <FlatList ref={ref} rowIds={data} renderedRowIds={rows} windowedRows={os !== 'windows'}
       initialScrollPosition={start ? 'start' : 'end'} nativeEndFollowing={os === 'macos'}
       scrollToEndOnLayout={follow} contentContainerStyle={padding} scrollRequest={request}
-      onRenderRows={keys => requests.push(keys)}>
+      onRenderRows={keys => skip?.(keys) ? skippedRowCallback : requests.push(keys)}>
       {rows.map(id => <Text key={id}>{id}</Text>)}
     </FlatList>
   );
@@ -189,3 +191,158 @@ test.each(platforms)('%s extends a jump window when the first measurements uncov
     expect(list.moves).toEqual([17550, 9000]);
   })
 );
+
+async function moveReader(list: ReturnType<typeof renderList>, y: number, height = 18000) {
+  await act(async () => list.native().onScroll({ nativeEvent: {
+    contentOffset: { x: 0, y }, contentSize: { width: 600, height },
+    layoutMeasurement: { width: 600, height: 450 },
+  } }));
+}
+
+test.each(platforms)('%s keeps the new window if the content shrinks in the frame of a jump', os =>
+  check({ os }, 18000, async (list, flush) => {
+    list.ref.current!.scrollToIndex({ index: 50, animated: false });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure({ '49': 100 });
+    await act(async () => list.content(17920));
+    await flush();
+    expect(list.moves).toEqual([17550, 8920]);
+    expect(list.requests.at(-1)).toContain('50');
+  })
+);
+
+test.each(platforms)('%s waits for fresh measurements after an evicted row returns', os =>
+  check({ os }, 18000, async (list, flush) => {
+    const visit = () => list.ref.current!.scrollToIndex({ index: 50, viewPosition: 0.5, animated: false });
+    visit();
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    await moveReader(list, 8865);
+    await flush();
+    await moveReader(list, 3600);
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    expect(list.requests.at(-1)).not.toContain('50');
+    visit();
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await flush();
+    expect(list.moves).toEqual([17550, 8865]);
+    await list.measure({ '49': 1000 });
+    await act(async () => list.content(18820));
+    await flush();
+    expect(list.moves).toEqual([17550, 8865, 9685]);
+  })
+);
+
+test.each(platforms)('%s does not override a reader who scrolls during a delayed jump', os =>
+  check({ os }, 18000, async (list, flush) => {
+    list.ref.current!.scrollToIndex({ index: 50, animated: false });
+    await flush();
+    const obsolete = list.requests.at(-1)!;
+    if (os === 'ios' || os === 'android') await act(async () => list.native().onScrollBeginDrag());
+    await moveReader(list, 7200);
+    await flush();
+    await list.update(obsolete);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550]);
+    expect(list.requests.at(-1)).toContain('40');
+  })
+);
+
+test.each(platforms)('%s reissues an undelivered jump when the live bridge commits', os => {
+  let retired = false;
+  return check({ os, skip: () => retired }, 18000, async (list, flush) => {
+    retired = true;
+    list.ref.current!.scrollToIndex({ index: 50, animated: false });
+    await flush();
+    retired = false;
+    await list.update(ids.slice(-8));
+    await flush();
+    const sent = list.requests.at(-1)!;
+    expect(sent).toContain('50');
+    await list.update(sent);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 9000]);
+  });
+});
+
+test.each(['macos', 'windows'] as const)('%s keeps a jump when native layout moves the previous viewport', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await moveReader(list, 17550);
+    await flush();
+    list.ref.current!.scrollToIndex({ index: 50, animated: false });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure({ '49': 380 });
+    await act(async () => list.content(18200));
+    await moveReader(list, 17750, 18200);
+    await flush();
+    expect(list.moves).toEqual([17550, 9200]);
+  })
+);
+
+test.each(platforms)('%s lets input interrupt a queued return before the next frame', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await moveReader(list, 3600);
+    await flush();
+    const page = list.requests.at(-1)!;
+    await list.update(page, { id: 1, target: 'end' });
+    if (os === 'ios' || os === 'android') await act(async () => list.native().onScrollBeginDrag());
+    await moveReader(list, 1800);
+    await flush();
+    await list.update(ids.slice(-8), { id: 1, target: 'end' });
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550]);
+    expect(list.requests.at(-1)).toContain('10');
+  })
+);
+
+test.each(['macos', 'windows'] as const)('%s ignores the last command acknowledgement during a newer jump', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await moveReader(list, 17550);
+    list.ref.current!.scrollToIndex({ index: 50, animated: false });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 9000]);
+    list.ref.current!.scrollToIndex({ index: 70, animated: false });
+    await flush();
+    const requested = list.requests.at(-1)!;
+    await moveReader(list, 9000);
+    await flush();
+    await list.update(requested);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 9000, 12600]);
+  })
+);
+
+test.each([
+  { lastHeight: 50, visible: ['96', '97', '98', '99'] },
+  { lastHeight: 1400, visible: ['98', '99'] },
+])('the first visible commit uses the measured tail ($lastHeight points)', async ({ lastHeight, visible }) => {
+  const frames = animationFrames();
+  const list = renderList({ os: 'ios' });
+  try {
+    await list.mount();
+    await list.measure({ '98': 50, '99': lastHeight });
+    await list.layout(98 * 180 + 50 + lastHeight);
+    await act(async () => frames.flush());
+    expect(list.moves).toHaveLength(1);
+    const cells = list.native().children.filter(child => child.props.nativeID === 'keel-history-row');
+    expect(cells.map(cell => cell.props.children.props.children)).toEqual(visible);
+  } finally {
+    await list.close();
+    frames.restore();
+  }
+});

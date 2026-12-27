@@ -53,14 +53,14 @@ export function resolveJump(
   { target, animated }: RowJump,
   layout: HistoryLayout,
   size: ListSize,
-  shown: ReadonlyMap<string, React.ReactNode>
+  mounted: ReadonlySet<string>
 ) {
   const end = layout.end(size.viewport);
   const offset = target === 'end' ? end : rowTarget(target, layout, size.viewport);
   if (offset === undefined || !layout.ids.length) return;
   const top = Math.min(end, offset);
   const visible = layout.visible(top, size.viewport);
-  const ready = visible.every((id) => shown.has(id) && layout.measured(id));
+  const ready = visible.every((id) => mounted.has(id) && layout.measured(id));
   const y = target === 'end' ? Math.max(0, size.content - size.viewport) : top;
   return { top, y, ready, end: target === 'end', animated };
 }

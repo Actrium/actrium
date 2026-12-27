@@ -34,6 +34,16 @@ export function useHistoryLayout({ rowIds, contentContainerStyle }: RowsFlatList
   return layout;
 }
 
+// Cached heights size spacers across evictions. Only layouts from the current
+// mount can confirm that a destination is ready for a native scroll command.
+export function useMeasuredRows(shown: ReadonlyMap<string, React.ReactNode>) {
+  const measured = React.useRef(new Set<string>()).current;
+  React.useLayoutEffect(() => {
+    for (const id of measured) if (!shown.has(id)) measured.delete(id);
+  }, [measured, shown]);
+  return measured;
+}
+
 function requestHistoryRows(window: HistoryWindow, send: RowsFlatListProps['onRenderRows']) {
   window.pending = Object.is(send(window.rows), skippedRowCallback);
   return !window.pending;
@@ -144,12 +154,14 @@ export function useHistoryWindow(
   };
 }
 
-// A tall edge row can fill the entire viewport. Defer the rest of the Guest batch
-// through the first paint, retaining the adjacent row for compact edge items.
+// Start with the last pair before layout. Once the viewport is known, mount
+// its available rows on first paint and defer only the offscreen reserve.
 export function useInitialRows(
   props: RowsFlatListProps,
   rows: Map<string, React.ReactNode>,
-  ready: boolean
+  ready: boolean,
+  layout: HistoryLayout,
+  viewport: number
 ) {
   const [expanded, expand] = React.useState(
     props.initialScrollPosition !== 'end' || rows.size <= 2
@@ -160,9 +172,10 @@ export function useInitialRows(
     return () => cancelAnimationFrame(frame);
   }, [ready, expanded]);
   if (expanded) return rows;
+  const first = Math.min(layout.ids.length - 2, layout.indexAt(layout.end(viewport)));
   return new Map(
-    props.rowIds
-      .slice(-2)
+    layout.ids
+      .slice(Math.max(0, first))
       .filter((id) => rows.has(id))
       .map((id) => [id, rows.get(id)])
   );
