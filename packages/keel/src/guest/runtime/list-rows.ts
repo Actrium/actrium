@@ -52,7 +52,12 @@ export function GuestRowList<T>(props: GuestFlatListProps<T>) {
     const child = renderItem({ item: data[index]!, index }) as React.ReactNode;
     if (!React.isValidElement(child))
       throw new TypeError('FlatList renderItem must return an element.');
-    return React.cloneElement(child, { key: rows.ids[index]! });
+    // Fragments and components can produce any number of Host children.
+    // Keep a single keyed boundary per row even when its contents change.
+    const key = rows.ids[index]!;
+    return typeof child.type === 'string'
+      ? React.cloneElement(child, { key })
+      : React.createElement('View', { key }, child);
   });
   return React.createElement(
     'FlatList',

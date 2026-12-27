@@ -14,6 +14,14 @@ import {
 import type { LayoutEvent, ScrollEvent, ScrollRequest } from '../../../shared/style-types';
 import { skippedRowCallback } from '../../receiver/row-callback';
 
+import {
+  alignedOffset,
+  createJump,
+  jumpOffset,
+  jumpRows,
+  type RowAlignment,
+  type RowJump,
+} from './list-jump';
 import { type Motion, recordLayout, trackMotion, useMotion } from './list-motion';
 import { type HistoryLayout, historyLayout, historyWindow, rowWindow } from './list-window';
 import { useHistoryWindow, useInitialRows } from './use-row-window';
@@ -552,6 +560,7 @@ function historyCells(
   return children;
 }
 
+type OffsetTarget = { offset: number; animated?: boolean };
 type HistoryTarget = {
   index: number;
   animated?: boolean;
@@ -565,31 +574,25 @@ function useHistoryRef(
   layout: HistoryLayout,
   size: ListSize,
   refresh: (y: number, content?: number) => void,
-  navigate?: (target: number | 'end', animated: boolean) => void
+  navigate?: (target: number | 'end', animated: boolean, alignment?: RowAlignment) => void
 ) {
   React.useImperativeHandle(ref, () => {
     const native = list.current?.getNativeScrollRef?.();
-    const scrollToOffset = ({
-      offset,
-      animated = true,
-    }: {
-      offset: number;
-      animated?: boolean;
-    }) => {
+    const scrollToOffset = (
+      { offset, animated = true }: OffsetTarget,
+      alignment?: RowAlignment
+    ) => {
       if (!Number.isFinite(offset)) return;
-      if (navigate) return navigate(offset, animated);
+      if (navigate) return navigate(offset, animated, alignment);
       refresh(offset);
       list.current?.scrollTo({ y: offset, animated });
     };
     const scrollToIndex = (target: HistoryTarget) => {
       const { index, animated, viewPosition = 0, viewOffset = 0 } = target;
       if (!Number.isSafeInteger(index) || index < 0 || index >= ids.length) return;
-      const y = layout.offset(index);
-      const length = layout.offset(index + 1) - y;
-      scrollToOffset({
-        offset: Math.max(0, y - viewPosition * (size.viewport - length) - viewOffset),
-        animated,
-      });
+      const alignment = { id: ids[index]!, viewPosition, viewOffset };
+      const offset = alignedOffset(layout, index, size.viewport, alignment);
+      scrollToOffset({ offset, animated }, alignment);
     };
     return {
       scrollToOffset,
@@ -611,28 +614,16 @@ function useHistoryRef(
   });
 }
 
-type Jump = { id: string; inset: number; end: boolean; animated: boolean };
-
-// Retain the current viewport while a distant destination is laid out, never the gap.
-function jumpWindow(
-  ids: readonly string[],
-  layout: HistoryLayout,
+function scrollHistory(
+  list: HistoryScroll,
   size: ListSize,
-  target: number | 'end',
-  animated: boolean
+  y: number,
+  { end, animated }: { end: boolean; animated: boolean }
 ) {
-  const end = target === 'end';
-  const y = end ? Math.max(0, layout.offset(ids.length) - size.viewport) : Math.max(0, target);
-  const next = rowWindow(ids, layout, y, size.viewport, 0);
-  const id = end ? ids.at(-1)! : ids[next.index]!;
-  const origin = ids.slice(
-    layout.indexAt(size.offset),
-    layout.indexAt(size.offset + size.viewport, true) + 1
-  );
-  return {
-    jump: { id, inset: next.inset, end, animated },
-    requested: [...new Set([...next.rows, ...origin, id])],
-  };
+  size.offset = y;
+  size.scrolledAway = !end;
+  if (end) list.scrollToEnd({ animated });
+  else list.scrollTo({ y, animated });
 }
 
 function useRowJump(
@@ -640,45 +631,44 @@ function useRowJump(
   layout: HistoryLayout,
   size: ListSize,
   list: React.RefObject<HistoryScroll | null>,
-  refresh: ReturnType<typeof useHistoryWindow>
+  refresh: ReturnType<typeof useHistoryWindow>,
+  pending: React.RefObject<RowJump | undefined>
 ) {
-  const pending = React.useRef<Jump | undefined>(undefined);
   const ids = props.rowIds;
-  const finish = useNextFrame((jump: Jump) => {
+  const finish = useNextFrame((jump: RowJump) => {
     if (pending.current !== jump || !list.current) return;
-    const index = layout.positions.get(jump.id);
     pending.current = undefined;
-    if (index === undefined) return;
-    const end = Math.max(0, size.content - size.viewport);
-    const length = Math.max(0, layout.offset(index + 1) - layout.offset(index) - 1);
-    const y = jump.end ? end : Math.min(end, layout.offset(index) + Math.min(length, jump.inset));
-    size.offset = y;
-    size.scrolledAway = !jump.end;
-    if (jump.end) list.current.scrollToEnd({ animated: jump.animated });
-    else list.current.scrollTo({ y, animated: jump.animated });
+    const y = jumpOffset(jump, layout, size);
+    scrollHistory(list.current, size, y, jump);
     refresh(y, undefined, true);
   });
-  function navigate(target: number | 'end', animated: boolean) {
-    if (!ids.length || !size.viewport || (target !== 'end' && !Number.isFinite(target))) return;
-    const { jump, requested } = jumpWindow(ids, layout, size, target, animated);
-    pending.current = jump;
-    if (props.renderedRowIds.includes(jump.id) && layout.measured(jump.id)) return finish(jump);
-    if (Object.is(props.onRenderRows(requested), skippedRowCallback)) {
-      pending.current = undefined;
-    }
-  }
-  const cancel = React.useCallback(() => {
+  function cancel() {
     if (!pending.current) return;
     pending.current = undefined;
     refresh(size.offset, size.content, true);
-  }, [refresh, size]);
+  }
+  function request(jump: RowJump) {
+    pending.current = jump;
+    if (props.renderedRowIds.includes(jump.id) && layout.measured(jump.id)) return finish(jump);
+    const result = props.onRenderRows(jumpRows(jump, layout, size));
+    if (Object.is(result, skippedRowCallback)) cancel();
+  }
+  function navigate(target: number | 'end', animated: boolean, alignment?: RowAlignment) {
+    if (!ids.length || !size.viewport || (target !== 'end' && !Number.isFinite(target))) return;
+    request(createJump(ids, layout, size, target, animated, alignment));
+  }
   React.useLayoutEffect(() => {
-    if (pending.current && !layout.positions.has(pending.current.id)) cancel();
-  }, [layout, cancel]);
+    const jump = pending.current;
+    if (!jump || jump.ids === ids) return;
+    if (jump.ids.length === ids.length && ids.every((id, i) => jump.ids[i] === id)) return;
+    const id = jump.end ? ids.at(-1) : jump.id;
+    if (id === undefined || !layout.positions.has(id)) return cancel();
+    request({ ...jump, id, ids });
+  });
   const onLayout = (id: string) => {
     if (pending.current?.id === id) finish(pending.current);
   };
-  return { pending, navigate, cancel, onLayout };
+  return { navigate, cancel, onLayout };
 }
 
 function pendingRequest(req: ScrollRequest | undefined, last: number) {
@@ -713,20 +703,18 @@ function useHistoryPosition(
       navigate(req.target, req.animated ?? false);
       return;
     }
-    const target = ready && req ? req.target : start ? 0 : 'end';
+    const openingAtEnd = !ready && !start;
+    const target = openingAtEnd ? 'end' : (req?.target ?? 0);
     const y = target === 'end' ? Math.max(0, size.content - size.viewport) : Math.max(0, target);
     if (!refresh(y, target === 'end' ? size.content : undefined)) return;
-    if (req) request.current = req.id;
-    size.offset = y;
-    size.scrolledAway = target !== 'end';
-    const animated = !!(ready && req?.animated);
-    if (target === 'end') list.current.scrollToEnd({ animated });
-    else list.current.scrollTo({ y, animated });
+    const animated = !openingAtEnd && !!req?.animated;
+    scrollHistory(list.current, size, y, { end: target === 'end', animated });
     if (!ready) {
       const result = props.onInitialScrollComplete?.({ x: 0, y });
       if (Object.is(result, skippedRowCallback)) return;
       setReady(true);
     }
+    if (req) request.current = req.id;
   });
   React.useLayoutEffect(() => {
     if (edge === undefined) {
@@ -753,8 +741,9 @@ function useWindowController(
   const list = React.useRef<HistoryScroll>(null);
   const [width, setWidth] = React.useState(0);
   const motion = useMotion();
-  const refresh = useHistoryWindow(props, layout, size, motion);
-  const jump = useRowJump(props, layout, size, list, refresh);
+  const pending = React.useRef<RowJump | undefined>(undefined);
+  const refresh = useHistoryWindow(props, layout, size, motion, pending);
+  const jump = useRowJump(props, layout, size, list, refresh, pending);
   const navigate = props.windowedRows ? jump.navigate : undefined;
   useHistoryRef(ref, list, ids, layout, size, refresh, navigate);
   const { ready, position } = useHistoryPosition(props, list, size, rows, refresh, navigate);
@@ -764,7 +753,7 @@ function useWindowController(
   // Coalesce only history work. Forward scroll events immediately, and use the
   // offset and content height from the same sample for the next window.
   const requestWindow = useNextFrame((y: number, content?: number) => {
-    if (jump.pending.current) return;
+    if (pending.current) return;
     if (
       !props.nativeEndFollowing &&
       props.scrollToEndOnLayout &&

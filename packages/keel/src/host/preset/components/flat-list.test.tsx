@@ -3,6 +3,7 @@ import React from 'react';
 import { Platform, Text } from 'react-native';
 import { act, create } from 'react-test-renderer';
 import type { ScrollRequest } from '../../../shared/style-types';
+import { animationFrames } from '../../__tests__/animation-frames';
 import { Receiver } from '../../receiver';
 import { ComponentRegistry } from '../../registry';
 
@@ -26,27 +27,6 @@ const { FlatList } = await import('./flat-list');
 afterAll(() => {
   mock.module('react-native', () => nativeComponents);
 });
-
-function animationFrames() {
-  const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  let nextId = 0;
-  globalThis.requestAnimationFrame = (callback) => {
-    callbacks.set(++nextId, callback);
-    return nextId;
-  };
-  globalThis.cancelAnimationFrame = (id) => { callbacks.delete(id); };
-  return {
-    flush() {
-      const pending = [...callbacks.values()];
-      callbacks.clear();
-      for (const callback of pending) callback(0);
-    },
-    restore() {
-      Object.assign(globalThis, { requestAnimationFrame, cancelAnimationFrame });
-    },
-  };
-}
 
 test('renders Guest children by row ID and requests only mounted native cells', async () => {
   const requested: string[][] = [];
