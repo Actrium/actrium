@@ -90,7 +90,7 @@ export const StyleSheet = {
 
 // Platform mock
 export const Platform = {
-  OS: 'ios' as const,
+  OS: 'ios' as 'ios' | 'android' | 'macos' | 'windows',
   Version: 17,
   select: <T>(config: { ios?: T; android?: T; default?: T }): T | undefined => {
     return config.ios ?? config.default;

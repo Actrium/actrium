@@ -137,7 +137,7 @@ test('following an appended row sends a native command even when its height matc
     await flush();
     await list.content(18180);
     await flush();
-    expect(list.moves).toEqual(['end', 'end']);
+    expect(list.moves).toEqual([17550, 17730]);
   }, true)
 );
 
@@ -154,7 +154,7 @@ test('initial end positioning still takes precedence over the opening request', 
   checkList(async (list, flush) => {
     await list.update(ids, tail);
     await flush();
-    expect(list.moves).toEqual(['end']);
+    expect(list.moves).toEqual([17550]);
     expect(list.initial).toEqual([17550]);
   }, true, { id: 1, target: 200 })
 );
@@ -166,12 +166,12 @@ test('only an explicit follow transition resumes following after the user scroll
     await list.update(ids, tail, true);
     await list.content(18100);
     await flush();
-    expect(list.moves).toEqual(['end']);
+    expect(list.moves).toEqual([17550]);
     await list.update(ids, tail, false);
     await list.update(ids, tail, true);
     await list.content(18200);
     await flush();
-    expect(list.moves).toEqual(['end', 'end']);
+    expect(list.moves).toEqual([17550, 17750]);
   }, true)
 );
 
@@ -192,7 +192,7 @@ test('a pending end jump follows the latest tail and ignores the previous layout
     await list.content(18180);
     await list.measure();
     await flush();
-    expect(list.moves).toEqual([0, 'end']);
+    expect(list.moves).toEqual([0, 17730]);
   })
 );
 

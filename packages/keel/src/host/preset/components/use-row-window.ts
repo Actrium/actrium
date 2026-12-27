@@ -7,9 +7,32 @@ import type { Motion } from './list-motion';
 import {
   type HistoryLayout,
   type HistoryWindow,
+  historyLayout,
   rememberVisibleRows,
   rowWindow,
 } from './list-window';
+
+export function useHistoryLayout({ rowIds, contentContainerStyle }: RowsFlatListProps) {
+  const measured = React.useRef(new Map<string, number>()).current;
+  const style = StyleSheet.flatten(contentContainerStyle);
+  const vertical = style?.paddingVertical ?? style?.padding;
+  const top = style?.paddingTop ?? vertical;
+  const bottom = style?.paddingBottom ?? vertical;
+  const layout = React.useMemo(
+    () =>
+      historyLayout(
+        rowIds,
+        measured,
+        typeof top === 'number' ? top : 0,
+        typeof bottom === 'number' ? bottom : 0
+      ),
+    [rowIds, measured, top, bottom]
+  );
+  React.useLayoutEffect(() => {
+    for (const id of measured.keys()) if (!layout.positions.has(id)) measured.delete(id);
+  }, [layout, measured]);
+  return layout;
+}
 
 function requestHistoryRows(window: HistoryWindow, send: RowsFlatListProps['onRenderRows']) {
   window.pending = Object.is(send(window.rows), skippedRowCallback);
@@ -47,9 +70,7 @@ function useHistoryRange(
     // Native anchoring adjusts the offset before the next scroll event. Keep
     // the same offset inside the anchor if a content-size event arrives first.
     const following = scrollToEndOnLayout && !size.scrolledAway;
-    const top = following
-      ? layout.offset(ids.length) - size.viewport
-      : layout.offset(anchor) + current.inset;
+    const top = following ? layout.end(size.viewport) : layout.offset(anchor) + current.inset;
     // The predicted tail selects rows. Only a native event or command moves the reader there.
     if (!following) size.offset = Math.max(0, top);
     previous.current = rowWindow(ids, layout, top, size.viewport, 0);
@@ -94,16 +115,11 @@ export function useHistoryWindow(
   const { rowIds: ids, unmeasuredRowLimit } = props;
   const previous = useHistoryRange(props, layout, size, jump);
   const recent = React.useRef(new Set<string>()).current;
-  const style = StyleSheet.flatten(props.contentContainerStyle);
-  const padding = style?.paddingBottom ?? style?.paddingVertical ?? style?.padding;
   return (y: number, content?: number, force = false) => {
     if (jump.current || !ids.length || !size.viewport) return false;
     // The offset and content size come from the same native event. Measuring
     // from the tail tolerates a pending layout change above the viewport.
-    const top =
-      content === undefined
-        ? y
-        : layout.offset(ids.length) - (content - y) + (typeof padding === 'number' ? padding : 0);
+    const top = content === undefined ? y : layout.height() - (content - y);
     const next = rowWindow(ids, layout, top, size.viewport, motion.reserve, unmeasuredRowLimit);
     const current = previous.current;
     if (force || !current || !props.retainedRowLimit) recent.clear();

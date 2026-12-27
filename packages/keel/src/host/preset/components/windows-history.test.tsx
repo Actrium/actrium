@@ -52,6 +52,9 @@ async function history(rendered = ids.slice(-12)) {
   const native = () => list.root.findByProps({ nativeID: 'keel-history' });
   const cells = () =>
     list.root.findAll((n) => typeof n.type === 'string' && n.props.nativeID === 'keel-history-row');
+  const measure = () => act(async () => {
+    for (const cell of cells()) cell.props.onLayout({ nativeEvent: { layout: { height: 180 } } });
+  });
   const layout = (width = 600, height = 360) =>
     native().props.onLayout({ nativeEvent: { layout: { width, height } } });
   const content = (height: number) => native().props.onContentSizeChange(600, height);
@@ -93,6 +96,7 @@ async function history(rendered = ids.slice(-12)) {
       initial,
       requests,
       cells,
+      measure,
       native,
       opening,
       close,
@@ -142,11 +146,7 @@ test('Windows measures a bounded tail and evicts offscreen replies even when the
 async function measureWindow(h: Awaited<ReturnType<typeof history>>, frames: number) {
   for (let frame = 0; frame < frames; frame++) {
     await h.update(h.requests.at(-1)!, false);
-    await act(async () => {
-      for (const cell of h.cells()) {
-        cell.props.onLayout({ nativeEvent: { layout: { height: 180 } } });
-      }
-    });
+    await h.measure();
     await h.flush();
   }
 }
@@ -216,6 +216,7 @@ test('Windows wheel beats queued streaming growth, and explicit return resumes f
     await h.update(ids.slice(-4), true, { id: 1, target: 'end' });
     await h.flush();
     expect(h.requests.at(-1)).toContain('99');
+    await h.measure();
     await h.flush();
     expect(h.end.mock.calls.length).toBeGreaterThan(count);
     const resumed = h.end.mock.calls.length;
@@ -304,6 +305,9 @@ test('Windows waits for the Guest tail and requests the destination before an im
     expect(h.scrollTo).not.toHaveBeenCalled();
     await h.update(h.requests.at(-1)!);
     await h.flush();
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    await h.measure();
+    await h.flush();
     expect(h.scrollTo.mock.calls.at(-1)?.[0].y).toBe(1800);
   } finally {
     await h.close();
@@ -321,6 +325,7 @@ test('Windows keeps a numeric end jump at the actual bottom when an evicted stre
     await act(async () => h.ref.current.scrollToOffset({ offset: 17640, animated: false }));
     await h.flush();
     await h.update(h.requests.at(-1)!, false);
+    await h.measure();
     await act(async () => h.content(18600));
     await h.flush();
     expect(h.end.mock.calls.length).toBeGreaterThan(count);
@@ -361,6 +366,7 @@ test('Windows keeps the old viewport through the destination commit, then releas
     expect(incoming).toContain('20');
     expect(incoming).toContain('99');
     await h.update(incoming, false);
+    await h.measure();
     await h.flush();
     expect(h.scrollTo.mock.calls.at(-1)?.[0].y).toBe(3600);
     await act(async () => h.scroll(3600));

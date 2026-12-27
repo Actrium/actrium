@@ -1055,14 +1055,14 @@ test.each(['start', 'end'] as const)('a bounded %s list waits for requested cell
 test('mobile follows growing content until the user scrolls away, then preserves reading position', async () => {
   const frames = animationFrames();
   const ids = ['a', 'b'];
-  const end = mock(() => {});
+  const offsets: number[] = [];
   let list: ReturnType<typeof create>;
   try {
     await act(async () => {
       list = create(<FlatList rowIds={ids} renderedRowIds={ids} windowedRows initialScrollPosition="end"
         scrollToEndOnLayout onRenderRows={() => {}}>
         {ids.map(id => <Text key={id}>{id}</Text>)}
-      </FlatList>, {createNodeMock: () => ({scrollToEnd: end})});
+      </FlatList>, {createNodeMock: () => ({ scrollTo: ({ y }: { y: number }) => offsets.push(y) })});
     });
     const native = () => list.root.findByProps({nativeID:'keel-history'}).props;
     await act(async () => {
@@ -1071,15 +1071,15 @@ test('mobile follows growing content until the user scrolls away, then preserves
       frames.flush();
     });
     expect(native().actriumScrollToEndOnLayout).toBeUndefined();
-    expect(end).toHaveBeenCalledTimes(1);
+    expect(offsets).toEqual([450]);
     await act(async () => { native().onContentSizeChange(600,1100); frames.flush(); });
-    expect(end).toHaveBeenCalledTimes(2);
+    expect(offsets).toEqual([450, 650]);
     await act(async () => {
       native().onScroll({nativeEvent:{contentOffset:{x:0,y:300},contentSize:{height:1100},layoutMeasurement:{height:450}}});
       native().onContentSizeChange(600,1300);
       frames.flush();
     });
-    expect(end).toHaveBeenCalledTimes(2);
+    expect(offsets).toEqual([450, 650]);
   } finally {
     await act(async () => { list?.unmount(); });
     frames.restore();

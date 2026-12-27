@@ -3,11 +3,18 @@
 // Keep one window of Guest rows and preserve the height of each evicted row.
 const historyEstimate = 180;
 
-export function historyLayout(ids: readonly string[], measured: Map<string, number>) {
+// All row offsets are ScrollView content coordinates. Spacer heights use differences
+// of offsets, so the container owns both paddings exactly once.
+export function historyLayout(
+  ids: readonly string[],
+  measured: Map<string, number>,
+  paddingTop = 0,
+  paddingBottom = 0
+) {
   const positions = new Map(ids.map((id, index) => [id, index]));
   let offsets: number[] = [];
   function offset(index: number) {
-    if (!offsets.length) offsets.push(0);
+    if (!offsets.length) offsets.push(paddingTop);
     while (offsets.length <= index) {
       const i = offsets.length - 1;
       offsets.push(offsets[i]! + (measured.get(ids[i]!) ?? historyEstimate));
@@ -25,7 +32,16 @@ export function historyLayout(ids: readonly string[], measured: Map<string, numb
     }
     return low;
   }
+  const height = () => offset(ids.length) + paddingBottom;
+  const end = (viewport: number) => Math.max(0, height() - viewport);
+  function visible(top: number, viewport: number) {
+    return ids.slice(indexAt(top), indexAt(top + viewport, true) + 1);
+  }
   return {
+    ids,
+    height,
+    end,
+    visible,
     offset,
     indexAt,
     positions,
@@ -62,7 +78,7 @@ export function historyWindow(
   ahead = 0
 ) {
   const count = ids.length;
-  const y = Math.max(0, Math.min(top, layout.offset(count) - viewport));
+  const y = Math.max(0, Math.min(top, layout.end(viewport)));
   const first = layout.indexAt(y - viewport / 2 + Math.min(0, ahead));
   const end = layout.indexAt(y + viewport * 1.5 + Math.max(0, ahead), true) + 1;
   const index = layout.indexAt(y);
@@ -100,7 +116,7 @@ export function rowWindow(
   reserve: { screens: number; maxRows: number; batchSize?: number } = defaultReserve
 ): HistoryWindow {
   const count = ids.length;
-  const y = Math.max(0, Math.min(top, layout.offset(count) - height));
+  const y = Math.max(0, Math.min(top, layout.end(height)));
   const index = layout.indexAt(y);
   const last = layout.indexAt(y + height, true);
   const startY = y - height * reserve.screens + Math.min(0, ahead);
