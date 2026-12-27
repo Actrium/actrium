@@ -51,7 +51,7 @@ function Test-CurrentOutput([string] $output, [string] $stamp, [string] $fingerp
 $buildNative = $true
 $buildBundle = $true
 if ($Incremental) {
-    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/SupramarkNative.psd1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/actrium/package.json', 'packages/keel/native',
+    $nativeInputs = @('crates/actrium-svg', 'Cargo.toml', 'Cargo.lock', 'windows/rnw/Build.ps1', 'windows/rnw/SupramarkNative.psd1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/actrium/package.json', 'packages/keel/native',
         'examples/keel/windows-demo/windows/KeelSandboxNative')
     $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'scripts/actrium/metro', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
@@ -371,8 +371,18 @@ try {
             '-B', $quick, '-G', $cmakeGenerator, '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
         Invoke-Checked $Cmake @('--build', $quick, '--config', 'Release', '--parallel', '4')
 
+        $svgTarget = Join-Path $work 'svg-target'
+        $oldFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+        try {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "$oldFlags -C target-feature=+crt-static"
+            Invoke-Checked cargo @('rustc', '--manifest-path', (Join-Path $repo 'crates/actrium-svg/Cargo.toml'),
+                '--locked', '--lib', '--release', '--target', 'x86_64-pc-windows-msvc', '--crate-type', 'staticlib',
+                '--target-dir', $svgTarget)
+        } finally {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $oldFlags
+        }
         $native = Join-Path $PSScriptRoot 'native'
-        foreach ($file in 'Transport.cpp', 'Transport.h', 'ActriumModules.cpp', 'GuestSvgProvider.cpp', 'GuestSvgProvider.h') {
+        foreach ($file in 'Transport.cpp', 'Transport.h', 'ActriumModules.cpp', 'DiagramImage.cpp', 'GuestSvgProvider.cpp', 'GuestSvgProvider.h') {
             Copy-Item -LiteralPath (Join-Path $native $file) -Destination "windows/$name/$file" -Force
         }
         Copy-Item -LiteralPath (Join-Path $native 'Helper.cpp') -Destination "windows/$name/$name.cpp" -Force
@@ -394,20 +404,21 @@ try {
         <ClCompile Include="Transport.cpp" />
         <ClCompile Include="ActriumModules.cpp" />
         <ClCompile Include="GuestSvgProvider.cpp" />
+        <ClCompile Include="DiagramImage.cpp" />
       </ItemGroup>
       <ItemDefinitionGroup>
         <ClCompile>
           <LanguageStandard>stdcpp20</LanguageStandard>
           <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-          <AdditionalIncludeDirectories>$(ActriumQuickJs);$(ActriumRepo)\packages\keel\native\quickjs\src;$(ActriumRepo)\packages\keel\native\core\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+          <AdditionalIncludeDirectories>$(ActriumRepo)\crates\actrium-svg\include;$(ActriumQuickJs);$(ActriumRepo)\packages\keel\native\quickjs\src;$(ActriumRepo)\packages\keel\native\core\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
         </ClCompile>
         <Link>
-          <AdditionalDependencies>$(ActriumQuickJs)\Release\keel_sandbox.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+          <AdditionalDependencies>$(ActriumQuickJs)\Release\keel_sandbox.lib;$(ActriumSvgTarget)\x86_64-pc-windows-msvc\release\actrium_svg.lib;ntdll.lib;advapi32.lib;userenv.lib;ws2_32.lib;bcrypt.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
         </Link>
       </ItemDefinitionGroup>
     </Project>
 '@ | Set-Content -LiteralPath "windows/$name/Actrium.Native.props"
-        Invoke-Checked $msbuild ($buildArgs + @("-p:ActriumRepo=$repo", "-p:ActriumQuickJs=$quick"))
+        Invoke-Checked $msbuild ($buildArgs + @("-p:ActriumRepo=$repo", "-p:ActriumQuickJs=$quick", "-p:ActriumSvgTarget=$svgTarget"))
         if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw "Renderer build did not produce '$helper'." }
 
         $modules = Join-Path $repo 'packages/actrium/node_modules'

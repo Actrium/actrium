@@ -4,11 +4,12 @@ const nativeRender = mock(async () => '<svg/>');
 mock.module('@goaskaway/graphviz-anywhere-rn', () => ({ renderDot: nativeRender }));
 mock.module('react-native-svg/src/index', () => ({
   default: 'svg',
-  parse: (root, middleware) => middleware(root),
+  SvgAst: 'svgAST',
+  parse: (root, middleware) => middleware(typeof root === 'string' ? { tag: 'svg', children: [] } : root),
 }));
 
 const { renderDot } = await import('./guest-graphviz-native');
-const { parse } = await import('./guest-diagram-svg');
+const { parse, SvgAst } = await import('./guest-diagram-svg');
 const vega = require('./shims/vega-loader');
 
 test('Graphviz rejects file references before calling the native adapter', async () => {
@@ -36,4 +37,36 @@ test('Vega keeps inline data parsing and rejects external loading and URL saniti
     await expect(loader[action]('https://example.invalid/data.json'))
       .rejects.toThrow('Guest charts cannot load external resources.');
   }
+});
+
+test('native drawing accepts only self-contained static SVG with no stripped images', async () => {
+  const { diagramSource } = await import('./static-diagram');
+  const clean = { tag: 'svg', children: [{ tag: 'path', children: [] }] };
+  const xml = '<svg viewBox="0 0 12 12"><path d="M1 1h3"/></svg>';
+  const ast = parse(xml, root => root);
+  expect(diagramSource(ast)).toBe(xml);
+  expect(diagramSource(clean)).toBeUndefined();
+  for (const child of ['image', 'feImage', 'foreignObject', 'animate', 'pattern']) {
+    const unsupported = parse('<svg><' + child + '/></svg>', root => root);
+    expect(diagramSource(unsupported)).toBeUndefined();
+  }
+});
+
+test('unused filter definitions allow static rendering, applied filters keep the original renderer', async () => {
+  const { diagramSource } = await import('./static-diagram');
+  const body = '<defs><filter id="s"><feDropShadow dx="4"/></filter></defs>';
+  const safe = '<svg>' + body + '<rect/></svg>';
+  expect(diagramSource(parse(safe, root => root))).toBe(safe);
+  expect(diagramSource(parse(safe))).toBeUndefined();
+  for (const part of ['filter="url(#s)"', 'style="filter: url(#s)"', 'onClick="f()"']) {
+    expect(diagramSource(parse('<svg><rect ' + part + '/></svg>', root => root))).toBeUndefined();
+  }
+});
+
+test('only an unmodified diagram box can use the bitmap backend', () => {
+  const ast = parse('<svg><rect/></svg>', node => node);
+  const override = { width: '100%', height: '100%', preserveAspectRatio: 'xMidYMid meet' };
+  expect(SvgAst({ ast, override: { ...override, fill: 'red' } }).type).toBe('svgAST');
+  expect(SvgAst({ ast, override: { ...override, width: 32 } }).type).toBe('svgAST');
+  expect(SvgAst({ ast, override, onPress() {} }).type).toBe('svgAST');
 });

@@ -1,3 +1,5 @@
+require_relative '../scripts/actrium/cocoapods-pathname'
+
 actrium_runtime_path = File.join(__dir__, 'ActriumRuntime')
 # Keep react-native path RELATIVE. RN CocoaPods helpers assume `path` is relative and will
 # incorrectly prefix it if an absolute path is passed (leading to paths like "./Users/..." or "../Users/...").
@@ -47,6 +49,10 @@ target 'Actrium' do
   ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(actrium_runtime_path, 'node_modules')
   pod 'GraphvizNative', :path => 'ActriumRuntime/node_modules/@goaskaway/graphviz-anywhere-rn'
   pod 'RNSVG', :path => 'ActriumRuntime/node_modules/react-native-svg'
+  pod 'ActriumSvg', :path => '../packages/actrium/native/apple'
+  script_phase :name => 'Build and embed SVG renderer',
+               :execution_position => :before_compile,
+               :script => 'bash "${SRCROOT}/../crates/actrium-svg/build-apple.sh"'
   pod 'SupramarkD2Native', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-d2-native-rn'
   pod 'SupramarkMarkdownNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-markdown-native-rn'
   pod 'SupramarkMermaidNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-mermaid-native-rn'

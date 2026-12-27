@@ -23,6 +23,7 @@ members = [
     # === Actrium applications ===
     "crates/actrium-core",
     "crates/actrium-runtime",
+    "crates/actrium-svg",
     "crates/actrium-sync",
     "crates/actrium-vault",
     # === Developer Tools ===
