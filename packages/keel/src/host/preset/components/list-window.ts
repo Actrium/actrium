@@ -70,7 +70,7 @@ export function historyWindow(
 }
 
 // Never cap visible rows. Limit speculative work when many short cells fit on screen.
-const maxExtraRows = 12;
+const defaultReserve = { screens: 2, maxRows: 12 };
 const minExtraRows = 2;
 
 // Estimated heights can fit many large documents in a small reserve. Stop at
@@ -96,25 +96,29 @@ export function rowWindow(
   top: number,
   height: number,
   ahead: number,
-  unmeasuredRowLimit?: number
+  unmeasuredRowLimit?: number,
+  reserve: { screens: number; maxRows: number; batchSize?: number } = defaultReserve
 ): HistoryWindow {
   const count = ids.length;
   const y = Math.max(0, Math.min(top, layout.offset(count) - height));
   const index = layout.indexAt(y);
   const last = layout.indexAt(y + height, true);
+  const startY = y - height * reserve.screens + Math.min(0, ahead);
+  const endY = y + height * (1 + reserve.screens) + Math.max(0, ahead);
   let first = Math.max(
     0,
-    index - maxExtraRows,
-    Math.min(index - minExtraRows, layout.indexAt(y - height * 2 + Math.min(0, ahead)))
+    index - reserve.maxRows,
+    Math.min(index - minExtraRows, layout.indexAt(startY))
   );
   let end = Math.min(
     count,
-    last + 1 + maxExtraRows,
-    1 + Math.max(last + minExtraRows, layout.indexAt(y + height * 3 + Math.max(0, ahead), true))
+    last + 1 + reserve.maxRows,
+    1 + Math.max(last + minExtraRows, layout.indexAt(endY, true))
   );
-  if (ahead && count && unmeasuredRowLimit !== undefined) {
-    first = measuredEdge(ids, layout, index, first, unmeasuredRowLimit);
-    end = measuredEdge(ids, layout, last, end - 1, unmeasuredRowLimit) + 1;
+  const budget = reserve.batchSize ?? (ahead ? unmeasuredRowLimit : undefined);
+  if (count && budget !== undefined) {
+    first = measuredEdge(ids, layout, index, first, budget);
+    end = measuredEdge(ids, layout, last, end - 1, budget) + 1;
   }
   return { first, index, inset: y - layout.offset(index), count, rows: ids.slice(first, end) };
 }

@@ -914,6 +914,10 @@ function anchoredTop(anchor: ReadingAnchor, layout: HistoryLayout) {
   return start + Math.min(anchor.inset, Math.max(0, layout.offset(index + 1) - start - 1));
 }
 
+// Grow the reserve in batches as layout arrives. Otherwise a tall window
+// can request many large documents at once based on estimated heights.
+const windowsReserve = { screens: 4, maxRows: 32, batchSize: 4 };
+
 function useWindowsRange(
   props: RowsFlatListProps,
   layout: HistoryLayout,
@@ -925,8 +929,12 @@ function useWindowsRange(
   const [window, setWindow] = React.useState(() =>
     ids.slice(-Math.max(1, Math.min(4, props.initialNumToRender ?? 4)))
   );
-  const request = (top: number, height: number) => {
-    const next = historyWindow(ids, layout, top, height, position.ahead).rows;
+  const request = (top: number, height: number, ready: boolean) => {
+    // Keep initial rendering small. Once visible, RNW can cross four screens
+    // before the next Guest commit, including the first wheel event after idle.
+    const next = ready
+      ? rowWindow(ids, layout, top, height, position.ahead, undefined, windowsReserve).rows
+      : historyWindow(ids, layout, top, height).rows;
     // The scroll command runs after the destination has committed. Keep the
     // origin visible during that commit, even when the two ranges are disjoint.
     for (const id of position.jump?.keep ?? []) {
@@ -979,7 +987,7 @@ function useWindowsPosition(
       : state.anchor
         ? anchoredTop(state.anchor, layout)
         : size.offset - inset;
-    if (!range.request(top, size.viewport) || !size.contentReady) return;
+    if (!range.request(top, size.viewport, ready) || !size.contentReady) return;
     const target = follow ? ids.at(-1)! : ids[layout.indexAt(top)]!;
     // Do not scroll into a spacer while the Guest is preparing a jump.
     if (!range.shown.has(target)) return;
@@ -1070,7 +1078,7 @@ function windowsScroll(
     const delta = y - (state.lastNativeY ?? size.offset);
     state.lastNativeY = y;
     const now = Date.now();
-    // Look ahead 160 ms, capped at three viewports including the half-screen reserve.
+    // Add up to 2.5 viewports in the direction of travel, subject to the row cap.
     const velocity = delta / Math.max(16, now - state.lastScroll);
     state.ahead = Math.sign(delta) * Math.min(size.viewport * 2.5, Math.abs(velocity) * 160);
     state.lastScroll = now;

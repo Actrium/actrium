@@ -124,14 +124,74 @@ test('Windows measures a bounded tail and evicts offscreen replies even when the
       h.content(22820);
     });
     await h.flush();
-    expect(h.cells().length).toBeLessThanOrEqual(2);
-    expect(h.requests.at(-1)!.length).toBeLessThanOrEqual(2);
+    // The last reply spans many screens. Retain its two neighbours so that
+    // the preceding exchange is already mounted when the reader reaches it.
+    expect(h.requests.at(-1)).toEqual(['97', '98', '99']);
+    expect(h.cells()).toHaveLength(3);
     expect(h.end.mock.calls.length).toBeGreaterThan(1);
     await act(async () => {
       h.layout(400, 900);
     });
     await h.flush();
     expect(h.requests.at(-1)!.length).toBeGreaterThan(2);
+  } finally {
+    await h.close();
+  }
+});
+
+async function measureWindow(h: Awaited<ReturnType<typeof history>>, frames: number) {
+  for (let frame = 0; frame < frames; frame++) {
+    await h.update(h.requests.at(-1)!, false);
+    await act(async () => {
+      for (const cell of h.cells()) {
+        cell.props.onLayout({ nativeEvent: { layout: { height: 180 } } });
+      }
+    });
+    await h.flush();
+  }
+}
+
+test('Windows prepares a four-screen reversal before the Guest can respond', async () => {
+  const h = await history();
+  try {
+    await act(async () => h.scroll(9000));
+    await h.flush();
+    // Two visible rows and at most four unmeasured rows on either side.
+    expect(h.requests.at(-1)).toEqual(ids.slice(46, 56));
+    await measureWindow(h, 2);
+    const before = h.requests.at(-1)!;
+    expect(before).toContain('42');
+    expect(before).toContain('59');
+    await h.update(before, false);
+    await act(async () => h.scroll(10440));
+    await h.flush();
+    expect(h.cells().some((cell) => cell.findByType(Text).props.children === '58')).toBe(true);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Windows fills a tall viewport with short rows without a large initial Guest batch', async () => {
+  const h = await history(ids.slice(-4));
+  try {
+    await act(async () => h.layout(900, 818));
+    await h.flush();
+    expect(h.requests.at(-1)!.length).toBeLessThanOrEqual(9);
+    const measured = new Set<string>();
+    for (let frame = 0; frame < 10; frame++) {
+      const rows = h.requests.at(-1)!;
+      await h.update(rows);
+      await act(async () => {
+        for (const cell of h.cells()) {
+          measured.add(cell.findByType(Text).props.children);
+          cell.props.onLayout({ nativeEvent: { layout: { height: 120 } } });
+        }
+        h.content(18000 - 60 * measured.size);
+      });
+      await h.flush();
+    }
+    // The bottom plus four screenfuls spans 35 of these rows.
+    expect(h.requests.at(-1)).toEqual(ids.slice(-35));
   } finally {
     await h.close();
   }
@@ -213,7 +273,8 @@ test('Windows coalesces direction changes and does not evict the reading anchor 
     const rows = h.requests.at(-1)!;
     expect(rows).toContain('30');
     expect(rows).not.toContain('66');
-    expect(rows.length).toBeLessThan(15);
+    // Two visible rows, eight behind and thirteen ahead.
+    expect(rows.length).toBeLessThanOrEqual(23);
     await h.update(rows, false);
     await h.flush();
     await h.update(rows, false, undefined, ['older', ...ids]);
@@ -374,23 +435,21 @@ test('Windows moves the reserve on a reversal and releases the extra rows when i
       h.scroll(5400);
     });
     await h.flush();
+    await measureWindow(h, 3);
     const up = h.requests.at(-1)!;
-    expect(up).toContain('24');
-    expect(up).not.toContain('34');
+    expect(up).toEqual(ids.slice(17, 40));
     await act(async () => {
       h.scroll(6000);
       h.scroll(7200);
     });
     await h.flush();
+    await measureWindow(h, 4);
     const down = h.requests.at(-1)!;
-    expect(down).toContain('47');
-    expect(down).not.toContain('48');
-    expect(down).not.toContain('38');
+    expect(down).toEqual(ids.slice(32, 55));
     await Bun.sleep(250);
     await h.flush();
     const idle = h.requests.at(-1)!;
-    expect(idle).toContain('40');
-    expect(idle.length).toBeLessThan(down.length);
+    expect(idle).toEqual(ids.slice(32, 50));
   } finally {
     await h.close();
   }
