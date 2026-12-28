@@ -42,10 +42,21 @@ cargo ndk \
     -o "$JNI_LIBS_DIR" \
     build --release --features guest-storage-sqlcipher
 
+# The generated Kotlin loads the library through JNA as
+# libuniffi_actrium_core.so. Rename the Cargo output instead of keeping a copy:
+# shipping both names duplicates ~13 MB in the Android APK and nothing loads
+# the canonical name at runtime.
 for abi in "${ABIS[@]}"; do
-    cp "$JNI_LIBS_DIR/$abi/libactrium_core.so" "$JNI_LIBS_DIR/$abi/libuniffi_actrium_core.so"
+    src="$JNI_LIBS_DIR/$abi/libactrium_core.so"
+    dst="$JNI_LIBS_DIR/$abi/libuniffi_actrium_core.so"
+    if [[ -f "$src" ]]; then
+        mv -f "$src" "$dst"
+    elif [[ ! -f "$dst" ]]; then
+        echo "error: missing $src" >&2
+        exit 1
+    fi
 done
 
 echo "==> Done!"
 echo "  Kotlin: $GENERATED_KOTLIN"
-echo "  JNI:    $JNI_LIBS_DIR/{${ABIS[*]// /,}}/lib{actrium_core,uniffi_actrium_core}.so"
+echo "  JNI:    $JNI_LIBS_DIR/{${ABIS[*]// /,}}/libuniffi_actrium_core.so"

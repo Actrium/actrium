@@ -7,6 +7,12 @@ private let logger = AppLogger.reactNative
 @objc(NativeLogger)
 class NativeLogger: NSObject {
 
+  @objc(reportError:json:)
+  func reportError(_ tab: String, json: String) {
+    guard UUID(uuidString: tab) != nil else { return }
+    DiagnosticLog.shared.receive(json)
+  }
+
   // Remote log server address
   private static let logServerURL = "http://localhost:9999/log"
 

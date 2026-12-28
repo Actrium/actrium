@@ -2468,9 +2468,10 @@ struct UnifiedReactNativeLayer: View {
             "permissions": tab.permissions,
             "reloadKey": tab.reloadNonce
         ]
+        config["appUrl"] = DiagnosticLog.address(tab.url?.absoluteString ?? "")
         for (key, value) in libraryData { config[key] = value }
         if let failure = tab.actrOpenFailure {
-            config["actrOpenError"] = failure.rawValue
+            config["actrOpenError"] = tab.actrErrorId ?? failure.rawValue
             return config
         }
         if let systemAppType = tab.systemTabType?.rawValue {

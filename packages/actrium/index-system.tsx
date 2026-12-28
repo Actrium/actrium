@@ -32,7 +32,8 @@ import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, D
 import { guestLoadingColors } from './src/runtime-host/guest-loading';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
 import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './src/runtime-host/safe-area';
-import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
+import { createReporter } from './src/runtime-host/diagnostics';
+import { ActrErrorPage, TabErrorBoundary } from './src/runtime-host/ActrErrorPage';
 import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
 import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SafeAreaInsets, SystemAppType } from './src/runtime-host/types';
 
@@ -64,44 +65,6 @@ if (Platform.OS === 'macos') {
 // Loading fallback
 const LoadingFallback = () => <View style={styles.guestWaiting} />;
 
-// Error boundary
-class ErrorBoundary extends React.Component<
-  { children: React.ReactNode; fallback?: React.ReactNode },
-  { error: Error | null; componentStack: string | null }
-> {
-  state: { error: Error | null; componentStack: string | null } = { error: null, componentStack: null };
-
-  static getDerivedStateFromError(error: Error) {
-    return { error, componentStack: null };
-  }
-
-  componentDidCatch(error: Error, info: any) {
-    const componentStack = typeof info?.componentStack === 'string' ? info.componentStack : null;
-    this.setState({ error, componentStack });
-    const stack = (error as any)?.stack ?? '';
-    const msg = `💥 [ErrorBoundary] ${error.message}\n${stack}\n${componentStack ?? ''}`;
-    nerror(msg);
-    try { console.error(msg); } catch {}
-  }
-
-  render() {
-    if (!this.state.error) return this.props.children;
-    if (this.props.fallback) return this.props.fallback;
-    return (
-      <View style={styles.errorContainer}>
-        <Text style={styles.errorTitle}>Render Error</Text>
-        <Text style={styles.errorMessage}>{this.state.error.message}</Text>
-        {this.state.error.stack ? (
-          <Text style={styles.errorStack}>{this.state.error.stack}</Text>
-        ) : null}
-        {this.state.componentStack ? (
-          <Text style={styles.componentStack}>{this.state.componentStack}</Text>
-        ) : null}
-      </View>
-    );
-  }
-}
-
 interface SystemAppProps {
   singleTabMode?: boolean;
   tab?: {
@@ -113,6 +76,7 @@ interface SystemAppProps {
     title: string;
     systemAppType?: SystemAppType;
     actrOpenError?: string;
+    appUrl?: string;
     unifiedScript?: string;  // ACTR app script
     leftPanelScript?: string;
     rightPanelScript?: string;
@@ -282,7 +246,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
     nlog(`[SystemAppRouter] Rendering RuntimeApp for tab=${tab.id?.substring(0, 8)}`);
     return (
       <View style={styles.container} onLayout={handleLayout}>
-        <ErrorBoundary key={tab.reloadKey} fallback={<ActrErrorPage code="GUEST_ROOT_CRASHED" />}>
+        <TabErrorBoundary key={tab.reloadKey} report={createReporter(tab.id, tab.appUrl, NativeLogger)}>
           <React.Suspense fallback={<LoadingFallback />}>
             <StandaloneGuestApp
               key={tab.id}
@@ -294,7 +258,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
               nativeServiceCallReplyGraceMs={Platform.OS === 'macos' ? 5_000 : undefined}
             />
           </React.Suspense>
-        </ErrorBoundary>
+        </TabErrorBoundary>
       </View>
     );
   }
@@ -316,9 +280,19 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
       ]}
       onLayout={handleLayout}
     >
-      <ErrorBoundary>
+      <TabErrorBoundary
+        key={tab.id}
+        report={createReporter(tab.id, tab.appUrl ?? 'about:' + tab.systemAppType, NativeLogger)}
+        fallback={code => (
+          <View style={styles.errorContainer}>
+            <Text style={styles.errorTitle}>App temporarily unavailable</Text>
+            <Text style={styles.errorMessage}>Please try again later.</Text>
+            <Text selectable style={styles.errorStack}>{code}</Text>
+          </View>
+        )}
+      >
         <SystemAppContent tab={tab} />
-      </ErrorBoundary>
+      </TabErrorBoundary>
     </View>
   );
 };
@@ -372,11 +346,6 @@ const styles = StyleSheet.create({
     color: '#cbd5e1',
     fontSize: 10,
     marginTop: 10,
-  },
-  componentStack: {
-    color: '#ddd',
-    fontSize: 10,
-    marginTop: 12,
   },
 });
 

@@ -162,7 +162,10 @@ struct Tab: Identifiable {
     /// Host-designated permission to use the legacy ACTR_CALL bridge.
     var legacyActrBridge: Bool = false
     var htmlContent: String?
-    var actrOpenFailure: ActrOpenFailure?
+    var actrOpenFailure: ActrOpenFailure? {
+        didSet { actrErrorId = nil }
+    }
+    var actrErrorId: String?
     var actrOpenRetryId: UUID?
 
     /// System tab type (nil for regular tabs, set for built-in pages like History/Bookmarks)

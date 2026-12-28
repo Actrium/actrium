@@ -144,6 +144,7 @@ class HomeActivity : AppCompatActivity() {
         KeelCapabilityBroker(
             authorizer = permissionController,
             onTabTitle = viewModel::setGuestTitle,
+            onReportError = { DiagnosticLog.save(applicationContext, it) },
             fileExporter = guestFileExporter,
             serviceInvoker = realmServiceInvoker,
             clipboardWriter = KeelCapabilityBroker.ClipboardWriter { _, text, completion ->
@@ -194,7 +195,7 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererExited = { fingerprint, attachments, exitKind ->
+            onRendererExited = { _, attachments, exitKind ->
                 attachments.forEach(::closeInvalidatedGuestSession)
                 val now = SystemClock.elapsedRealtime()
                 lastSilentReloadAtMs.entries.removeIf { now - it.value >= SILENT_RELOAD_WINDOW_MS }
@@ -217,9 +218,11 @@ class HomeActivity : AppCompatActivity() {
                 val crashedTabIds = attachments.map { it.tabId }.filterNot { it in silentTabIds }
                 if (crashedTabIds.isNotEmpty()) {
                     presentError(
-                        "Renderer Crashed",
-                        "The renderer process for $fingerprint exited unexpectedly " +
-                            "(tabs: ${crashedTabIds.joinToString()}). Reload the address to retry.",
+                        "App temporarily unavailable",
+                        DiagnosticLog.failure(
+                            this, currentTabAddress(crashedTabIds.first()),
+                            "Renderer exited: $exitKind", "GUEST_ROOT_CRASHED",
+                        ),
                     )
                 }
             },
@@ -900,7 +903,7 @@ class HomeActivity : AppCompatActivity() {
                 )
                 presentError(
                     "Could Not Open Guest",
-                    errorMessage ?: "The Guest renderer was invalidated",
+                    DiagnosticLog.failure(this, resolved.address, errorMessage ?: "The Guest renderer was invalidated"),
                 )
                 return@showGuestSurface
             }
@@ -935,7 +938,7 @@ class HomeActivity : AppCompatActivity() {
             )
             presentError(
                 "Could Not Open Guest",
-                errorMessage ?: "The Guest could not be attached",
+                DiagnosticLog.failure(this, resolved.address, errorMessage ?: "The Guest could not be attached"),
             )
         }
     }
@@ -1872,7 +1875,10 @@ class HomeActivity : AppCompatActivity() {
                 ) {
                     pendingRestore = null
                 }
-                presentError(effect.content.title, effect.content.message)
+                val message = effect.technicalFailureAddress?.let {
+                    DiagnosticLog.failure(this, it, effect.content.message, "ACTR_OPEN_FAILED")
+                } ?: effect.content.message
+                presentError(effect.content.title, message)
             }
             is HomeEffect.ShowInvitePrompt -> {
                 inviteBelongsToRestore = pendingRestore?.generation == effect.navigationGeneration
@@ -2543,7 +2549,7 @@ class HomeActivity : AppCompatActivity() {
             restorePreviousRegistration(previousRegistration)
             presentError(
                 "Could Not Refresh Guest",
-                errorMessage ?: "The Guest could not be refreshed.",
+                DiagnosticLog.failure(this, tab.address, errorMessage ?: "The Guest could not be refreshed."),
             )
         }
     }

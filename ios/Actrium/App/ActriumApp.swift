@@ -235,8 +235,6 @@ struct ActriumApp: App {
     init() {
         // Suppress common system warnings in development
         UserDefaults.standard.set(false, forKey: "NSConstraintBasedLayoutLogUnsatisfiable")
-        
-        LoginManager.shared.register()
 
         #if DEBUG
         logger.notice("⚠️ NOTE: The control counter is based on Metal shader, font sandboxes,WebKit The warning is a system-level warning, which does not affect the application operation")
@@ -249,14 +247,6 @@ struct ActriumApp: App {
             BrowserWindowView(historyVM: historyVM)
                 .onReceive(NotificationCenter.default.publisher(for: .openNewWindowWithGroup)) { _ in
                     openWindow(id: "browser")
-                }
-                .onOpenURL { url in
-                    // SwiftUI App lifecycle may deliver URL callbacks here instead of AppDelegate.
-                    // Micro-mail Retrieval Path Contains weChatAppId, priority is given to micro-credit;
-                    // Actrium Universal Link (paths do not contain) weChatAppId) By Ends View onOpenURL Deal.
-                    if url.path.contains(AppConstants.weChatAppId) {
-                        _ = WeChatManager.shared.handleOpenURL(url)
-                    }
                 }
         }
         .commands {

@@ -1475,7 +1475,7 @@ def test_ios_release_matches_macos_triggers() -> None:
     reusable = (workflows / "_actrium-ios-release.yml").read_text(encoding="utf-8")
     events = reusable.split("on:\n", 1)[1].split("permissions:", 1)[0]
     assert re.findall(r"^  (\w+):", events, re.M) == ["workflow_call"]
-    assert "runs-on: macos-26" in reusable
+    assert "runs-on: xcode-27" in reusable
     assert "timeout-minutes: 180" in reusable
     assert "working-directory: source" in reusable
     assert "ref: ${{ github.workflow_sha }}" in reusable
@@ -1750,6 +1750,110 @@ def test_ios_signing_overrides_scope_only_to_actrium_app_target() -> None:
         assert updated.count('CODE_SIGN_ENTITLEMENTS = "/tmp/Actrium.Release.entitlements";') == 1
 
 
+def test_ios_next_build_number_continues_sequentially() -> None:
+    import importlib.util
+
+    script_path = ROOT / ".github/scripts/next_ios_build_number.py"
+    spec = importlib.util.spec_from_file_location("next_ios_build_number", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    builds = [
+        ("0.16.0", "5196524772002"),
+        ("0.15.0", "122"),
+        ("0.15.0", "121"),
+        ("0.15.0", "120"),
+    ]
+    # New marketing version ignores the legacy 13-digit run-ID build and continues from 122 -> 123.
+    assert mod.compute_next_build_number(builds, app_version="0.17.0", floor=119) == 123
+    # Re-uploading under 0.16.0 still stays strictly above its existing build number.
+    assert mod.compute_next_build_number(builds, app_version="0.16.0", floor=119) == 5196524772003
+    # When no builds exist yet, starts at floor + 1.
+    assert mod.compute_next_build_number([], app_version="0.17.0", floor=119) == 120
+    # Valid dotted CFBundleVersion values (1-3 dot-separated integers) advance using the first component.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.1")], app_version="0.17.0", floor=119) == 124
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.0")], app_version="0.17.0", floor=119) == 124
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.1.2")], app_version="0.18.0", floor=119) == 124
+    # Dotted legacy run-ID values preserve the legacy run-ID rule across versions.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.16.0", "5196524772002.1")], app_version="0.17.0", floor=119) == 123
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.16.0", "5196524772002.1")], app_version="0.16.0", floor=119) == 5196524772003
+    # Malformed build strings are ignored.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "999.1.2.3"), ("0.17.0", "bad")], app_version="0.17.0", floor=119) == 123
+
+    # fetch_builds merges /v1/builds and /v1/apps/{id}/buildUploads so recently uploaded
+    # builds not yet visible in /v1/builds still advance the high-water mark.
+    def fake_api_get(url: str) -> dict:
+        if "/v1/apps?" in url:
+            return {"data": [{"id": "app-1", "attributes": {"bundleId": "io.actrium.ios"}}]}
+        if "/v1/builds?" in url:
+            return {
+                "data": [
+                    {
+                        "id": "b-1",
+                        "attributes": {"version": "122"},
+                        "relationships": {"preReleaseVersion": {"data": {"id": "pv-1"}}},
+                    }
+                ],
+                "included": [
+                    {"id": "pv-1", "type": "preReleaseVersions", "attributes": {"version": "0.15.0"}}
+                ],
+                "links": {},
+            }
+        if "/v1/apps/app-1/buildUploads" in url:
+            return {
+                "data": [
+                    {
+                        "id": "u-1",
+                        "attributes": {
+                            "cfBundleShortVersionString": "0.17.0",
+                            "cfBundleVersion": "123",
+                        },
+                    }
+                ],
+                "links": {},
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    merged = mod.fetch_builds("io.actrium.ios", fake_api_get)
+    assert ("0.15.0", "122") in merged
+    assert ("0.17.0", "123") in merged
+    assert mod.compute_next_build_number(merged, app_version="0.17.0", floor=119) == 124
+
+    # wait_for_build polls until the uploaded build appears in buildUploads.
+    polls = {"count": 0}
+    clock = {"now": 0.0}
+
+    def polling_api_get(url: str) -> dict:
+        if "/v1/apps/app-1/buildUploads" in url:
+            polls["count"] += 1
+            if polls["count"] < 2:
+                return {"data": [], "links": {}}
+        return fake_api_get(url)
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    mod.wait_for_build(
+        bundle_id="io.actrium.ios",
+        app_version="0.17.0",
+        build_number="123",
+        api_get=polling_api_get,
+        timeout_seconds=60.0,
+        poll_interval=15.0,
+        sleep_fn=fake_sleep,
+        monotonic_fn=lambda: clock["now"],
+    )
+    assert polls["count"] == 2
+
+    # Workflow serializes TestFlight publishes across entry points and waits for upload visibility.
+    reusable = (RELEASE_TRAIN_WORKFLOW.parent / "_actrium-ios-release.yml").read_text(encoding="utf-8")
+    assert "next_ios_build_number.py" in reusable
+    assert "actrium-ios-testflight-publish" in reusable
+    assert "cancel-in-progress: false" in reusable
+    assert '--wait-for-build "$BUILD_NUMBER"' in reusable
+
+
 if __name__ == "__main__":
     test_redundant_jobs_and_triggers_are_trimmed()
     test_dependency_audit_covers_all_workspace_lockfiles()
@@ -1788,6 +1892,7 @@ if __name__ == "__main__":
     test_ios_release_resolves_workspace_and_tag_version()
     test_ios_profile_validation_uses_ios_app_id_and_wildcard_domains()
     test_ios_signing_overrides_scope_only_to_actrium_app_target()
+    test_ios_next_build_number_continues_sequentially()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()

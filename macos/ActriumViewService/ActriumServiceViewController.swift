@@ -1409,6 +1409,7 @@ final class ServiceReactNativeHost {
         if let systemAppType = config["systemAppType"] as? String {
             tabDict["systemAppType"] = systemAppType
         }
+        tabDict["appUrl"] = config["appUrl"]
         if let actrOpenError = config["actrOpenError"] as? String {
             tabDict["actrOpenError"] = actrOpenError
         }
@@ -1988,6 +1989,7 @@ private func createRootViewWithConfig(for entry: TabViewControllerEntry, config:
     if let systemAppType = systemAppType {
         tabDict["systemAppType"] = systemAppType
     }
+    tabDict["appUrl"] = config["appUrl"]
     if let actrOpenError = config["actrOpenError"] as? String {
         tabDict["actrOpenError"] = actrOpenError
     }

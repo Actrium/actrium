@@ -39,3 +39,12 @@ test('uses generic copy for unknown or malformed error codes', () => {
   expect(describeActrError('a raw exception\nwith a stack').code).toBe('ACTR_OPEN_FAILED');
   expect(describeActrError('constructor').title).toBe('Could not open the application');
 });
+
+test('shows only the error reference for an unexpected failure', () => {
+  expect(describeActrError('TAB_002_0AB12C34', 'raw stack')).toEqual({
+    title: 'App temporarily unavailable',
+    message: 'Please try again later.',
+    code: 'TAB_002_0AB12C34',
+  });
+  expect(describeActrError('ACTR_INVITE_EXPIRED').message).toBe('This invite has expired. Ask the Realm owner for a new invite.');
+});

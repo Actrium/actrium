@@ -51,7 +51,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
 
 final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     static let failureMessage = NSLocalizedString(
-        "This page could not start. Reload the tab to try again.",
+        "App temporarily unavailable. Please try again later.",
         comment: "Tab renderer failure"
     )
     private let rendererPool: RendererProcessPool
@@ -118,6 +118,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var lastSentSize: CGSize?
     private var recoveryAttempts = RendererRecoveryAttempts()
     private var failureLabel: NSTextField?
+    private var crashId: String?
     private var loadingIndicator: NSProgressIndicator?
 
     /// Latest size not yet handed to the renderer. Window animations deliver a
@@ -311,6 +312,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             // stale latch; a leftover true would let the next surface click
             // pull first responder back to the IME client and swallow keys.
             self.lastRendererTextFocus = false
+            self.crashId = DiagnosticLog.shared.record(
+                code: "GUEST_ROOT_CRASHED", message: notification.userInfo?["reason"] as? String ?? "Renderer exited",
+                address: self.lastConfig?["appUrl"] as? String ?? ""
+            )
             self.recoverRendererAfterCrash()
         }
     }
@@ -339,6 +344,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         // hand off the latest size.
         lastConfig = config
         if isNewLoad {
+            crashId = nil
             recoveryAttempts = RendererRecoveryAttempts()
             failureLabel?.isHidden = true
         } else if failureLabel?.isHidden == false {
@@ -630,7 +636,11 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                 comment: "No renderer is available for this Front"
             )
         } else {
-            message = Self.failureMessage
+            let id = crashId ?? DiagnosticLog.shared.record(
+                code: "GUEST_START_FAILED", message: error?.localizedDescription ?? "Renderer recovery failed",
+                address: lastConfig?["appUrl"] as? String ?? ""
+            )
+            message = Self.failureMessage + " " + id
         }
         if let failureLabel {
             failureLabel.stringValue = message

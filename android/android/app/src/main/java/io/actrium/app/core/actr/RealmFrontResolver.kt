@@ -51,6 +51,8 @@ class RealmFrontResolver(context: Context) {
     open class RealmFlowException(message: String, cause: Throwable? = null) :
         Exception(message, cause)
 
+    class FetchException(message: String, cause: Throwable? = null) : RealmFlowException(message, cause)
+
     class InvalidAddressException(message: String, cause: Throwable? = null) :
         RealmFlowException(message, cause)
 
@@ -478,15 +480,15 @@ class RealmFrontResolver(context: Context) {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")
-                        ?: throw RealmFlowException("Failed to fetch $what: HTTP $code without a Location header")
+                        ?: throw FetchException("Failed to fetch $what: HTTP $code without a Location header")
                     if (hop == MAX_REDIRECT_HOPS) {
-                        throw RealmFlowException("Failed to fetch $what: too many redirects")
+                        throw FetchException("Failed to fetch $what: too many redirects")
                     }
                     current = URL(URL(current), location).toString()
                     continue
                 }
                 if (code !in 200..299) {
-                    throw RealmFlowException("Failed to fetch $what: HTTP $code ($current)")
+                    throw FetchException("Failed to fetch $what: HTTP $code ($current)")
                 }
                 val out = java.io.ByteArrayOutputStream()
                 conn.inputStream.use { input ->
@@ -504,12 +506,12 @@ class RealmFrontResolver(context: Context) {
             } catch (e: RealmFlowException) {
                 throw e
             } catch (e: Exception) {
-                throw RealmFlowException("Failed to fetch $what: ${e.message}", e)
+                throw FetchException("Failed to fetch $what: ${e.message}", e)
             } finally {
                 conn.disconnect()
             }
         }
-        throw RealmFlowException("Failed to fetch $what: too many redirects")
+        throw FetchException("Failed to fetch $what: too many redirects")
     }
 
     private fun sha256Hex(bytes: ByteArray): String =
