@@ -1827,6 +1827,10 @@ impl SwRuntime {
         &mut self,
         target_type: &ActrType,
     ) -> Result<ActrId, JsValue> {
+        let target_type_key = target_type.to_string_repr();
+        if let Some(target) = self.discovered_targets.get(&target_type_key).cloned() {
+            return Ok(target);
+        }
         let actr_id = self
             .actr_id
             .clone()
@@ -1900,6 +1904,8 @@ impl SwRuntime {
                     .cloned()
                     .ok_or_else(|| JsValue::from_str("No candidates"))?;
                 log::info!("[SW] discover_target_for_type: selected {}", target);
+                self.discovered_targets
+                    .insert(target_type_key, target.clone());
                 Ok(target)
             }
             Some(actr_protocol::route_candidates_response::Result::Error(err)) => Err(
