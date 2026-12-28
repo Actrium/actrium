@@ -3031,6 +3031,7 @@ async fn handle_route_candidates_request(
         if let Some((profile, bindings)) = &topology {
             if profile::topology_instance(
                 profile,
+                &source,
                 primary,
                 bindings,
                 &candidate.actr_type,
@@ -4583,12 +4584,7 @@ mod tests {
                 (&search, Some(false), &primary.id, vec![]),
                 (&search, None, &primary.id, vec![]),
                 (&service, Some(true), &primary.id, vec![primary.id.clone()]),
-                (
-                    &front,
-                    Some(true),
-                    &primary.id,
-                    vec![source.id.clone(), second.id.clone()],
-                ),
+                (&front, Some(true), &primary.id, vec![source.id.clone()]),
             ] {
                 query(&front, kind, mode, Some(7), Some(root.clone())).await;
                 let Some(signaling_envelope::Flow::ServerToActr(SignalingToActr {
