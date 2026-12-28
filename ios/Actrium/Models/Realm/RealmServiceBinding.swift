@@ -1014,6 +1014,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         return topology.activeEdges() != previous
     }
     nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    /// Synchronous record of every `runtimeChanges` emission for deterministic
+    /// unit tests without altering production `.bufferingNewest(1)` semantics.
+    private(set) var runtimeChangeEmissionsForTesting: [Bool] = []
+
+    private func emitRuntimeChange(_ connected: Bool) {
+        runtimeChangeEmissionsForTesting.append(connected)
+        runtimeChanges.continuation.yield(connected)
+    }
     private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
     private let profile: AppProfileInfo
     private let front: Data
@@ -1773,7 +1781,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         }
         if previous != connectionID {
             badgePeer = nil
-            runtimeChanges.continuation.yield(true)
+            emitRuntimeChange(true)
         }
         if let previous, previous != connectionID {
             uploads.invalidate { $0.id == previous }
@@ -2010,7 +2018,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 if self.startup?.id == id && !self.stopped {
                     self.targetCache.recordVerified(connection.target)
                     self.publishedRuntimeID.withLock { $0 = connection.id }
-                    self.runtimeChanges.continuation.yield(true)
+                    self.emitRuntimeChange(true)
                 }
                 return connection
             } catch {
@@ -2430,7 +2438,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         targetCache.invalidate()
         publishedRuntimeID.withLock { $0 = nil }
         badgePeer = nil
-        runtimeChanges.continuation.yield(false)
+        emitRuntimeChange(false)
         runtimeChanges.continuation.finish()
         uploads.removeAll()
         uploadScope.invalidate()

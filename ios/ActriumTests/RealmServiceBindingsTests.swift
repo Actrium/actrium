@@ -646,14 +646,6 @@ final class RealmServiceBindingsTests: XCTestCase {
             tabId: UUID().uuidString
         )
 
-        let collector = Task<[Bool], Never> {
-            var events: [Bool] = []
-            for await connected in binding.runtimeChanges.stream {
-                events.append(connected)
-            }
-            return events
-        }
-
         let firstConnection = UUID()
         let secondConnection = UUID()
 
@@ -662,14 +654,19 @@ final class RealmServiceBindingsTests: XCTestCase {
         for _ in 0..<20 {
             await binding.publishRuntimeConnectionID(firstConnection)
         }
+        let afterFirst = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterFirst, [true])
+
         // Replacing the runtime connection emits once more; repeats do not.
         for _ in 0..<5 {
             await binding.publishRuntimeConnectionID(secondConnection)
         }
+        let afterSecond = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterSecond, [true, true])
 
         await binding.stop()
-        let events = await collector.value
-        XCTAssertEqual(events, [true, true, false])
+        let afterStop = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterStop, [true, true, false])
     }
 
     func testTargetCacheGenerationBlocksStaleDiscoveryWriteBack() {
