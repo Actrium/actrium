@@ -8,11 +8,16 @@ export type TextPreview = {
   text: string | null;
 };
 
+export type TextEditor = {
+  place: (session: number, top: number | null) => Promise<void>;
+  save: (session: number) => Promise<string>;
+};
+
 export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ saved: boolean }> } & (
   | { uri: string; name: string }
   | PdfSource
   | NativePreview
-  | (TextPreview & { openExternal: () => Promise<void> })
+  | (TextPreview & { editor?: TextEditor; openExternal: () => Promise<void> })
 );
 
 export function textPreview(value: unknown): TextPreview {

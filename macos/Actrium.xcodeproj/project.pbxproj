@@ -265,6 +265,7 @@
 				B3E4589E2EC731A30014D74C /* Resources */,
 				B3E78A802F03A100001F9589 /* Embed Helper Apps */,
 				B3AAAA002F4800000000AAAB /* Generate Host Capability Catalog */,
+				B3AAAA002F4800000000AAAC /* Bundle Text Editor */,
 			);
 			buildRules = (
 			);
@@ -562,6 +563,20 @@
 			shellPath = /bin/sh;
 			shellScript = "set -e\nif [ \"$CONFIGURATION\" = \"Debug\" ]; then\n  DEV_FLAG=\"--dev\"\nelse\n  DEV_FLAG=\"\"\nfi\n\"${SRCROOT}/scripts/bundle-actrium-runtime.sh\" --target system $DEV_FLAG\nRENDERER_RESOURCES=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\nmkdir -p \"$RENDERER_RESOURCES\"\ncp \"${SRCROOT}/Actrium/Resources/system.jsbundle\" \"$RENDERER_RESOURCES/system.jsbundle\"\n";
 			showEnvVarsInLog = 0;
+		};
+		B3AAAA002F4800000000AAAC /* Bundle Text Editor */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Bundle Text Editor";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/text-editor.js",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -eo pipefail\nsource \"$SRCROOT/.xcode.env\"\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then source \"$SRCROOT/.xcode.env.local\"; fi\n\"$NODE_BINARY\" \"$SRCROOT/../packages/actrium/text-editor/build.mjs\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 		B3AAAA002F4800000000AAAB /* Generate Host Capability Catalog */ = {
 			isa = PBXShellScriptBuildPhase;

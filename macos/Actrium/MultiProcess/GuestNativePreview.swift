@@ -11,6 +11,7 @@ final class GuestNativePreview: NSView {
     private let top: CGFloat
     private var preview: QLPreviewView?
     private var video: AVPlayerView?
+    private(set) var editor: GuestTextEditor?
 
     init(fileId: UUID, reloadKey: Int, session: Int, top: CGFloat) {
         self.fileId = fileId
@@ -42,6 +43,15 @@ final class GuestNativePreview: NSView {
         view.autoresizingMask = [.width, .height]
         addSubview(view)
         view.previewItem = url as NSURL
+    }
+
+    func showEditor(_ editor: GuestTextEditor, on surface: RendererSurfaceHostView) async throws {
+        self.editor = editor
+        attach(to: surface)
+        editor.view.frame = bounds
+        addSubview(editor.view)
+        try await editor.load()
+        if !isHidden { window?.makeFirstResponder(editor.view) }
     }
 
     func showVideo(_ player: AVPlayer, on surface: RendererSurfaceHostView) {
@@ -94,6 +104,8 @@ final class GuestNativePreview: NSView {
         video?.player?.replaceCurrentItem(with: nil)
         video?.player = nil
         video = nil
+        editor?.finish()
+        editor = nil
         preview?.close()
         preview = nil
     }

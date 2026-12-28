@@ -186,6 +186,9 @@ final class RendererFileImport {
         _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
     ) async -> GuestFileAccessReply {
         do {
+            if call.operation == .saveText {
+                return try await saveText(call, tabId: tabId, selected: selected, lease: lease)
+            }
             if call.operation == .pdfPage {
                 guard (selected.reference.name as NSString).pathExtension.lowercased() == "pdf",
                       let index = call.offset else { throw PreviewFailure.unsupported }
@@ -206,11 +209,10 @@ final class RendererFileImport {
             }
             if call.operation == .preview || call.operation == .external {
                 let name = selected.reference.name
-                let ext = (name as NSString).pathExtension.lowercased()
-                if call.operation == .preview, ["txt", "md", "markdown", "json"].contains(ext) {
+                if call.operation == .preview, TextFileEdit.supports(name) {
                     let size = selected.reference.size
                     let bytes: Data? = try await lease.perform {
-                        size <= 64 * 1024 ? try selected.read(offset: 0, count: size) : nil
+                        size <= TextFileEdit.limit ? try selected.read(offset: 0, count: size) : nil
                     }
                     _ = try authorizedPreviewWindow(call, tabId: tabId)
                     return .init(id: call.id, data: bytes, previewName: name)
@@ -226,7 +228,7 @@ final class RendererFileImport {
                 switch call.operation {
                 case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
                 case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-                case .release, .preview, .pdfPage, .previewLayout, .external: nil
+                case .release, .preview, .pdfPage, .previewLayout, .saveText, .external: nil
                 }
             }
             _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
@@ -246,7 +248,8 @@ final class RendererFileImport {
 
     private func beginNativePreview(_ call: GuestFileAccessCall, file: RendererLocalFile, tabId: UUID) throws {
         guard let placement = call.placement, placement.isValid, let top = placement.top,
-              Self.isOfficeDocument(file.reference.name) || GuestVideo.supports(file.reference.name) else { throw PreviewFailure.unsupported }
+              Self.isOfficeDocument(file.reference.name) || GuestVideo.supports(file.reference.name) ||
+              TextFileEdit.supports(file.reference.name) else { throw PreviewFailure.unsupported }
         _ = try authorizedPreviewWindow(call, tabId: tabId)
         nativePreviews.removeValue(forKey: tabId)?.finish()
         nativePreviews[tabId] = GuestNativePreview(fileId: call.fileId, reloadKey: call.reloadKey,
@@ -261,15 +264,16 @@ final class RendererFileImport {
             throw CancellationError()
         }
         do {
+            if TextFileEdit.supports(selected.reference.name) {
+                let document = try await lease.perform { try TextFileEdit(selected) }
+                let surface = try previewSurface(call, tabId: tabId, preview: preview)
+                try await preview.showEditor(GuestTextEditor(document: document), on: surface)
+                return
+            }
             let url = try await lease.perform { try selected.documentURL() }
             let player = GuestVideo.supports(selected.reference.name) ? try await GuestVideo.player(for: url) : nil
             if player != nil { _ = try await lease.perform { try selected.documentURL() } }
-            guard nativePreviews[tabId] === preview else { throw CancellationError() }
-            let window = try authorizedPreviewWindow(call, tabId: tabId)
-            guard let surface = ViewBridgeCoordinatorManager.shared.existingRendererSurface(for: tabId),
-                  surface.window === window, surface.isFocusedTab, surface.allowsInput else {
-                throw PreviewFailure.inactive
-            }
+            let surface = try previewSurface(call, tabId: tabId, preview: preview)
             if let player {
                 preview.showVideo(player, on: surface)
             } else {
@@ -277,6 +281,42 @@ final class RendererFileImport {
             }
         } catch {
             if nativePreviews[tabId] === preview { nativePreviews.removeValue(forKey: tabId)?.finish() }
+            throw error
+        }
+    }
+
+    private func previewSurface(
+        _ call: GuestFileAccessCall, tabId: UUID, preview: GuestNativePreview
+    ) throws -> RendererSurfaceHostView {
+        guard nativePreviews[tabId] === preview else { throw CancellationError() }
+        let window = try authorizedPreviewWindow(call, tabId: tabId)
+        guard let surface = ViewBridgeCoordinatorManager.shared.existingRendererSurface(for: tabId),
+              surface.window === window, surface.isFocusedTab, surface.allowsInput else {
+            throw PreviewFailure.inactive
+        }
+        return surface
+    }
+
+    private func saveText(
+        _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
+    ) async throws -> GuestFileAccessReply {
+        guard let session = call.offset, let preview = nativePreviews[tabId],
+              preview.matches(fileId: call.fileId, reloadKey: call.reloadKey, session: session),
+              let editor = preview.editor, !editor.saving else { throw PreviewFailure.unsupported }
+        do {
+            let text = try await editor.snapshot()
+            let surface = try previewSurface(call, tabId: tabId, preview: preview)
+            guard preview.superview === surface, !preview.isHidden else { throw PreviewFailure.inactive }
+            let updated = try await editor.write(text, lease: lease)
+            guard try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey) === selected else {
+                throw RendererLocalFile.Failure.changed
+            }
+            references[tabId]?.files[call.fileId] = updated
+            let bytes = try await lease.perform { try updated.read(offset: 0, count: TextFileEdit.limit) }
+            return .init(id: call.id, data: bytes, previewName: updated.reference.name)
+        } catch {
+            do { try await editor.resume() } catch { throw GuestTextEditor.Failure.snapshot }
+            if error is CocoaError { throw TextFileEdit.Failure.save }
             throw error
         }
     }

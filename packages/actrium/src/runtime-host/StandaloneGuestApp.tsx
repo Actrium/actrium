@@ -283,12 +283,12 @@ type FileImportBridge = {
     tabId: string, reloadKey: number, windowId: string, fileId: string, placement: PreviewPlacement
   ): Promise<void>;
   accessFile?(
-    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external',
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external' | 'saveText',
     fileId: string, offset: number
   ): Promise<unknown>;
   accessFileInWindow?(
     tabId: string, reloadKey: number, windowId: string,
-    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external', fileId: string, offset: number
+    operation: 'read' | 'release' | 'image' | 'thumbnail' | 'preview' | 'pdfPage' | 'external' | 'saveText', fileId: string, offset: number
   ): Promise<unknown>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
@@ -663,7 +663,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
       openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
-        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+        const access = async (operation: 'pdfPage' | 'external' | 'saveText', index = 0) => {
           await authorizer.authorize('host:file-import.openPreview');
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           return accessReferencedFile(operation, fileId, index);
@@ -693,7 +693,17 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           const result = await accessReferencedFile('preview', fileId, 0);
           if (result == null) return;
-          return { fileId, ...textPreview(result), openExternal };
+          const document = textPreview(result);
+          const editor = Platform.OS === 'macos' && setPreviewLayout && document.text !== null ? {
+            place: (session: number, top: number | null) =>
+              setPreviewLayout(fileId, top === null ? { session } : { session, top }),
+            save: async (session: number) => {
+              const saved = textPreview(await access('saveText', session));
+              if (saved.text === null) throw new Error('The saved preview is unavailable.');
+              return saved.text;
+            },
+          } : undefined;
+          return { fileId, ...document, openExternal, editor };
         });
       },
       releaseCachedFile: async (fileId, reference) => {

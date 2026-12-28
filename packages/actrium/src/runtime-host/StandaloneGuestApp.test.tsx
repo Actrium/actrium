@@ -504,3 +504,40 @@ test('a renderer crash reports once and replaces raw details with its reference'
   expect(renderer!.root.findByProps({ selectable: true }).props.children).toBe(reports[0]);
   expect(renderer!.root.findAllByProps({ children: 'private render failure' })).toHaveLength(0);
 });
+
+test('text editing keeps the draft after a failed save and refreshes the source after retry', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  let attempts = 0;
+  const place = mock(async (_session: number, _top: number | null) => {});
+  const save = mock(async (_session: number) => {
+    if (++attempts === 1) throw new Error('File changed on disk');
+    return 'edited source';
+  });
+  const preview = { fileId: 'text', name: 'a.txt', text: '', kind: 'text' as const,
+    openExternal: async () => {}, editor: { place, save } };
+  const copy = mock((_text: string) => {});
+  const button = (testID: string) => renderer!.root.findByProps({ testID });
+  const press = (testID: string) => act(async () => { await (button(testID).props.onPress as () => void)(); });
+  await act(async () => {
+    renderer = create(React.createElement(AttachmentPreview, { preview, close: mock(() => {}), copy }));
+  });
+  await press('preview-edit');
+  await act(async () => {
+    (button('preview-editor').props.onLayout as (event: unknown) => void)({ nativeEvent: { layout: { y: 52, height: 330, width: 500 } } });
+  });
+  const session = place.mock.calls[0]![0];
+  expect(place).toHaveBeenCalledWith(session, 52);
+  await press('preview-save');
+  expect(renderer!.root.findByProps({ children: 'File changed on disk' })).toBeDefined();
+  expect(place).toHaveBeenCalledTimes(1);
+  await press('preview-save');
+  expect(save).toHaveBeenCalledWith(session);
+  expect(place).toHaveBeenLastCalledWith(session, null);
+  expect(renderer!.root.findByProps({ children: 'edited source' })).toBeDefined();
+  await press('preview-copy');
+  expect(copy).toHaveBeenCalledWith('edited source');
+  await press('preview-edit');
+  await press('preview-cancel');
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(renderer!.root.findByProps({ children: 'edited source' })).toBeDefined();
+});
