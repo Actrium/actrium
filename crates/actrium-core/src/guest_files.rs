@@ -6,9 +6,11 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -114,8 +116,9 @@ fn valid_name(name: &str) -> bool {
         )
 }
 
+pub(crate) type UsageCache = Mutex<HashMap<PathBuf, Usage>>;
+
 pub(crate) struct Usage {
-    origin: PathBuf,
     token: Uuid,
     bytes: u64,
 }
@@ -124,7 +127,42 @@ struct Files<'a> {
     tmp: PathBuf,
     files: PathBuf,
     lock: File,
-    usage: &'a std::sync::Mutex<Option<Usage>>,
+    usage: &'a UsageCache,
+}
+
+fn lock_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options
+}
+
+fn open_lock(path: &Path) -> Result<File> {
+    let lock = lock_options().create(true).truncate(false).open(path)?;
+    let info = lock.metadata()?;
+    if !info.is_file() {
+        return Err(Error::Invalid);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(Error::Invalid);
+        }
+    }
+    lock.lock()?;
+    Ok(lock)
 }
 
 impl GuestLocalStorage {
@@ -137,18 +175,7 @@ impl GuestLocalStorage {
         directory(&base)?;
         let root = base.join(digest(origin));
         directory(&root)?;
-        let lock_path = root.join("lock");
-        let mut options = OpenOptions::new();
-        options.read(true).write(true);
-        let lock = match options.create_new(true).open(&lock_path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                regular(&lock_path)?;
-                options.create_new(false).open(&lock_path)?
-            }
-            Err(e) => return Err(e.into()),
-        };
-        lock.lock()?;
+        let lock = open_lock(&root.join("lock"))?;
         let tmp = root.join("tmp");
         let files = root.join("files");
         directory(&tmp)?;
@@ -189,11 +216,9 @@ impl GuestLocalStorage {
 impl Files<'_> {
     fn apply(&self, op: Request, document: &str) -> Result<Value> {
         let pending = |transfer: u64| self.tmp.join(format!("{document}-{transfer}"));
-        if matches!(
-            op,
-            Request::Abort { .. } | Request::Remove { .. } | Request::Finish { .. }
-        ) {
+        if matches!(op, Request::Abort { .. } | Request::Remove { .. }) {
             self.lock.set_len(0)?;
+            self.cache()?.remove(&self.files);
         }
         match op {
             Request::Write {
@@ -302,15 +327,18 @@ impl Files<'_> {
         Ok(total)
     }
 
+    fn cache(&self) -> Result<MutexGuard<'_, HashMap<PathBuf, Usage>>> {
+        self.usage
+            .lock()
+            .map_err(|_| io::Error::other("Guest file usage lock poisoned").into())
+    }
+
     // The lock file holds only a generation token. A new writer replaces it
     // before changing the origin, so another process cannot reuse a stale sum.
     fn usage_before_write(&self, starting: bool, previous: Option<Usage>) -> Result<Usage> {
         let mut lock = &self.lock;
         lock.rewind()?;
-        if !starting
-            && let Some(usage) = previous
-            && usage.origin == self.files
-        {
+        if !starting && let Some(usage) = previous {
             let mut token = [0; 16];
             if lock.read(&mut token)? == token.len() && token == *usage.token.as_bytes() {
                 return Ok(usage);
@@ -321,11 +349,7 @@ impl Files<'_> {
         let bytes = self.used(starting)?;
         let token = Uuid::new_v4();
         lock.write_all(token.as_bytes())?;
-        Ok(Usage {
-            origin: self.files.clone(),
-            token,
-            bytes,
-        })
+        Ok(Usage { token, bytes })
     }
 
     fn write(&self, dir: &Path, offset: u64, bytes: &[u8]) -> Result<()> {
@@ -334,11 +358,8 @@ impl Files<'_> {
             return Err(Error::QuotaExceeded);
         }
         // Take the entry before writing so even a partial I/O failure forces a recount.
-        let mut cache = self
-            .usage
-            .lock()
-            .map_err(|_| io::Error::other("Guest file usage lock poisoned"))?;
-        let mut usage = self.usage_before_write(offset == 0, cache.take())?;
+        let previous = self.cache()?.remove(&self.files);
+        let mut usage = self.usage_before_write(offset == 0, previous)?;
         if usage.bytes > MAX_ORIGIN - len {
             return Err(Error::QuotaExceeded);
         }
@@ -357,11 +378,11 @@ impl Files<'_> {
                 .write_all(bytes)?;
         }
         usage.bytes += len;
-        *cache = Some(usage);
+        self.cache()?.insert(self.files.clone(), usage);
         Ok(())
     }
 
-    // Publish the file and metadata together with a same-volume rename.
+    // Publishing moves bytes from pending to committed without changing the total.
     fn finish(&self, dir: &Path, meta: Metadata) -> Result<Value> {
         let part = dir.join("part");
         if meta.size == 0 {
@@ -395,6 +416,55 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_origins_scan_once_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        SCANS.set(0);
+        for offset in 0..8 {
+            for origin in ["one", "two"] {
+                let files = db.files(origin).unwrap();
+                files
+                    .write(&files.tmp.join("upload"), offset, b"x")
+                    .unwrap();
+            }
+        }
+        assert_eq!(SCANS.get(), 2);
+    }
+
+    #[test]
+    fn publishing_keeps_the_running_total_for_other_transfers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        SCANS.set(0);
+        for offset in 0..8 {
+            let files = db.files("one").unwrap();
+            files.write(&files.tmp.join("small-1"), 0, b"x").unwrap();
+            let finish = Request::Finish {
+                transfer: 1,
+                offset: 1,
+                name: "small".into(),
+                r#type: String::new(),
+            };
+            files.apply(finish, "small").unwrap();
+            files.write(&files.tmp.join("large"), offset, b"x").unwrap();
+        }
+        assert_eq!(SCANS.get(), 9);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_open_rejects_a_symlink_swapped_in_after_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("lock");
+        let other = dir.path().join("other");
+        fs::write(&lock, b"").unwrap();
+        regular(&lock).unwrap();
+        fs::rename(&lock, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &lock).unwrap();
+        assert!(open_lock(&lock).is_err());
+    }
 
     #[cfg(unix)]
     #[test]
