@@ -186,7 +186,7 @@ struct ErrorReportExporter: ViewModifier {
             }
         }
         .fileExporter(isPresented: $exporting, document: report, contentType: ErrorReport.contentType,
-                      defaultFilename: "Actrium-errors.jsonl") { result in
+                      defaultFilename: "Actrium-errors") { result in
             report = nil
             if case .failure = result { failed = true }
         }
