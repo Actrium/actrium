@@ -42,6 +42,39 @@ internal sealed partial class ActrTabService
         }
     }
 
+    internal bool CanAssessBadge
+    {
+        get
+        {
+            if (realm.Profile.verifier is null) return false;
+            try { return ActrRealmService.DeclaresService(front.Launch); }
+            catch (System.Text.Json.JsonException error)
+            {
+                System.Diagnostics.Trace.TraceWarning("Cannot read the badge Service declaration: {0}", error.Message);
+                return false;
+            }
+        }
+    }
+
+    internal async Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)> BadgeAsync(CancellationToken cancellation)
+    {
+        RequireCurrentTrust();
+        var service = await ConnectAsync(cancellation).ConfigureAwait(false);
+        var snapshot = ActrDiscoveryGraph.FromProfile(realm.Profile);
+        var frontType = snapshot.Packages.Single(p => p.Reference == snapshot.FrontPackage).ActrType;
+        var edges = System.Text.Json.JsonSerializer.Deserialize<string[][]>(topology.Value.ActiveEdges())
+            ?? throw new InvalidDataException("Missing active topology.");
+        var active = ActrBadge.Reachable(frontType, edges);
+        var dependencies = snapshot.Packages.Where(p => p.Reference != snapshot.FrontPackage &&
+            p.Reference != snapshot.PrimaryPackage && active.Contains(p.ActrType.Split('@')[0])).ToArray();
+        var instances = await ActrDiscoveryGraph.DiscoverInstancesAsync(dependencies, service.DiscoverProfileInstancesAsync,
+            _ => Task.CompletedTask, cancellation).ConfigureAwait(false);
+        var unambiguous = dependencies.All(dep => snapshot.Packages.Count(p => p.ActrType == dep.ActrType) == 1);
+        var result = await service.BadgeAsync(instances, unambiguous, cancellation).ConfigureAwait(false);
+        RequireCurrentTrust();
+        return result;
+    }
+
     public async Task<ActrDiscoveryAssurance> ReviewAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation)
     {
         RequireCurrentTrust();

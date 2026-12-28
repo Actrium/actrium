@@ -183,6 +183,42 @@ fn independent_front_and_service_keys_authenticate_and_export_verified_context()
     let front_verified = front.verified().unwrap();
     let service_verified = service.verified().unwrap();
     assert_eq!(front_verified.channel_id, "channel-1");
+    assert_eq!(front_verified.transport_kind, "relay");
+    assert_eq!(service_verified.transport_kind, "relay");
+    assert_eq!(
+        front_verified.handshake_hash,
+        service_verified.handshake_hash
+    );
+    assert_eq!(
+        front_verified.transport_binding,
+        service_verified.transport_binding
+    );
+    assert_ne!(front_verified.handshake_hash, [0; 32]);
+    assert_ne!(front_verified.transport_binding, [0; 32]);
+    assert_eq!(
+        front_verified.local_actr_public_key,
+        *front_identity.actr_public_key()
+    );
+    assert_eq!(
+        front_verified.local_noise_public_key,
+        *front_identity.noise_public_key()
+    );
+    assert_eq!(
+        front_verified.peer_noise_public_key,
+        *service_identity.noise_public_key()
+    );
+    assert_eq!(
+        service_verified.local_actr_public_key,
+        *service_identity.actr_public_key()
+    );
+    assert_eq!(
+        service_verified.local_noise_public_key,
+        *service_identity.noise_public_key()
+    );
+    assert_eq!(
+        service_verified.peer_noise_public_key,
+        *front_identity.noise_public_key()
+    );
     assert_eq!(
         front_verified.transcript_digest,
         service_verified.transcript_digest
@@ -218,6 +254,108 @@ fn independent_front_and_service_keys_authenticate_and_export_verified_context()
         front.receive(&reply, None, NOW + 1).unwrap().application,
         Some(b"authenticated reply".to_vec())
     );
+}
+
+#[test]
+fn reconnect_has_fresh_handshake_with_the_same_transport_binding() {
+    let (front_identity, service_identity, issuer) = identities("realm-1", "realm-1");
+    let mut first_front =
+        ActrChannelSession::new_front(&front_identity, "service", "channel-1", NOW).unwrap();
+    let mut first_service =
+        ActrChannelSession::new_service(&service_identity, "front", "channel-1", NOW).unwrap();
+    complete(&mut first_front, &mut first_service, &issuer);
+    let first = first_front.verified().unwrap().clone();
+
+    let mut second_front =
+        ActrChannelSession::new_front(&front_identity, "service", "channel-1", NOW).unwrap();
+    let mut second_service =
+        ActrChannelSession::new_service(&service_identity, "front", "channel-1", NOW).unwrap();
+    complete(&mut second_front, &mut second_service, &issuer);
+    let second = second_front.verified().unwrap();
+    assert_eq!(first.transport_binding, second.transport_binding);
+    assert_ne!(first.handshake_hash, second.handshake_hash);
+    assert_ne!(first.transcript_digest, second.transcript_digest);
+}
+
+#[test]
+fn rtc_fingerprints_are_bound_to_both_verified_endpoints() {
+    let (front_identity, service_identity, issuer) = identities("realm-1", "realm-1");
+    let mut front = ActrChannelSession::new_rtc(
+        &front_identity,
+        "service",
+        "front-fingerprint",
+        "service-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    let mut service = ActrChannelSession::new_rtc(
+        &service_identity,
+        "front",
+        "service-fingerprint",
+        "front-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    complete(&mut front, &mut service, &issuer);
+    let front_verified = front.verified().unwrap();
+    let service_verified = service.verified().unwrap();
+    assert_eq!(front_verified.transport_kind, "webrtc");
+    assert_eq!(service_verified.transport_kind, "webrtc");
+    assert_eq!(
+        front_verified.handshake_hash,
+        service_verified.handshake_hash
+    );
+    assert_eq!(
+        front_verified.transport_binding,
+        service_verified.transport_binding
+    );
+
+    let mut wrong_front = ActrChannelSession::new_rtc(
+        &front_identity,
+        "service",
+        "front-fingerprint",
+        "other-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    let mut wrong_service = ActrChannelSession::new_rtc(
+        &service_identity,
+        "front",
+        "service-fingerprint",
+        "front-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    let first = wrong_front.start().unwrap().unwrap();
+    wrong_service.start().unwrap();
+    let second = one(wrong_service.receive(&first, None, NOW).unwrap().outbound);
+    assert!(wrong_front.receive(&second, Some(&issuer), NOW).is_err());
+    assert!(wrong_front.verified().is_none());
+}
+
+#[test]
+fn rtc_and_relay_cannot_authenticate_with_the_same_channel_label() {
+    let (front_identity, service_identity, issuer) = identities("realm-1", "realm-1");
+    let mut rtc = ActrChannelSession::new_rtc(
+        &front_identity,
+        "service",
+        "front-fingerprint",
+        "service-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    let mut relay = ActrChannelSession::new_service(
+        &service_identity,
+        "front",
+        "rtc-dtls-sha256:front-fingerprint:service-fingerprint",
+        NOW,
+    )
+    .unwrap();
+    let first = rtc.start().unwrap().unwrap();
+    relay.start().unwrap();
+    let second = one(relay.receive(&first, None, NOW).unwrap().outbound);
+    assert!(rtc.receive(&second, Some(&issuer), NOW).is_err());
+    assert!(rtc.verified().is_none());
 }
 
 #[test]

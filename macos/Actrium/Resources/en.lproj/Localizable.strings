@@ -1,0 +1,14 @@
+/* Permission Prompts */
+"permission.capability.title" = "Allow \"%@\" to use %@?";
+"permission.capability.message" = "You can allow this for the current session or always.";
+"permission.capability.defaultRequester" = "this application";
+"permission.button.allowSession" = "Allow This Session";
+"permission.button.alwaysAllow" = "Always Allow";
+"permission.button.allow" = "Allow";
+"permission.button.dontAllow" = "Don't Allow";
+"permission.media.title" = "Allow \"%@\" to use your %@?";
+"permission.media.message" = "This website wants to access your %@.";
+"permission.media.camera" = "camera";
+"permission.media.microphone" = "microphone";
+"permission.media.cameraAndMicrophone" = "camera and microphone";
+"permission.media.mediaDevice" = "media device";

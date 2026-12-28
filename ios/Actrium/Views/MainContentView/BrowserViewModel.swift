@@ -290,6 +290,9 @@ class BrowserViewModel: ObservableObject {
         }
         // ACTR Discovery enumerates every open tab to build its Realm list.
         RealmServiceBindings.shared.openTabs = { BrowserViewModel.liveInstances.allObjects.flatMap(\.tabs) }
+        RealmServiceBindings.shared.topologyHandler = { tabId, bindingId in
+            RealmService.topologyChanged(tabId: tabId.uuidString, bindingId: bindingId.uuidString)
+        }
 
         // First, try to load persisted tabs
         loadPersistedTabGroups()
@@ -2897,7 +2900,9 @@ extension BrowserViewModel {
         // `about:` system pages never go through resolveAddress (which requires
         // a host) or fall back to global search. Unknown about: URLs are rejected.
         if trimmed.lowercased().hasPrefix("about:") {
-            guard let systemType = SystemTabType.from(input: trimmed) else { return }
+            guard let parsedURL = URL(string: trimmed),
+                  let systemType = SystemTabType.from(url: parsedURL) else { return }
+            let targetURL = systemType.canonicalURL(from: parsedURL)
             guard systemType.isTabBacked else {
                 // Overlay-backed pages (Settings, Global Search) keep the
                 // current tab intact and never enter its navigation stack.
@@ -2917,10 +2922,14 @@ extension BrowserViewModel {
                 return
             }
             if let tabId = currentTabId {
-                recordVisitedURL(systemType.aboutURL, for: tabId)
-                navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+                recordVisitedURL(targetURL, for: tabId)
+                navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             } else {
-                openSystemTab(systemType)
+                let newTab = openSystemTab(systemType)
+                if targetURL != systemType.aboutURL {
+                    recordVisitedURL(targetURL, for: newTab.id)
+                    navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: newTab.id)
+                }
             }
             return
         }
@@ -3033,12 +3042,48 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
-    /// What the address pill shows: the settled address, else the page title.
+    /// What the address pill shows at rest, mirroring macOS `displayText(for:)`:
+    /// - System pages (`about:`): their `about:` address.
+    /// - Start page: empty (the toolbar renders the placeholder instead).
+    /// - Web pages: the host with a leading `www.` stripped, preserving any
+    ///   non-default port and IPv6 brackets.
+    /// - ACTR instances and other guest apps: the tab title (instance name).
     func addressDisplayText(for tab: Tab) -> String {
-        if let url = tab.url, !url.absoluteString.isEmpty {
+        if let systemType = tab.systemTabType {
+            return (tab.url ?? systemType.aboutURL).absoluteString
+        }
+        if tab.isPhoneStartPage {
+            return ""
+        }
+        if tab.isWebPage, let url = tab.url {
+            return Self.formattedWebHost(for: url)
+        }
+        if !tab.title.isEmpty {
+            return tab.title
+        }
+        return tab.url?.absoluteString ?? ""
+    }
+
+    private static func formattedWebHost(for url: URL) -> String {
+        guard let rawHost = url.host, !rawHost.isEmpty else {
             return url.absoluteString
         }
-        return tab.title
+        let strippedHost: String
+        if rawHost.lowercased().hasPrefix("www."), rawHost.count > 4 {
+            strippedHost = String(rawHost.dropFirst(4))
+        } else {
+            strippedHost = rawHost
+        }
+        let displayHost = strippedHost.contains(":") && !strippedHost.hasPrefix("[")
+            ? "[\(strippedHost)]"
+            : strippedHost
+        if let port = url.port {
+            let defaultPort = url.scheme?.lowercased() == "https" ? 443 : 80
+            if port != defaultPort {
+                return "\(displayHost):\(port)"
+            }
+        }
+        return displayHost
     }
 
     static func resolveAddress(_ input: String) -> URL? {
@@ -3102,7 +3147,8 @@ extension BrowserViewModel {
             // the current index untouched if a stale entry is encountered.
             guard systemType.isTabBacked else { return }
             tabNavigationIndex[tabId] = index
-            navigateCurrentTabToSystemPage(systemType, tabId: tabId)
+            let targetURL = systemType.canonicalURL(from: url)
+            navigateCurrentTabToSystemPage(systemType, url: targetURL, tabId: tabId)
             return
         }
         tabNavigationIndex[tabId] = index
@@ -3125,13 +3171,34 @@ extension BrowserViewModel {
         scheduleSaveTabs()
     }
 
+    func canOpenDiscovery(for tab: Tab?) -> Bool {
+        tab?.url?.scheme?.lowercased() == "actr"
+    }
+
+    func openDiscovery(for sourceTabId: UUID) {
+        guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
+        let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
+        let targetGroupId = resolvedGroupId(tab.groupId)
+        let targetTabId: UUID
+        if let existing = tabs.first(where: {
+            $0.systemTabType == .actrDiscovery && resolvedGroupId($0.groupId) == targetGroupId
+        }) {
+            targetTabId = existing.id
+            switchToTab(id: existing.id)
+        } else {
+            targetTabId = addNewTab(groupId: tab.groupId).id
+        }
+        recordVisitedURL(discoveryURL, for: targetTabId)
+        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: targetTabId)
+    }
+
     /// Converts the tab in place into a tab-backed `about:` system page,
     /// detaching any Guest runtime or WKWebView state previously hosted by it.
-    func navigateCurrentTabToSystemPage(_ type: SystemTabType, tabId: UUID? = nil) {
+    func navigateCurrentTabToSystemPage(_ type: SystemTabType, url customURL: URL? = nil, tabId: UUID? = nil) {
         guard let tabId = tabId ?? currentTabId,
               let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
 
-        let url = type.aboutURL
+        let url = customURL ?? type.aboutURL
 
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         deferredRealmAddresses.removeValue(forKey: tabId)

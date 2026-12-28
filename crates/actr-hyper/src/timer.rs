@@ -209,6 +209,25 @@ timer_inventory! {
         success: "matching shutdown acknowledgement", interrupt: "Guest exit or teardown cancellation",
         expiry: "return a shutdown timeout", reset: "next operation only", external: false
     },
+    OCI_EXTERNAL_IPC_IO => {
+        id: "oci.external.ipc_io", owner: "oci_external", category: FailureDeadline,
+        duration: "30s", arm: "perform a startup handshake exchange or write an OCI IPC frame",
+        success: "frame read or write completes", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the external OCI Guest transport fail-closed", reset: "next frame only", external: false
+    },
+    OCI_EXTERNAL_DRAIN_TIMEOUT => {
+        id: "oci.external.drain_timeout", owner: "oci_external", category: FailureDeadline,
+        duration: "DRAIN_TIMEOUT (35s)", arm: "an in-flight external OCI invocation is abandoned by its caller",
+        success: "Guest returns the abandoned InvokeResult", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the stalled external OCI Guest socket", reset: "next abandoned invocation", external: false
+    },
+    OCI_EXTERNAL_HOST_CALL => {
+        id: "oci.external.host_call", owner: "oci_external", category: FailureDeadline,
+        duration: "clamped remaining business deadline (up to 30s)",
+        arm: "forward an authorized HostRequest dependency call on the caller task",
+        success: "dependency call completes within budget", interrupt: "caller auth withdrawal or business deadline",
+        expiry: "return TimedOut to the Guest before the caller deadline expires", reset: "next HostRequest only", external: false
+    },
     WASM_RECOVERY_REPLY_DRAIN => {
         id: "wasm.node.recovery_reply_drain", owner: "node", category: FailureDeadline,
         duration: "5s", arm: "replacement Guest initialization fails and request intake closes",
@@ -244,6 +263,34 @@ timer_inventory! {
         duration: "SHUTDOWN_JOIN_TIMEOUT", arm: "registry shutdown joins workers",
         success: "all workers join", interrupt: "worker completion", expiry: "abort remaining workers",
         reset: "never", external: false
+    },
+    REACHABILITY_HEALTH_DEADLINE => {
+        id: "lifecycle.health.reachability_deadline", owner: "health", category: BusinessHysteresis,
+        duration: "earlier of signaling disconnect grace or remaining access credential lifetime",
+        arm: "signaling disconnects while credential is still valid and reconnect is unparked",
+        success: "signaling reconnects", interrupt: "park state change, realm denial, or shutdown",
+        expiry: "transition reachability health to Unhealthy", reset: "next disconnect edge", external: false
+    },
+    CREDENTIAL_PROACTIVE_RENEWAL => {
+        id: "lifecycle.credential.proactive_renewal", owner: "credential_manager", category: ProtocolSchedule,
+        duration: "lead time before the earlier credential or renewal token expiry",
+        arm: "authenticated session installed", success: "fresh credential installed",
+        interrupt: "session replacement or shutdown", expiry: "request renewal",
+        reset: "recompute from the new credential pair", external: false
+    },
+    CREDENTIAL_PROACTIVE_ATTEMPT => {
+        id: "lifecycle.credential.proactive_attempt", owner: "credential_manager", category: FailureDeadline,
+        duration: "half the remaining credential/token lifetime, capped at 30s",
+        arm: "proactive renewal request starts", success: "renewal completes",
+        interrupt: "session replacement or shutdown", expiry: "cancel the late attempt",
+        reset: "a new authorized attempt", external: false
+    },
+    CREDENTIAL_PROACTIVE_RETRY => {
+        id: "lifecycle.credential.proactive_retry", owner: "credential_manager", category: FailureBackoff,
+        duration: "retry backoff bounded by the earlier credential or token expiry",
+        arm: "transient renewal failure", success: "fresh credential installed",
+        interrupt: "session replacement or shutdown", expiry: "retry while authority remains valid",
+        reset: "successful renewal", external: false
     },
     CREDENTIAL_RATE_LIMIT => {
         id: "lifecycle.credential.rate_limit", owner: "credential_manager", category: FailureBackoff,
@@ -434,6 +481,24 @@ timer_inventory! {
         duration: "payload retry policy", arm: "transient peer send fails",
         success: "backoff deadline", interrupt: "send future cancellation",
         expiry: "retry send", reset: "successful send or new request", external: false
+    },
+    RTC_PINNED_SEND_DEADLINE => {
+        id: "rtc.pinned_send_deadline", owner: "rtc", category: FailureDeadline,
+        duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",
+        success: "operation completed", interrupt: "caller or channel cancelled",
+        expiry: "recheck authorization or reject the operation", reset: "fresh authorization only", external: false
+    },
+    PEER_RPC_AUTHORIZATION_EXPIRY => {
+        id: "peer.rpc.authorization_expiry", owner: "peer_gate", category: FailureDeadline,
+        duration: "until the existing authorization expires", arm: "renewal requested",
+        success: "fresh verified authorization", interrupt: "call terminated",
+        expiry: "fail the pending request", reset: "verified reauthorization only", external: false
+    },
+    RELAY_PIN_EXPIRY => {
+        id: "relay.rpc.pin_expiry", owner: "relay", category: FailureDeadline,
+        duration: "remaining authenticated authorization lifetime", arm: "relay send pending",
+        success: "relay write complete", interrupt: "channel retired",
+        expiry: "cancel pinned send", reset: "new authorized operation", external: false
     },
     PEER_REQUEST_DEADLINE => {
         id: "outbound.peer.request", owner: "peer_gate", category: FailureDeadline,

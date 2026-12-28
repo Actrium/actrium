@@ -11,10 +11,11 @@ struct RealmDiscoveryTests {
     @Test func listsRealmTabsAcrossWindowsAndRejectsClosedSources() async throws {
         let firstWindow = BrowserViewModel()
         let secondWindow = BrowserViewModel()
-        let discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
+        var discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
         let firstSource = Tab(title: "First Front")
         let secondSource = Tab(title: "Second Front")
         let closedSource = Tab(title: "Closed Front")
+        discovery.url = URL(string: "about:actr-discovery/\(secondSource.id)")
         firstWindow.tabs = [discovery, firstSource, Tab(title: "Unbound")]
         secondWindow.tabs = [secondSource]
 
@@ -30,6 +31,7 @@ struct RealmDiscoveryTests {
         #expect(sources.map(\.title) == ["First Front", "Second Front"])
         #expect(sources.map(\.realm) == ["demo@example.test", "demo@example.test"])
 
+        #expect(sources.map(\.initialSource) == [false, true])
         secondWindow.tabs = []
         let second = try #require(sources.first(where: { $0.tabId == secondSource.id }))
         let selection = try await send(
@@ -208,6 +210,7 @@ struct RealmDiscoveryTests {
         let snapshot = result.snapshot
         let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
         #expect(snapshot.app?.displayName == profile.displayName)
+        #expect(snapshot.app?.applicationTemplateId == profile.applicationTemplateId)
         #expect(snapshot.app?.providerId == profile.providerId)
         #expect(snapshot.app?.profileSequence == String(profile.sequence))
         #expect(snapshot.app?.verifierUrl == profile.verifier?.url)
@@ -231,11 +234,11 @@ struct RealmDiscoveryTests {
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
     }
 
-    @Test func bindingLookupFallsBackOnlyWhenUnsupported() async throws {
+    @Test func topologyIncludesIndirectInstancesWithOrWithoutVerifier() async throws {
         let realm = "demo@example.test"
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
-            policyDigest: String(repeating: "22", count: 32)
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
         )
         for configured in [false, true] {
             let lookup = FrontLookup(realm: realm)
@@ -245,31 +248,14 @@ struct RealmDiscoveryTests {
                 RealmServiceBinding.DiscoveryConnection(
                     front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
                     kind: .rpc, prepareService: { _ in }, lookup: { try await lookup.discover($0) },
-                    lookupBinding: { type in
-                        switch type.name {
-                        case "worker": return []
-                        case "nested": throw ActrError.NotImplemented(msg: "PROFILE_BINDING_UNSUPPORTED")
-                        case "cache": throw ActrError.NotFound(msg: "VERIFIER_NOT_CONFIGURED")
-                        case "blocked": throw ActrError.Unavailable(msg: "VERIFIER_UNAVAILABLE")
-                        default: throw ActrError.PermissionDenied(msg: "unexpected indirect lookup")
-                        }
-                    }, validate: {}
+                    validate: {}
                 )
             }
             let rows = Dictionary(uniqueKeysWithValues: result.snapshot.instances.map { ($0.actrType, $0) })
             let requests = await lookup.requests.sorted()
             #expect(rows["example.test/nested@1.0.0"]?.actrIds == ["2c.\(realm)"])
             #expect(rows["example.test/nested@1.0.0"]?.managedBinding != true)
-            if configured {
-                #expect(requests == ["front", "nested", "service"])
-                #expect(rows["example.test/worker@1.0.0"]?.actrIds == [])
-                #expect(rows["example.test/worker@1.0.0"]?.managedBinding == true)
-                #expect(rows["example.test/cache@1.0.0"]?.managedBinding == true)
-                #expect(rows["example.test/cache@1.0.0"]?.errorMessage == nil)
-                #expect(rows["example.test/blocked@1.0.0"]?.errorMessage == "Managed binding lookup unavailable")
-            } else {
-                #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
-            }
+            #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
         }
     }
 
@@ -406,7 +392,7 @@ struct RealmDiscoveryTests {
         let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
-            policyDigest: String(repeating: "22", count: 32)
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
         )
         func connection(sequence: UInt64, verifier: RealmVerifierInfo?) throws -> RealmServiceBinding.Connection {
             try RealmServiceBinding.Connection(
@@ -443,10 +429,13 @@ struct RealmDiscoveryTests {
         )
     }
 
-    private func package(_ reference: String, dependencies: [RealmDependencyInfo] = []) -> RealmPackageInfo {
+    private func package(
+        _ reference: String, dependencies: [RealmDependencyInfo] = [], displayName: String? = nil
+    ) -> RealmPackageInfo {
         RealmPackageInfo(
             reference: reference, href: "https://example.test/\(reference).actr",
-            sha256: "", actrType: "example.test/\(reference)@1.0.0", dependencies: dependencies, localPath: nil
+            sha256: "", actrType: "example.test/\(reference)@1.0.0", displayName: displayName,
+            dependencies: dependencies, localPath: nil
         )
     }
 }

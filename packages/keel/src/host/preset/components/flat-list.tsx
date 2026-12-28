@@ -16,6 +16,7 @@ export interface FlatListProps<T = unknown> {
   style?: ViewStyle;
   contentContainerStyle?: ViewStyle;
   horizontal?: boolean;
+  scrollEnabled?: boolean;
   numColumns?: number;
   initialNumToRender?: number;
   maxToRenderPerBatch?: number;
@@ -45,6 +46,7 @@ function FlatListInner<T = unknown>(
     style,
     contentContainerStyle,
     horizontal,
+    scrollEnabled,
     numColumns,
     initialNumToRender,
     maxToRenderPerBatch,
@@ -78,6 +80,7 @@ function FlatListInner<T = unknown>(
       style={style}
       contentContainerStyle={contentContainerStyle}
       horizontal={horizontal}
+      scrollEnabled={scrollEnabled}
       numColumns={numColumns}
       initialNumToRender={initialNumToRender}
       maxToRenderPerBatch={maxToRenderPerBatch}

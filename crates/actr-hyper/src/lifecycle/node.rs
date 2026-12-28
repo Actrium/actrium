@@ -458,15 +458,15 @@ async fn send_on_ingress_channel(
     caller: &ActrId,
     envelope: RpcEnvelope,
     ingress: &VerifiedPeerContext,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) -> ActrResult<()> {
-    if let Some(manager) = rtc_route
+    if pin.is_none_or(|_| ingress.transport_kind == "webrtc")
+        && let Some(manager) = rtc_route
         && let Some(handle) = manager.get_controller(caller).await
         && let generation = handle.snapshot().pc_generation
         && handle
             .secure_cell_for(generation)
-            .verified_peer()
-            .as_deref()
-            == Some(ingress)
+            .accepts_pinned_channel(ingress)
     {
         // The receive lane may deliver a request before the controller
         // publishes sendability for that generation.
@@ -479,33 +479,54 @@ async fn send_on_ingress_channel(
         .await
         .is_ok_and(|snapshot| snapshot.is_ok_and(|snapshot| snapshot.pc_generation == generation));
         if !ready
-            || handle
+            || !handle
                 .secure_cell_for(generation)
-                .verified_peer()
-                .as_deref()
-                != Some(ingress)
+                .accepts_pinned_channel(ingress)
         {
             return Err(ActrError::Unavailable(
                 "the request's verified WebRTC channel is no longer sendable".into(),
             ));
         }
-        return handle
-            .send_with_progress(
-                crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
-                generation,
-                Bytes::from(envelope.encode_to_vec()),
-                false,
-            )
-            .await
+        let payload = Bytes::from(envelope.encode_to_vec());
+        let attempt = if let Some(pin) = pin {
+            handle
+                .send_pinned_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                    pin,
+                )
+                .await
+        } else {
+            handle
+                .send_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                )
+                .await
+        };
+        return attempt
             .result
             .map_err(|error| ActrError::Unavailable(error.to_string()));
     }
-    if let Some(gate) = ws_gate
-        && gate
-            .send_response_on_channel(caller, envelope, Some(ingress))
-            .await?
-    {
-        return Ok(());
+    if let Some(gate) = ws_gate {
+        let sent = match pin {
+            Some(pin) if ingress.transport_kind == "relay" => {
+                gate.send_response_on_pinned_channel(caller, envelope, pin)
+                    .await?
+            }
+            Some(_) => false,
+            None => {
+                gate.send_response_on_channel(caller, envelope, Some(ingress))
+                    .await?
+            }
+        };
+        if sent {
+            return Ok(());
+        }
     }
     Err(ActrError::Unavailable(
         "the request's verified Actr channel has retired".into(),
@@ -513,7 +534,9 @@ async fn send_on_ingress_channel(
 }
 
 /// Reply on the authenticated ingress generation for session RPCs.
-/// Ordinary RPCs use ready direct RTC, then the accepted relay, then other ready RTC.
+/// Ordinary RPCs use ready classified (direct or TURN) RTC, then the accepted
+/// relay, then other ready RTC.
+#[allow(clippy::too_many_arguments)]
 async fn send_envelope_to_caller(
     ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
     rtc_route: &RtcResponseRoute,
@@ -522,10 +545,16 @@ async fn send_envelope_to_caller(
     request_id: &str,
     route_key: &str,
     ingress: Option<&VerifiedPeerContext>,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) {
+    if pin.is_some() && ingress.is_none() {
+        tracing::warn!(%request_id, %route_key, "pinned response has no ingress channel");
+        return;
+    }
     if let Some(ingress) = ingress {
         if let Err(error) =
-            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress).await
+            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress, pin)
+                .await
         {
             tracing::warn!(%request_id, %route_key, %error, "session response could not be sent on its ingress channel");
         }
@@ -547,21 +576,29 @@ async fn send_envelope_to_caller(
         "response send attempted: routing guest response back to caller"
     );
     // Promote responses too: retaining the relay receive path must not pin
-    // every reply to WSS after direct ICE becomes usable.
-    let direct = if let Some(manager) = rtc_route {
+    // every reply to WSS once a classified (direct or TURN) ICE pair is
+    // usable, since the relay socket rotates before each certificate expiry.
+    let classified_rtc = if let Some(manager) = rtc_route {
         manager.get_controller(caller).await.and_then(|handle| {
             let snapshot = handle.snapshot();
             let generation = snapshot.pc_generation;
             (snapshot.sendable
-                && snapshot.network_path == crate::wire::webrtc::rtc::status::NetworkPath::Direct
+                && snapshot.network_path.outranks_wss_relay()
                 && handle.secure_cell_for(generation).is_io_sendable())
-            .then_some((handle, generation))
+            .then_some((handle, generation, snapshot.network_path))
         })
     } else {
         None
     };
-    let direct_send = direct.map(|(handle, generation)| {
+    let direct_send = classified_rtc.map(|(handle, generation, network_path)| {
         let payload = Bytes::from(response_envelope.encode_to_vec());
+        tracing::debug!(
+            target: "actr_response_send",
+            request_id = %request_id,
+            target_actr = %caller,
+            ?network_path,
+            "attempting response send over classified WebRTC lane"
+        );
         async move {
             handle
                 .send_with_progress(
@@ -738,7 +775,7 @@ where
                     target: "actr_response_send",
                     request_id = %request_id,
                     target_actr = %caller,
-                    "response send succeeded via direct RTC reliable lane"
+                    "response send succeeded via WebRTC reliable lane"
                 );
                 return true;
             }
@@ -751,7 +788,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response failed before submission; falling back to relay"
+                    "WebRTC response failed before submission; falling back to relay"
                 );
             }
             Err(error) => {
@@ -760,7 +797,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response submission failed; delivery may be uncertain"
+                    "WebRTC response submission failed; delivery may be uncertain"
                 );
                 return true;
             }
@@ -840,6 +877,7 @@ pub(crate) async fn mailbox_send_reply(
 ) {
     let finish_metadata = metadata.clone();
     let _ = &span; // consumed only under the opentelemetry feature
+    let ingress = reply_channel.as_deref();
     match result {
         Ok(response_bytes) => match caller {
             Ok(caller) if expects_response => {
@@ -880,7 +918,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 )
                 .instrument(span);
                 #[cfg(not(feature = "opentelemetry"))]
@@ -891,7 +930,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 );
                 send_fut.await;
             }
@@ -958,7 +998,8 @@ pub(crate) async fn mailbox_send_reply(
                     error_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 )
                 .await;
             }
@@ -1293,8 +1334,12 @@ pub(crate) struct Inner {
 
     /// Whether `start()` spawns the membership controller for on-demand
     /// credential recovery. Resolved from the private runtime configuration at
-    /// construction. The default `false` preserves the legacy lifecycle.
+    /// construction (enabled by default).
     pub(crate) membership_controller_enabled: bool,
+
+    /// Grace window before an ordinary signaling disconnect flips reachability
+    /// health to `Unhealthy`.
+    pub(crate) reachability_disconnect_grace: Duration,
 }
 
 /// Credential state for shared access between tasks
@@ -2711,7 +2756,7 @@ impl Inner {
             request_id: envelope.request_id.clone(),
             is_tell,
         };
-        let outcome = self.dedup_state.lock().await.check_or_mark(&dedup_key);
+        let outcome = self.dedup_state.lock().await.check_bound(&dedup_key, None);
         match outcome {
             DedupOutcome::Fresh => {} // proceed normally
             DedupOutcome::InFlight(waiter) => {
@@ -2730,14 +2775,17 @@ impl Inner {
                 );
                 let timeout = Self::duplicate_wait_timeout(envelope.timeout_ms);
                 return Box::pin(async move {
-                    let result = Self::wait_for_inflight_duplicate(waiter, timeout).await;
+                    let result = match Self::wait_for_inflight_duplicate(waiter, timeout).await {
+                        Ok(result) => result,
+                        Err(error) => return IncomingOutcome::Replied(Err(error)),
+                    };
                     if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                         return IncomingOutcome::Replied(Err(ActrError::TimedOut));
                     }
                     if let Err(error) = authorize_inbound() {
                         return IncomingOutcome::Replied(Err(error));
                     }
-                    IncomingOutcome::Replied(result)
+                    IncomingOutcome::Replied(Ok(result))
                 });
             }
             DedupOutcome::Duplicate(cached) => {
@@ -2806,7 +2854,7 @@ impl Inner {
                 .map(|scope| crate::lifecycle::dedup::scoped_reply_deadline(scope.deadline())),
             None => arrival_reply_deadline,
         };
-
+        ctx.reply_deadline = reply_deadline;
         // RFC-0323: query the route's ReplyMode. Linked Rust dispatchers carry
         // the generated route match. Foreign linked workloads and Component
         // Model packages use an explicit host delivery boundary: generated
@@ -3391,6 +3439,7 @@ impl Inner {
             mailbox_backpressure_threshold,
             credential_expiry_warning,
             membership_controller_enabled,
+            reachability_disconnect_grace: Duration::from_secs(60),
         })
     }
 
@@ -3563,6 +3612,14 @@ impl Inner {
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
+        let verifier_client = self
+            .config
+            .verifier
+            .clone()
+            .map(crate::verifier::Client::new)
+            .transpose()
+            .map_err(|e| ActrError::Unavailable(format!("invalid Verifier config: {e}")))?
+            .map(Arc::new);
         tracing::info!("🚀 Starting ActrNode");
         tracing::info!("Actr Rust version: {}", env!("CARGO_PKG_VERSION"));
 
@@ -3751,6 +3808,9 @@ impl Inner {
         let node_hook_callback: Option<crate::wire::webrtc::HookCallback>;
         let session_state: SessionState;
         let credential_manager: CredentialManager;
+        let reachability_health_rx: tokio::sync::watch::Receiver<
+            crate::lifecycle::ReachabilityHealth,
+        >;
         // Set when the membership controller is enabled; handed to the heartbeat
         // task so credential events report to the owner instead of triggering
         // the legacy fire-and-forget renewal directly.
@@ -4346,10 +4406,11 @@ impl Inner {
                     self.shutdown_token.clone(),
                 );
 
-                // Install the two typed channels on the signaling client.
+                // Install the two typed channels on the signaling and relay clients.
                 self.signaling_client
                     .install_membership(handle.clone())
                     .await;
+                relay_client.install_membership(handle.clone());
 
                 pending_membership_controller = Some(controller);
                 membership_handle = Some(handle);
@@ -4388,6 +4449,14 @@ impl Inner {
                 ));
                 tracing::info!("✅ Membership controller spawned (credential owner online)");
             }
+
+            task_handles.push(tokio::spawn(
+                crate::lifecycle::credential_manager::proactive_renewal_task(
+                    credential_manager.clone(),
+                    membership_handle.clone(),
+                    self.shutdown_token.clone(),
+                ),
+            ));
 
             // If the initial handshake was answered with a typed auth verdict,
             // hand it to the freshly-spawned controller now. This routes the
@@ -4529,6 +4598,18 @@ impl Inner {
                     .network_event_internal
                     .take()
                     .expect("always-on recovery supervisor channel missing at start");
+                let signaling_park_rx = internal_channel.subscribe_signaling_park();
+                let (health_rx, health_handle) =
+                    crate::lifecycle::health::spawn_reachability_health_monitor(
+                        self.signaling_client.clone(),
+                        session_state.clone(),
+                        signaling_park_rx,
+                        self.reachability_disconnect_grace,
+                        self.shutdown_token.clone(),
+                    )
+                    .await;
+                reachability_health_rx = health_rx;
+                task_handles.push(health_handle);
                 let network_event_handle = tokio::spawn(async move {
                     crate::lifecycle::network_event::run_network_event_reconciler_with_channel_and_rtc_recovery(
                         event_rx,
@@ -5717,6 +5798,7 @@ impl Inner {
             bootstrap_ctx_builder,
             credential_state,
             session_state: Some(session_state),
+            reachability_health_rx,
             shutdown_token,
             #[cfg(feature = "wasm-engine")]
             wasm_recovery_failed,
@@ -5729,7 +5811,13 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
-            verifier: std::sync::OnceLock::new(),
+            verifier: {
+                let lock = std::sync::OnceLock::new();
+                if let Some(client) = verifier_client {
+                    let _ = lock.set(client);
+                }
+                lock
+            },
             peer_runtime,
         });
 

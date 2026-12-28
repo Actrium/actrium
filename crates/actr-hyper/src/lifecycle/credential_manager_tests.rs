@@ -57,6 +57,449 @@ fn credential_for_actr(actr_id: &ActrId, key_id: u32, expires_at: u64) -> AIdCre
     }
 }
 
+#[test]
+fn proactive_schedule_uses_the_earliest_signed_or_token_expiry() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let actr_id = actr(1);
+    let mut snapshot = SessionSnapshot::empty_with_id(actr_id.clone(), 1);
+    snapshot.credential = credential_for_actr(&actr_id, 1, 1_000_000 + 86_400);
+    snapshot.credential_expires_at.seconds = 1_000_000 + 86_400;
+    snapshot.renewal_token = Bytes::from_static(b"valid-token");
+    snapshot.renewal_token_expires_at.seconds = 1_000_000 + 86_400;
+    let deadline = proactive_deadline(&snapshot).unwrap();
+    assert_eq!(
+        proactive_delay(deadline, now),
+        Some(Duration::from_secs(82_800))
+    );
+
+    snapshot.renewal_token_expires_at.seconds = 1_000_000 + 8;
+    let deadline = proactive_deadline(&snapshot).unwrap();
+    assert_eq!(proactive_delay(deadline, now), Some(Duration::from_secs(6)));
+    assert_eq!(
+        proactive_delay(deadline, now + Duration::from_secs(8)),
+        None
+    );
+
+    snapshot.renewal_token_expires_at.seconds = 1_000_000 + 100;
+    snapshot.credential = credential_for_actr(&actr_id, 2, 1_000_000 + 4);
+    assert_eq!(
+        proactive_delay(proactive_deadline(&snapshot).unwrap(), now),
+        Some(Duration::from_secs(3))
+    );
+
+    snapshot.renewal_token = Bytes::new();
+    assert!(proactive_deadline(&snapshot).is_none());
+}
+
+#[test]
+fn proactive_retries_are_bounded_by_the_remaining_lifetime() {
+    assert_eq!(
+        proactive_retry_delay(Duration::from_secs(60), 0),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        proactive_retry_delay(Duration::from_secs(3), 4),
+        Some(Duration::from_millis(1500))
+    );
+    assert!(proactive_retry_delay(Duration::from_millis(100), 0).is_none());
+}
+
+fn short_lived_session(actr_id: &ActrId) -> SessionState {
+    let expiry = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 4) as i64;
+    let mut snapshot = SessionSnapshot::empty_with_id(actr_id.clone(), 1);
+    snapshot.credential = credential_for_actr(actr_id, 1, expiry as u64);
+    snapshot.credential_expires_at.seconds = expiry;
+    snapshot.renewal_token = Bytes::from(vec![1; 32]);
+    snapshot.renewal_token_expires_at.seconds = expiry;
+    SessionState::new(snapshot)
+}
+
+#[tokio::test]
+async fn proactive_scheduler_rotates_multiple_short_lived_credentials_on_both_paths() {
+    for enable_membership in [false, true] {
+        let actr_id = actr(1);
+        let session = short_lived_session(&actr_id);
+        let mut changes = session.subscribe_credentials();
+        let mut server = mockito::Server::new_async().await;
+        let manager = CredentialManager::new(
+            session.clone(),
+            RegistrationContext::linked_for_test(RegisterRequest {
+                actr_type: test_actr_type(),
+                realm: actr_id.realm.clone(),
+                ..Default::default()
+            }),
+            server.url(),
+            None,
+        );
+        let shutdown = CancellationToken::new();
+        let (membership, controller_task) = if enable_membership {
+            let (controller, handle) = super::super::membership::MembershipController::new(
+                manager.clone(),
+                manager.published_credential().await,
+                Arc::new(|_| {}),
+                shutdown.clone(),
+            );
+            (Some(handle), Some(tokio::spawn(controller.run())))
+        } else {
+            (None, None)
+        };
+        let mut task = None;
+        for key_id in 2..=4 {
+            let expires = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 5;
+            let mut ok = register_ok(1, key_id);
+            ok.credential = credential_for_actr(&actr_id, key_id, expires);
+            ok.credential_expires_at.as_mut().unwrap().seconds = expires as i64;
+            ok.renewal_token = Some(Bytes::from(vec![key_id as u8; 32]));
+            ok.renewal_token_expires_at.as_mut().unwrap().seconds = expires as i64;
+            let response = RenewCredentialResponse {
+                result: Some(renew_credential_response::Result::Success(ok)),
+            };
+            let mock = server
+                .mock("POST", "/renew")
+                .with_status(200)
+                .with_header("content-type", "application/x-protobuf")
+                .with_body(response.encode_to_vec())
+                .expect(1)
+                .create_async()
+                .await;
+            if task.is_none() {
+                task = Some(tokio::spawn(proactive_renewal_task(
+                    manager.clone(),
+                    membership.clone(),
+                    shutdown.clone(),
+                )));
+            }
+            tokio::time::timeout(Duration::from_secs(8), changes.changed())
+                .await
+                .expect("proactive rotation timed out")
+                .unwrap();
+            let current = session.snapshot().await;
+            assert_eq!(current.credential.key_id, key_id);
+            assert_eq!(current.renewal_token, Bytes::from(vec![key_id as u8; 32]));
+            if let Some(membership) = &membership {
+                let mut published = membership.credential_rx();
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    loop {
+                        if published.borrow().credential.key_id == key_id {
+                            break;
+                        }
+                        published.changed().await.unwrap();
+                    }
+                })
+                .await
+                .expect("rotated signed credential was not published");
+            }
+            mock.assert_async().await;
+            mock.remove_async().await;
+        }
+        shutdown.cancel();
+        task.unwrap().await.unwrap();
+        if let Some(controller_task) = controller_task {
+            controller_task.await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn proactive_rejected_token_never_rebinds_or_replaces_the_credential() {
+    let actr_id = actr(1);
+    let session = short_lived_session(&actr_id);
+    let mut server = mockito::Server::new_async().await;
+    let renew = server
+        .mock("POST", "/renew")
+        .with_status(401)
+        .expect(1)
+        .create_async()
+        .await;
+    let register = server
+        .mock("POST", "/register")
+        .expect(0)
+        .create_async()
+        .await;
+    let reissue = server
+        .mock("POST", "/reissue")
+        .expect(0)
+        .create_async()
+        .await;
+    let manager = CredentialManager::new(
+        session.clone(),
+        RegistrationContext::linked_for_test(RegisterRequest {
+            actr_type: test_actr_type(),
+            realm: actr_id.realm.clone(),
+            ..Default::default()
+        }),
+        server.url(),
+        None,
+    );
+    assert!(matches!(
+        manager.proactive_renewal().await,
+        ReacquireOutcome::Deferred(_)
+    ));
+    let current = session.snapshot().await;
+    assert_eq!(current.credential.key_id, 1);
+    assert_eq!(current.renewal_token, Bytes::from(vec![1; 32]));
+    renew.assert_async().await;
+    register.assert_async().await;
+    reissue.assert_async().await;
+}
+
+#[tokio::test]
+async fn proactive_rejects_a_reused_token_with_changed_expiry() {
+    let actr_id = actr(1);
+    let session = short_lived_session(&actr_id);
+    let mut server = mockito::Server::new_async().await;
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    let mut ok = register_ok(1, 2);
+    ok.credential = credential_for_actr(&actr_id, 2, expires);
+    ok.credential_expires_at.as_mut().unwrap().seconds = expires as i64;
+    ok.renewal_token = Some(Bytes::from(vec![1; 32]));
+    ok.renewal_token_expires_at.as_mut().unwrap().seconds = expires as i64;
+    let response = RenewCredentialResponse {
+        result: Some(renew_credential_response::Result::Success(ok)),
+    };
+    let renew = server
+        .mock("POST", "/renew")
+        .with_status(200)
+        .with_body(response.encode_to_vec())
+        .expect(1)
+        .create_async()
+        .await;
+    let manager = CredentialManager::new(
+        session.clone(),
+        RegistrationContext::linked_for_test(RegisterRequest {
+            actr_type: test_actr_type(),
+            realm: actr_id.realm.clone(),
+            ..Default::default()
+        }),
+        server.url(),
+        None,
+    );
+    assert!(matches!(
+        manager.proactive_renewal().await,
+        ReacquireOutcome::Deferred(_)
+    ));
+    let current = session.snapshot().await;
+    assert_eq!(current.credential.key_id, 1);
+    assert_eq!(current.renewal_token, Bytes::from(vec![1; 32]));
+    renew.assert_async().await;
+}
+
+#[tokio::test]
+async fn proactive_accepts_fresh_token_outside_issuer_rotation_window() {
+    for token_expires_first in [false, true] {
+        let actr_id = actr(1);
+        let mut initial = short_lived_session(&actr_id).snapshot().await;
+        if token_expires_first {
+            initial.credential_expires_at.seconds += 100;
+            initial.credential =
+                credential_for_actr(&actr_id, 1, initial.credential_expires_at.seconds as u64);
+        } else {
+            initial.renewal_token_expires_at.seconds += 100;
+        }
+        let session = SessionState::new(initial.clone());
+        let mut server = mockito::Server::new_async().await;
+        let mut ok = register_ok(1, 2);
+        let expires = initial.credential_expires_at.seconds + 60;
+        ok.credential = credential_for_actr(&actr_id, 2, expires as u64);
+        ok.credential_expires_at.as_mut().unwrap().seconds = expires;
+        ok.renewal_token = Some(initial.renewal_token.clone());
+        ok.renewal_token_expires_at = Some(initial.renewal_token_expires_at);
+        let response = RenewCredentialResponse {
+            result: Some(renew_credential_response::Result::Success(ok)),
+        };
+        let renew = server
+            .mock("POST", "/renew")
+            .with_status(200)
+            .with_body(response.encode_to_vec())
+            .expect(1)
+            .create_async()
+            .await;
+        let manager = CredentialManager::new(
+            session.clone(),
+            RegistrationContext::linked_for_test(RegisterRequest {
+                actr_type: test_actr_type(),
+                realm: actr_id.realm.clone(),
+                ..Default::default()
+            }),
+            server.url(),
+            None,
+        );
+        assert!(matches!(
+            manager.proactive_renewal().await,
+            ReacquireOutcome::Renewed(_)
+        ));
+        let current = session.snapshot().await;
+        assert_eq!(current.credential.key_id, 2);
+        assert_eq!(current.renewal_token, initial.renewal_token);
+        assert_eq!(
+            current.renewal_token_expires_at,
+            initial.renewal_token_expires_at
+        );
+        renew.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn proactive_does_not_send_after_signed_identity_expiry() {
+    let actr_id = actr(1);
+    let mut snapshot = short_lived_session(&actr_id).snapshot().await;
+    let expired = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 1;
+    snapshot.credential = credential_for_actr(&actr_id, 1, expired);
+    let session = SessionState::new(snapshot);
+    let mut server = mockito::Server::new_async().await;
+    let renew = server.mock("POST", "/renew").expect(0).create_async().await;
+    let manager = CredentialManager::new(
+        session,
+        RegistrationContext::linked_for_test(RegisterRequest {
+            actr_type: test_actr_type(),
+            realm: actr_id.realm.clone(),
+            ..Default::default()
+        }),
+        server.url(),
+        None,
+    );
+    assert!(matches!(
+        manager.proactive_renewal().await,
+        ReacquireOutcome::Deferred(_)
+    ));
+    renew.assert_async().await;
+}
+
+#[tokio::test]
+async fn proactive_timeout_cancels_the_pending_http_request() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut bytes = [0u8; 4096];
+        assert!(connection.read(&mut bytes).await.unwrap() > 0);
+        seen_tx.send(()).unwrap();
+        loop {
+            match connection.read(&mut bytes).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    });
+    let actr_id = actr(1);
+    let state = short_lived_session(&actr_id);
+    let manager = CredentialManager::new(
+        state.clone(),
+        RegistrationContext::linked_for_test(RegisterRequest {
+            actr_type: test_actr_type(),
+            realm: actr_id.realm.clone(),
+            ..Default::default()
+        }),
+        format!("http://{address}"),
+        None,
+    );
+    let attempt = tokio::spawn(async move { manager.proactive_renewal().await });
+    tokio::time::timeout(Duration::from_secs(3), seen_rx)
+        .await
+        .expect("issuer request was not sent")
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(4), attempt)
+        .await
+        .expect("proactive attempt exceeded its budget")
+        .unwrap();
+    assert!(matches!(outcome, ReacquireOutcome::Deferred(_)));
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("timed-out HTTP request remained connected")
+        .unwrap();
+    assert_eq!(state.snapshot().await.credential.key_id, 1);
+}
+
+#[tokio::test]
+async fn proactive_retry_reuses_the_original_idempotent_request() {
+    let actr_id = actr(1);
+    let state = short_lived_session(&actr_id);
+    let mut server = mockito::Server::new_async().await;
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = requests.clone();
+    let unavailable = server
+        .mock("POST", "/renew")
+        .match_request(move |request| {
+            seen.lock().unwrap().push(request.body().unwrap().clone());
+            true
+        })
+        .with_status(503)
+        .expect(1)
+        .create_async()
+        .await;
+    let manager = CredentialManager::new(
+        state.clone(),
+        RegistrationContext::linked_for_test(RegisterRequest {
+            actr_type: test_actr_type(),
+            realm: actr_id.realm.clone(),
+            ..Default::default()
+        }),
+        server.url(),
+        None,
+    );
+    assert!(matches!(
+        manager.proactive_renewal().await,
+        ReacquireOutcome::Deferred(_)
+    ));
+    unavailable.assert_async().await;
+    unavailable.remove_async().await;
+
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    let mut ok = register_ok(1, 2);
+    ok.credential = credential_for_actr(&actr_id, 2, expires);
+    ok.credential_expires_at.as_mut().unwrap().seconds = expires as i64;
+    ok.renewal_token = Some(Bytes::from(vec![2; 32]));
+    ok.renewal_token_expires_at.as_mut().unwrap().seconds = expires as i64;
+    let response = RenewCredentialResponse {
+        result: Some(renew_credential_response::Result::Success(ok)),
+    };
+    let seen = requests.clone();
+    let recovered = server
+        .mock("POST", "/renew")
+        .match_request(move |request| {
+            seen.lock().unwrap().push(request.body().unwrap().clone());
+            true
+        })
+        .with_status(200)
+        .with_body(response.encode_to_vec())
+        .expect(1)
+        .create_async()
+        .await;
+    assert!(matches!(
+        manager.proactive_renewal().await,
+        ReacquireOutcome::Renewed(_)
+    ));
+    recovered.assert_async().await;
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+    }
+    assert_eq!(state.snapshot().await.credential.key_id, 2);
+}
+
 fn register_ok(serial: u64, key_id: u32) -> register_response::RegisterOk {
     register_response::RegisterOk {
         actr_id: actr(serial),
@@ -1131,4 +1574,155 @@ async fn reissue_attempt_body_survives_outer_recovery_rounds() {
         .await
         .expect("matching outer retry should be retained");
     assert_eq!(retry, request, "outer retry must reuse the exact body");
+}
+
+#[tokio::test(start_paused = true)]
+async fn post_expiry_proactive_scheduler_honors_retry_after_on_both_paths() {
+    for enable_membership in [false, true] {
+        let actr_id = actr(1);
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let expired_secs = now_secs - 5;
+        let future_secs = now_secs + 3600;
+
+        let mut initial = SessionSnapshot::empty_with_id(actr_id.clone(), 1);
+        initial.credential = credential_for_actr(&actr_id, 1, expired_secs as u64);
+        initial.credential_expires_at.seconds = expired_secs;
+        initial.renewal_token = Bytes::from(vec![1; 32]);
+        initial.renewal_token_expires_at.seconds = future_secs;
+        let session = SessionState::new(initial);
+        let mut changes = session.subscribe_credentials();
+
+        let mut server = mockito::Server::new_async().await;
+        let renew_hits = Arc::new(AtomicU32::new(0));
+        let hits_429 = renew_hits.clone();
+        let rate_limited = server
+            .mock("POST", "/renew")
+            .match_request(move |_| {
+                hits_429.fetch_add(1, AtomicOrdering::SeqCst);
+                true
+            })
+            .with_status(429)
+            .with_header("retry-after", "30")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let manager = CredentialManager::new(
+            session.clone(),
+            RegistrationContext::linked_for_test(RegisterRequest {
+                actr_type: test_actr_type(),
+                realm: actr_id.realm.clone(),
+                ..Default::default()
+            }),
+            server.url(),
+            None,
+        );
+        let shutdown = CancellationToken::new();
+        let (membership, controller_task) = if enable_membership {
+            let (controller, handle) = super::super::membership::MembershipController::new(
+                manager.clone(),
+                manager.published_credential().await,
+                Arc::new(|_| {}),
+                shutdown.clone(),
+            );
+            (Some(handle), Some(tokio::spawn(controller.run())))
+        } else {
+            (None, None)
+        };
+
+        let task = tokio::spawn(proactive_renewal_task(
+            manager.clone(),
+            membership.clone(),
+            shutdown.clone(),
+        ));
+
+        // Yield once so `proactive_renewal_task` arms its initial 100ms
+        // post-expiry timer at virtual t=0, then advance past 100ms and give
+        // loopback TCP I/O real wall-clock time without auto-advancing Tokio's
+        // paused virtual clock into reqwest's request timeout.
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(110)).await;
+        for _ in 0..1500 {
+            if manager.rate_limit_deadline().await.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            manager.rate_limit_deadline().await.is_some(),
+            "429 Retry-After should arm shared rate-limit deadline (enable_membership={enable_membership})"
+        );
+        rate_limited.assert_async().await;
+        rate_limited.remove_async().await;
+
+        let mut ok = register_ok(1, 9);
+        ok.credential = credential_for_actr(&actr_id, 9, (future_secs + 600) as u64);
+        ok.credential_expires_at.as_mut().unwrap().seconds = future_secs + 600;
+        ok.renewal_token = Some(Bytes::from(vec![9; 32]));
+        ok.renewal_token_expires_at.as_mut().unwrap().seconds = future_secs + 1200;
+        let response = RenewCredentialResponse {
+            result: Some(renew_credential_response::Result::Success(ok)),
+        };
+        let hits_200 = renew_hits.clone();
+        let recovered = server
+            .mock("POST", "/renew")
+            .match_request(move |_| {
+                hits_200.fetch_add(1, AtomicOrdering::SeqCst);
+                true
+            })
+            .with_status(200)
+            .with_header("content-type", "application/x-protobuf")
+            .with_body(response.encode_to_vec())
+            .expect(1)
+            .create_async()
+            .await;
+
+        // Advance 29s (< 30s Retry-After): must NOT hit `/renew` early.
+        tokio::time::advance(Duration::from_secs(29)).await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            renew_hits.load(AtomicOrdering::SeqCst),
+            1,
+            "post-expiry scheduler must not retry before 30s Retry-After elapses (enable_membership={enable_membership})"
+        );
+        assert_eq!(session.snapshot().await.credential.key_id, 1);
+
+        // Cross the 30s Retry-After boundary: renewal must now succeed.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..1500 {
+            if session.snapshot().await.credential.key_id == 9 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            tokio::task::yield_now().await;
+        }
+        changes.changed().await.unwrap();
+        assert_eq!(renew_hits.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(session.snapshot().await.credential.key_id, 9);
+        if let Some(membership) = &membership {
+            let published = membership.credential_rx();
+            for _ in 0..50 {
+                if published.borrow().credential.key_id == 9 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(published.borrow().credential.key_id, 9);
+        }
+        recovered.assert_async().await;
+
+        shutdown.cancel();
+        task.await.unwrap();
+        if let Some(controller_task) = controller_task {
+            controller_task.await.unwrap();
+        }
+    }
 }

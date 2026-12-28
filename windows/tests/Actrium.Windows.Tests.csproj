@@ -39,6 +39,7 @@
     <Compile Include="..\src\BrowserActrErrorPolicy.cs" Link="BrowserActrErrorPolicy.cs" />
     <Compile Include="..\src\BrowserScriptDialogPolicy.cs" Link="BrowserScriptDialogPolicy.cs" />
     <EmbeddedResource Include="..\..\packages\actrium\src\runtime-host\actr-error-copy.json" LogicalName="ActrErrorCopy.json" />
+    <EmbeddedResource Include="..\locales\zh-CN\strings.json" LogicalName="BrowserStrings.zh-CN.json" />
     <Compile Include="..\src\ActrRendererProtocol.cs" Link="ActrRendererProtocol.cs" />
     <Compile Include="..\src\ActrGuestPermissions.cs" Link="ActrGuestPermissions.cs" />
     <Compile Include="..\src\ActrFileReferences.cs" Link="ActrFileReferences.cs" />
@@ -87,6 +88,7 @@
     <Compile Include="..\src\BrowserTabOverviewPolicy.cs" Link="BrowserTabOverviewPolicy.cs" />
     <Compile Include="..\src\BrowserTheme.cs" Link="BrowserTheme.cs" />
     <Compile Include="..\src\BrowserThemeSelectionPolicy.cs" Link="BrowserThemeSelectionPolicy.cs" />
+    <Compile Include="..\src\TabSecurity.cs" Link="TabSecurity.cs" />
     <Compile Include="..\src\BrowserToolbarLayoutPolicy.cs" Link="BrowserToolbarLayoutPolicy.cs" />
     <Compile Include="..\src\BrowserWindowStateStore.cs" Link="BrowserWindowStateStore.cs" />
     <Compile Include="..\src\BrowserZoomPolicy.cs" Link="BrowserZoomPolicy.cs" />

@@ -3,7 +3,7 @@
 //! A signaling handshake can reject a credential before a heartbeat connection
 //! exists. The membership controller gives that socket path an on-demand route
 //! to the credential manager without turning heartbeat into a second socket
-//! driver or adding a background refresh scheduler.
+//! driver. Proactive requests use the same serialized publication path.
 //!
 //! The controller owns the credential publication channel. Each successful
 //! credential change advances a publication revision, including soft renewals;
@@ -45,6 +45,9 @@ pub(crate) enum MembershipResolution {
     /// Issuer was temporarily unavailable. The supervisor applies its normal
     /// reconnect backoff; a later auth rejection is a new on-demand trigger.
     Deferred,
+    /// Rate limited by Issuer; caller should wait at least the returned delay
+    /// outside `MembershipController` before retrying proactively.
+    DeferredAfter(std::time::Duration),
     /// The realm denied membership. No automatic re-probe is scheduled.
     Denied,
     /// The controller shut down before resolving the request.
@@ -54,6 +57,7 @@ pub(crate) enum MembershipResolution {
 struct MembershipReport {
     verdict: AuthVerdict,
     stale_revision: u64,
+    proactive: bool,
     resolution_tx: Option<oneshot::Sender<MembershipResolution>>,
 }
 
@@ -62,6 +66,7 @@ impl MembershipReport {
         Self {
             verdict,
             stale_revision,
+            proactive: false,
             resolution_tx: None,
         }
     }
@@ -75,6 +80,7 @@ impl MembershipReport {
             Self {
                 verdict,
                 stale_revision,
+                proactive: false,
                 resolution_tx: Some(resolution_tx),
             },
             resolution_rx,
@@ -132,12 +138,25 @@ impl MembershipHandle {
             .await
             .unwrap_or(MembershipResolution::Shutdown)
     }
+
+    pub(crate) async fn resolve_proactive(&self) -> MembershipResolution {
+        let (mut report, resolution_rx) =
+            MembershipReport::tracked(AuthVerdict::Rejected, self.current_revision());
+        report.proactive = true;
+        if self.report_tx.send(report).await.is_err() {
+            return MembershipResolution::Shutdown;
+        }
+        resolution_rx
+            .await
+            .unwrap_or(MembershipResolution::Shutdown)
+    }
 }
 
 /// Owns the credential and serializes on-demand re-acquire requests.
 pub struct MembershipController {
     engine: CredentialManager,
     credential_tx: watch::Sender<Arc<PublishedCredential>>,
+    credential_changes: watch::Receiver<()>,
     report_rx: mpsc::Receiver<MembershipReport>,
     /// Publish happens-before this supervisor fact, carrying the exact
     /// credential revision that became visible to socket consumers.
@@ -154,10 +173,12 @@ impl MembershipController {
     ) -> (Self, MembershipHandle) {
         let (credential_tx, credential_rx) = watch::channel(Arc::new(seed));
         let (report_tx, report_rx) = mpsc::channel(64);
+        let credential_changes = engine.session_state().subscribe_credentials();
         (
             Self {
                 engine,
                 credential_tx,
+                credential_changes,
                 report_rx,
                 wake_socket,
                 shutdown,
@@ -189,21 +210,42 @@ impl MembershipController {
 
     pub async fn run(mut self) {
         tracing::info!("membership controller loop started");
+        let mut credentials = self.credential_changes.clone();
+        let mut deferred_next: Option<MembershipReport> = None;
         loop {
-            let report = tokio::select! {
-                biased;
-                _ = self.shutdown.cancelled() => {
-                    tracing::info!("membership controller loop shutting down");
-                    return;
-                }
-                report = self.report_rx.recv() => match report {
-                    Some(report) => report,
-                    None => return,
+            let report = if let Some(next) = deferred_next.take() {
+                next
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = self.shutdown.cancelled() => {
+                        tracing::info!("membership controller loop shutting down");
+                        return;
+                    }
+                    changed = credentials.changed() => {
+                        if changed.is_err() { return; }
+                        let published = self.engine.published_credential().await;
+                        let current = self.credential_tx.borrow().clone();
+                        if published.actr_id != current.actr_id
+                            || published.credential != current.credential
+                            || published.credential_expires_at != current.credential_expires_at
+                            || published.turn_credential != current.turn_credential
+                        {
+                            self.publish_then_wake(published);
+                        }
+                        continue;
+                    }
+                    report = self.report_rx.recv() => match report {
+                        Some(report) => report,
+                        None => return,
+                    }
                 }
             };
 
             let current = self.current_revision();
-            if report.stale_revision < current {
+            if !matches!(report.verdict, AuthVerdict::RealmDenied)
+                && report.stale_revision < current
+            {
                 tracing::debug!(
                     stale_revision = report.stale_revision,
                     current_revision = current,
@@ -213,14 +255,84 @@ impl MembershipController {
                 continue;
             }
 
-            let resolution = match report.verdict {
-                AuthVerdict::RealmDenied => {
-                    self.mark_denied().await;
-                    MembershipResolution::Denied
+            let was_proactive = report.proactive;
+            let resolution = if was_proactive {
+                self.handle_proactive().await
+            } else {
+                match report.verdict {
+                    AuthVerdict::RealmDenied => {
+                        self.mark_denied().await;
+                        MembershipResolution::Denied
+                    }
+                    AuthVerdict::Rejected => self.handle_rejection(report.stale_revision).await,
                 }
-                AuthVerdict::Rejected => self.handle_rejection(report.stale_revision).await,
             };
+
+            // Coalesce reports that arrived concurrently while the single-flight
+            // Issuer round-trip was in progress so simultaneous heartbeat,
+            // signaling, and relay rejections do not fan out back-to-back calls.
+            let post_revision = self.current_revision();
+            while let Ok(queued) = self.report_rx.try_recv() {
+                if !queued.proactive && matches!(queued.verdict, AuthVerdict::RealmDenied) {
+                    self.mark_denied().await;
+                    queued.finish(MembershipResolution::Denied);
+                    continue;
+                }
+                if queued.stale_revision < post_revision {
+                    queued.finish(MembershipResolution::Superseded);
+                    continue;
+                }
+                if resolution != MembershipResolution::Published
+                    && (!was_proactive || queued.proactive)
+                {
+                    queued.finish(resolution);
+                } else {
+                    // Either `resolution == Published` and `queued` already
+                    // targets the newly published `post_revision` (so that
+                    // fresh revision itself was rejected and needs its own
+                    // recovery round), or a non-proactive `Rejected` arrived
+                    // during a failed proactive soft-renew (so `/reissue`
+                    // fallback must run immediately on the next iteration).
+                    deferred_next = Some(queued);
+                    break;
+                }
+            }
+
             report.finish(resolution);
+        }
+    }
+
+    async fn handle_proactive(&self) -> MembershipResolution {
+        if self.engine.phase().await == SessionPhase::RealmUnavailable {
+            return MembershipResolution::Denied;
+        }
+        let outcome = tokio::select! {
+            _ = self.shutdown.cancelled() => return MembershipResolution::Shutdown,
+            outcome = self.engine.proactive_renewal() => outcome,
+        };
+        match outcome {
+            ReacquireOutcome::Renewed(published) => {
+                self.publish_then_wake(published);
+                MembershipResolution::Published
+            }
+            ReacquireOutcome::Denied => {
+                self.mark_denied().await;
+                MembershipResolution::Denied
+            }
+            ReacquireOutcome::Deferred(reason) => {
+                tracing::warn!(%reason, "membership: proactive renewal deferred");
+                MembershipResolution::Deferred
+            }
+            ReacquireOutcome::RateLimited {
+                reason,
+                retry_after,
+            } => {
+                tracing::warn!(%reason, ?retry_after, "membership: proactive renewal rate limited");
+                retry_after.map_or(
+                    MembershipResolution::Deferred,
+                    MembershipResolution::DeferredAfter,
+                )
+            }
         }
     }
 
@@ -249,6 +361,20 @@ impl MembershipController {
                 );
                 MembershipResolution::Deferred
             }
+            ReacquireOutcome::RateLimited {
+                reason,
+                retry_after,
+            } => {
+                tracing::warn!(
+                    %reason,
+                    ?retry_after,
+                    "membership: on-demand re-acquire rate limited; awaiting another external trigger"
+                );
+                retry_after.map_or(
+                    MembershipResolution::Deferred,
+                    MembershipResolution::DeferredAfter,
+                )
+            }
         }
     }
 
@@ -262,8 +388,7 @@ impl MembershipController {
     }
 }
 
-/// Spawn only the on-demand coordinator. Credential expiry does not create a
-/// background refresh schedule; heartbeat/signaling warnings remain the trigger.
+/// Spawn the credential publication coordinator.
 pub fn spawn_membership_controller(
     controller: MembershipController,
 ) -> tokio::task::JoinHandle<()> {

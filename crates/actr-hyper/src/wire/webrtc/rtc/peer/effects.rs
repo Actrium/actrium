@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 
 use webrtc::data_channel::RTCDataChannelInit;
 use webrtc::error::Error as RtcError;
@@ -84,6 +85,26 @@ impl RealSessionOps {
     fn fingerprint(desc: &RTCSessionDescription) -> Result<String, RtcError> {
         actr_relay_security::dtls_fingerprint(&desc.sdp)
             .map_err(|err| RtcError::Other(err.to_string()))
+    }
+
+    /// Check the leaf certificate from the DTLS association carrying SCTP,
+    /// rather than treating the remote SDP alone as evidence of that peer.
+    fn verify_remote_certificate(expected: &str, certificates: &[Vec<u8>]) -> Result<(), RtcError> {
+        let certificate = certificates
+            .first()
+            .filter(|certificate| !certificate.is_empty())
+            .ok_or_else(|| RtcError::Other("WebRTC DTLS peer certificate missing".into()))?;
+        let fingerprint = Sha256::digest(certificate)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        if fingerprint != expected {
+            return Err(RtcError::Other(
+                "WebRTC DTLS peer certificate does not match SDP".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The underlying real connection (used for data-channel creation and stats
@@ -172,6 +193,29 @@ impl SessionOps for RealSessionOps {
             ));
         };
         let pair = (Self::fingerprint(&local)?, Self::fingerprint(&remote)?);
+        if fingerprints.as_ref().is_some_and(|bound| bound != &pair) {
+            return Err(RtcError::Other("WebRTC DTLS fingerprint changed".into()));
+        }
+
+        // The local description is generated from this PC's own DTLS
+        // certificate. The pinned WebRTC implementation only accepts a local
+        // offer/answer identical to its last generated description.
+        // Independently check the remote leaf actually used by SCTP even when
+        // the upstream fingerprint-verification setting has been disabled.
+        let sctp = self
+            .pc
+            .sctp()
+            .await
+            .ok_or_else(|| RtcError::Other("WebRTC SCTP transport is missing".into()))?;
+        let dtls = sctp.transport();
+        if dtls.state().await? != rtc::peer_connection::transport::RTCDtlsTransportState::Connected
+        {
+            return Err(RtcError::Other(
+                "WebRTC DTLS transport is not connected".into(),
+            ));
+        }
+        let certificates = dtls.get_remote_certificates().await?;
+        Self::verify_remote_certificate(&pair.1, &certificates)?;
         *fingerprints = Some(pair.clone());
         Ok(pair)
     }
@@ -271,6 +315,32 @@ pub(crate) trait SessionFactory: Send + Sync {
         &self,
         handler: Arc<WebRtcEventHandler>,
     ) -> Result<Arc<dyn SessionOps>, RtcError>;
+}
+
+#[cfg(test)]
+mod certificate_binding_tests {
+    use super::RealSessionOps;
+
+    const FINGERPRINT: &str = "ba:78:16:bf:8f:01:cf:ea:41:41:40:de:5d:ae:22:23:\
+                               b0:03:61:a3:96:17:7a:9c:b4:10:ff:61:f2:00:15:ad";
+
+    #[test]
+    fn remote_leaf_must_match_the_authenticated_sdp_fingerprint() {
+        let certificate = b"abc".to_vec();
+        assert!(RealSessionOps::verify_remote_certificate(FINGERPRINT, &[certificate]).is_ok());
+        assert!(RealSessionOps::verify_remote_certificate(FINGERPRINT, &[]).is_err());
+        assert!(RealSessionOps::verify_remote_certificate(FINGERPRINT, &[Vec::new()]).is_err());
+        assert!(
+            RealSessionOps::verify_remote_certificate(FINGERPRINT, &[b"changed".to_vec()]).is_err()
+        );
+        assert!(
+            RealSessionOps::verify_remote_certificate(
+                FINGERPRINT,
+                &[b"wrong-leaf".to_vec(), b"abc".to_vec()],
+            )
+            .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +583,7 @@ pub(crate) mod test_support {
         open_gate: Option<Arc<Notify>>,
         pub(crate) sent: std::sync::Mutex<Vec<BytesMut>>,
         pub(crate) try_sent: std::sync::Mutex<Vec<BytesMut>>,
+        pub(crate) after_send: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
         pub(crate) fail_try_send: AtomicBool,
         pub(crate) fail_send: AtomicBool,
         pub(crate) fail_outstanding: AtomicBool,
@@ -534,6 +605,7 @@ pub(crate) mod test_support {
                 open_gate,
                 sent: std::sync::Mutex::new(Vec::new()),
                 try_sent: std::sync::Mutex::new(Vec::new()),
+                after_send: std::sync::Mutex::new(None),
                 fail_try_send: AtomicBool::new(false),
                 fail_send: AtomicBool::new(false),
                 fail_outstanding: AtomicBool::new(false),
@@ -597,6 +669,11 @@ pub(crate) mod test_support {
                 return Err(RtcError::ErrSendBufferFull);
             }
             sent.push(data);
+            drop(sent);
+            let after_send = self.after_send.lock().expect("send hook lock").clone();
+            if let Some(after_send) = after_send {
+                after_send();
+            }
             Ok(())
         }
         async fn send_text(&self, text: &str) -> Result<(), RtcError> {

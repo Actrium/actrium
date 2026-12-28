@@ -104,6 +104,7 @@ App Profile 是 UTF-8 JSON object，member 名使用 snake_case。
 | `packages[ref].sha256` | 该归档全部字节的 SHA-256（64 位小写十六进制）。仅 `allow_rebuild: true` 的本地 Front 省略。 |
 | `packages[ref].local_path` | 所选 Front 的可选签名字段，包含 `signing_key_id` 和 `allow_rebuild`。 |
 | `packages[ref].type` | 该归档 manifest 声明的精确 Actr 类型 `publisher/program@version`。 |
+| `packages[ref].display_name` | 可选的人类可读显示名称（1–128 字符，首尾无空白、无控制字符），不是标识符。 |
 | `packages[ref].dependencies` | 可选映射：该包 manifest 中的依赖 alias → `packages` 中选定的目标包引用。见 §4.3。 |
 | `issuer.url` | Issuer 的注册与验证端点。 |
 | `issuer.keys` | 用于验证 Actr credential 的 Realm issuer 公钥，1 至 3 项（第 6.1 节）。 |

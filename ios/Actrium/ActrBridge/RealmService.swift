@@ -73,6 +73,13 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    static func topologyChanged(tabId: String, bindingId: String) {
+        DispatchQueue.main.async {
+            guard let instance = module(forTab: tabId), instance.hasListeners else { return }
+            instance.sendEvent(withName: "realmDiscoveryProgress", body: ["topologyChanged": bindingId])
+        }
+    }
+
     private static func registryKey(_ tabId: String, windowId: String?) -> String {
         guard let windowId else { return tabId }
         return "\(tabId)|\(windowId)"
@@ -122,6 +129,58 @@ final class RealmService: RCTEventEmitter {
     }
 
     // MARK: - Bridge methods
+
+    @objc(setActiveTopology:edges:resolver:rejecter:)
+    func setActiveTopology(
+        _ tabId: String,
+        edges: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        setActiveTopology(tabId, windowId: nil, edges: edges, resolve: resolve, reject: reject)
+    }
+
+    @objc(setActiveTopology:windowId:edges:resolver:rejecter:)
+    func setActiveTopologyInWindow(
+        _ tabId: String,
+        windowId: String,
+        edges: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        setActiveTopology(tabId, windowId: windowId, edges: edges, resolve: resolve, reject: reject)
+    }
+
+    private func setActiveTopology(
+        _ tabId: String,
+        windowId: String?,
+        edges: String,
+        resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let parsedWindowId: UUID?
+        do {
+            parsedWindowId = try Self.parsedWindowId(windowId)
+        } catch {
+            reject("realm_service_call_failed", "Invalid window ID.", nil)
+            return
+        }
+        guard let tabUUID = UUID(uuidString: tabId) else {
+            reject("realm_service_call_failed", "Invalid tab ID.", nil)
+            return
+        }
+        Self.register(self, forTab: tabId, windowId: windowId)
+        Task { @MainActor in
+            do {
+                try RealmServiceBindings.shared.setActiveTopology(edges, tabId: tabUUID, windowId: parsedWindowId)
+                resolve(nil)
+            } catch let failure as RealmServiceFailure {
+                reject(failure.code, failure.message, nil)
+            } catch {
+                reject("realm_service_call_failed", error.localizedDescription, error)
+            }
+        }
+    }
 
     @objc(call:route:payloadBase64:timeoutMs:resolver:rejecter:)
     func call(
@@ -317,6 +376,16 @@ final class RealmService: RCTEventEmitter {
         return try? JSONSerialization.jsonObject(with: data)
     }
 
+    static func discoveryTabPayload(_ tab: RealmDiscoveryTab) -> [String: Any] {
+        [
+            "tabId": tab.tabId.uuidString,
+            "bindingId": tab.bindingId.uuidString,
+            "title": tab.title,
+            "realm": tab.realm,
+            "initialSource": tab.initialSource,
+        ]
+    }
+
     private static func discoveryProgress(_ update: RealmDiscoveryProgress) -> [String: Any] {
         switch update {
         case .profile(let snapshot):
@@ -350,14 +419,7 @@ final class RealmService: RCTEventEmitter {
                 }
                 switch reply.payload {
                 case .tabs(let tabs):
-                    resolve(tabs.map {
-                        [
-                            "tabId": $0.tabId.uuidString,
-                            "bindingId": $0.bindingId.uuidString,
-                            "title": $0.title,
-                            "realm": $0.realm,
-                        ]
-                    })
+                    resolve(tabs.map(Self.discoveryTabPayload))
                 case .snapshot(let snapshot):
                     resolve(Self.assuranceObject(snapshot))
                 case .assurance(let review):

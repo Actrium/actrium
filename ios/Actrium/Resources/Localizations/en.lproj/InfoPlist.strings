@@ -1,15 +1,16 @@
-/* English */
+/* English (en) */
 
-/* Location Permission */
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "We'll use your location to provide accurate navigation and tour guidance";
-"NSLocationWhenInUseUsageDescription" = "We'll use your location to provide accurate navigation and tour guidance";
+/* Location */
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Actrium uses your location when websites or apps request it.";
+"NSLocationWhenInUseUsageDescription" = "Actrium uses your location when websites or apps request it.";
 
-/* Microphone Permission */
-"NSMicrophoneUsageDescription" = "Enable microphone for voice queries – Get efficient AI services via voice commands";
+/* Microphone & Speech Recognition */
+"NSMicrophoneUsageDescription" = "Actrium uses your microphone for voice input and media capture.";
+"NSSpeechRecognitionUsageDescription" = "Actrium uses speech recognition to convert your voice to text.";
 
-/* Camera Permission */
-"NSCameraUsageDescription" = "Enable camera to capture photos and videos for enhanced AI interactions";
+/* Camera */
+"NSCameraUsageDescription" = "Actrium uses your camera to take photos, record video, or scan codes.";
 
-/* Photo Library Permission */
-"NSPhotoLibraryUsageDescription" = "Allow access to your photo library to select images to upload.";
-"NSPhotoLibraryAddUsageDescription" = "Allow the app to save photos to your photo library when needed (e.g., save or cache uploads).";
+/* Photo Library */
+"NSPhotoLibraryUsageDescription" = "Actrium uses your photo library to select photos and videos to upload.";
+"NSPhotoLibraryAddUsageDescription" = "Actrium saves photos and videos to your photo library when you download or export them.";

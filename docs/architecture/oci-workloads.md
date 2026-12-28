@@ -15,6 +15,91 @@ and is installed separately from Actr. The runtime also needs umoci 0.4.7 or
 an explicitly validated replacement, and
 bubblewrap with unprivileged user namespace support.
 
+## Protected, pool-local Services
+
+A Realm uses the standard signed application selection. A Front and one
+Service are the smallest example. A protected Service can also be a
+non-primary entry alongside ordinary Services and other protected Services.
+Use its exact package reference and a distinct Service ID for each placement.
+The worker runs the Service without a Front process, a Front archive or a
+Viewer credential.
+
+Approve the selected Service under `actrium/asp-local-release/5`. The
+approval binds its package reference, publisher, archive and manifest,
+contract, model index, pool, resource budget and hardware policy. Include
+the signed lock file if the manifest declares one. The ASP audience comes
+from the configured ASP origin. Authenticate the Realm independently.
+The target package in the signed AppProfile must explicitly set
+`measured_rpc` to `true` and the Profile must contain the independently
+trusted Realm Verifier configuration. Bind the exact Profile bytes, sequence
+and target reference into the operator's `actrium/compute-deployment/4`
+signature. The runtime admission uses the `actrium/compute-ticket/2` Guest
+projection. Reissue earlier deployments and any affected signed approvals
+before migration. The worker verifies the full ZIP64 archive, publisher
+signature and resource inventory even when the digest is cached.
+
+Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
+generation fencing, and explicit cleanup stay enforced at startup, and
+readiness authorizes no caller on its own. Business communication relies on the
+existing Realm identity, Noise + `AIdCredential` secure channels, Realm ACL,
+signed dependencies, Host permissions, and Tab topology enforcement. Protected
+Guest egress remains unavailable. Do not use a transitive edge, a shared Actor
+type or a Realm wildcard as a grant.
+
+### Authenticated RPC
+
+The measured Service Hyper is part of the trusted computing base. Standard
+clients use the normal FFI and RPC path; the Service receives plaintext in
+Hyper and over its controlled local Guest IPC. There is no separate business
+encryption layer, Browser-specific protected FFI, manually distributed peer
+key, authorization socket, or session gateway. Treat Hyper and its signed
+Runtime as trusted components of the approved measurement.
+
+Relay RPC uses the end-to-end `Noise_XX_25519_ChaChaPoly_SHA256` channel.
+WebRTC RPC uses SCTP over DTLS; its Actr Noise authentication exchange binds
+both DTLS certificate fingerprints to the channel. Each endpoint's Hyper
+holds its own Actr Ed25519 signing key and separate Noise X25519 key; the
+WebRTC endpoint holds its DTLS private key. The Issuer certifies the public
+Actr and Noise keys. The relay and signaling services do not hold those
+endpoint private keys. The authenticated channel context contains the
+endpoint public keys, Noise handshake hash, transcript, transport binding,
+channel ID, generation and runtime identities.
+
+Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
+generation fencing, and explicit cleanup stay enforced at startup before the
+Service becomes ready. After admission, Verifier results are decoupled from
+business communication for both ordinary and confidential-compute Actrs: the
+Verifier collects and verifies evidence (including Discovery's `CONTROLLED`
+release-baseline and `actr-state` checks) and informs users via Discovery.
+Verdict changes, expired reports, or Verifier outages have no effect on
+connection setup, `Call`/`Tell`, in-flight calls, reply delivery, reconnection,
+or `DataStream`/`MediaStream`.
+
+Communication relies on existing identity, Noise + `AIdCredential` secure
+channels, Realm ACL, signed dependencies, Host permissions, and Tab topology
+enforcement. Endpoints do not gate business RPCs or streaming on Verifier
+verdicts or per-call Verifier grants. On the OCI Guest side, `SessionGate` and
+`ExternalGuest` enforce startup-once admission and stop only on explicit
+shutdown, lease fencing, or real transport failures; they never interrupt
+in-flight calls or close `guest.sock` due to report expiry or per-call Verifier
+grants.
+
+`POST /verifier/v1/rpc-authorization/query` remains available when queried
+directly, signing grants bounded by the caller credential lifetime and—for a
+configured measured Service with `measured_rpc: true`—reading only the current
+startup-once runtime admission without requiring Discovery's `CONTROLLED`
+verdict. Discovery status alone is not communication authorization.
+
+The previous signed Guest and clients using the protected session protocol
+are not wire compatible. Rebuild and re-sign the Guest package, rebuild clients
+against the matching standard API, re-sign any signed client packages, and
+reissue the signed Profile and deployment for the new protocol together.
+Updating one side alone does not complete migration.
+
+`DataStream` (`DataChunk` sends/receives) and `MediaStream` tracks are governed
+by Host permissions and explicit deployment grants rather than Verifier reports
+or RPC authorization grants.
+
 ## Build and sign
 
 Export an uncompressed OCI Image Layout tar with a single image manifest and
@@ -107,14 +192,13 @@ package-sha256 = "WHOLE_SIGNED_ARCHIVE_SHA256"
 allowed-capabilities = ["actr.receive"]
 ```
 
-Guest stdout and stderr are disabled by default. To enable them, add
+Guest log capture is disabled by default. To enable it, add
 `host:oci.guest-log` to both the package's `required-capabilities` and the
-deployment's `allowed-capabilities`. Hyper forwards the two streams to its
-tracing subscriber with the container instance and stream name; their final
-destination and retention follow the Hyper logging configuration. Log chunks
-can be dropped under load, and are not a reliable transport. Without the grant,
-writes to the inherited stdout and stderr descriptors fail. Hyper's own logs
-remain available.
+deployment's `allowed-capabilities`. Hyper keeps authorized Guest output in
+a capped, private `guest.log` inside the instance directory. This file is
+outside the tracing and remote telemetry pipeline. Log chunks can be dropped
+under load. Without the grant, both descriptors discard writes through a verified
+write-only Linux null device. Syd diagnostics are disabled during OCI create. Hyper's own logs remain available.
 
 The file also needs the usual Issuer, signaling, and Realm configuration.
 Set `memory-limit-bytes` under `[hyper.oci]` to a positive hard memory limit

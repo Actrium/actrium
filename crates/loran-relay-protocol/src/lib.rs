@@ -8,6 +8,8 @@ use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 
 pub const SUBPROTOCOL: &str = "loran-relay.v1";
+/// v2 retains v1 framing and adds authenticated renewal on a live socket.
+pub const ROTATING_SUBPROTOCOL: &str = "loran-relay.v2";
 pub const DATA_HEADER_LEN: usize = 8;
 pub const MAX_ENDPOINT_LEN: usize = 512;
 pub const MAX_CONTROL_BYTES: usize = 32 * 1024;
@@ -28,11 +30,12 @@ pub struct RelayDiscovery {
 }
 
 /// Authentication is deliberately opaque to the relay protocol. Credentials
-/// travel in the first frame, never in a URL or WebSocket subprotocol token.
+/// travel in Hello or Renew, never in a URL or WebSocket subprotocol token.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientControl {
     Hello { endpoint: String, token: String },
+    Renew { token: String },
     Connect { request: u64, peer: String },
     Accept { channel: u64 },
     Reject { channel: u64 },
@@ -44,6 +47,14 @@ pub enum ClientControl {
 pub enum ServerControl {
     Welcome {
         session: u64,
+    },
+    /// Acknowledges the one outstanding renewal for this socket.
+    Renewed {
+        session: u64,
+    },
+    /// Sent after Connected only when both endpoints negotiated v2.
+    Rotatable {
+        channel: u64,
     },
     Incoming {
         channel: u64,

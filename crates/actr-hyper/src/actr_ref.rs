@@ -59,6 +59,10 @@ pub(crate) struct ActrRefShared {
     /// Unified session state (replaces `credential_state` + scattered identity
     /// when set). `None` during transition; will become required.
     pub(crate) session_state: Option<SessionState>,
+    /// Live reachability health projection for embedding hosts and readiness
+    /// probes.
+    pub(crate) reachability_health_rx:
+        tokio::sync::watch::Receiver<crate::lifecycle::ReachabilityHealth>,
     /// Shutdown signal
     pub(crate) shutdown_token: CancellationToken,
     #[cfg(feature = "wasm-engine")]
@@ -81,6 +85,19 @@ pub(crate) struct ActrRefShared {
     /// Actrium peer runtime, present when the node was configured with
     /// `with_actrium_service` and the PeerGate started successfully.
     pub(crate) peer_runtime: Option<Arc<crate::actrium::peer::PeerRuntime>>,
+}
+
+/// Classification of the actor's live verifier report state.
+#[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifierState {
+    /// Session is active and backed by an unexpired verifier report and credential.
+    Active(u64),
+    /// Session or report is transiently unavailable (lock contention,
+    /// `SessionPhase::Rebinding`, or initial/rebound report still in flight).
+    Transient,
+    /// Session or verifier state is invalid, expired, or realm-denied.
+    Invalid,
 }
 
 /// ActrRef - Lightweight reference to a running Actr
@@ -133,6 +150,23 @@ impl ActrRef {
     /// Return a clone of the `SessionState` handle, if set.
     pub fn session_state(&self) -> Option<SessionState> {
         self.shared.session_state.clone()
+    }
+
+    /// Current sustained reachability health of this node.
+    ///
+    /// Reports [`crate::lifecycle::ReachabilityHealth::Unhealthy`] immediately
+    /// on terminal realm denial, authentication-parked signaling reconnect, or
+    /// an access credential that expired while disconnected, and after the
+    /// configured disconnect grace window on ordinary signaling disconnects.
+    pub fn reachability_health(&self) -> crate::lifecycle::ReachabilityHealth {
+        *self.shared.reachability_health_rx.borrow()
+    }
+
+    /// Subscribe to reachability health transitions.
+    pub fn subscribe_reachability_health(
+        &self,
+    ) -> tokio::sync::watch::Receiver<crate::lifecycle::ReachabilityHealth> {
+        self.shared.reachability_health_rx.clone()
     }
 
     /// Query one peer's current WebRTC state. Returns
@@ -237,16 +271,24 @@ impl ActrRef {
     }
 
     /// Look up candidates for an exact type from the system's accepted App
-    /// Profile in one signaling request. The signaling ACL applies even
-    /// when the Front workload has no direct dependency on this type.
+    /// Profile. Only topology queries use the current Profile sequence.
     pub async fn discover_profile_candidates(
         &self,
         target_type: &ActrType,
         count: u32,
+        profile_sequence: u64,
+        service_actr_id: &ActrId,
     ) -> ActrResult<Vec<ActrId>> {
         self.app_context()
             .await
-            .discover_candidates(target_type, count, false)
+            .discover_candidates(
+                target_type,
+                count,
+                crate::context::Discovery::AppTopology {
+                    profile_sequence,
+                    service_actr_id: service_actr_id.clone(),
+                },
+            )
             .await
     }
 
@@ -286,6 +328,75 @@ impl ActrRef {
                 .bootstrap_ctx_builder
                 .build_bootstrap(&self.shared.actr_id, &credential)
         }
+    }
+
+    /// Async status of the latest authenticated verifier report for this Actor.
+    ///
+    /// Unlike [`Self::verifier_state_deadline_ms`], this awaits the session state
+    /// lock and distinguishes transient states (`Rebinding`, initial/rebound
+    /// report pending) from confirmed invalid/expired states.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub async fn verifier_state(&self) -> VerifierState {
+        use crate::issuer_client::ActrKeySigner;
+        use crate::lifecycle::session_state::VerifierIdentityState;
+
+        let Some(session_state) = self.shared.session_state.as_ref() else {
+            return VerifierState::Invalid;
+        };
+        let (actr_id, generation, credential_expiry) = match session_state
+            .verifier_identity(&self.shared.actr_signer.public_key())
+            .await
+        {
+            VerifierIdentityState::Active {
+                actr_id,
+                generation,
+                credential_expiry_ms,
+            } => (actr_id, generation, credential_expiry_ms),
+            VerifierIdentityState::Transient => return VerifierState::Transient,
+            VerifierIdentityState::Invalid => return VerifierState::Invalid,
+        };
+        if credential_expiry <= actr_protocol::verifier::now_ms() {
+            return VerifierState::Invalid;
+        }
+        let Some(verifier) = self.shared.verifier.get() else {
+            return VerifierState::Invalid;
+        };
+        match verifier.report_state(&actr_id.to_string_repr(), generation) {
+            VerifierState::Active(report) => {
+                let deadline = report.min(credential_expiry);
+                if deadline > actr_protocol::verifier::now_ms() {
+                    VerifierState::Active(deadline)
+                } else {
+                    VerifierState::Invalid
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Expiry of the latest authenticated report for this exact Actor.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub fn verifier_state_deadline_ms(&self) -> Option<u64> {
+        use crate::issuer_client::ActrKeySigner;
+
+        let (actr_id, generation, credential_expiry) = self
+            .shared
+            .session_state
+            .as_ref()?
+            .verifier_identity_sync(&self.shared.actr_signer.public_key())?;
+        let report = self
+            .shared
+            .verifier
+            .get()?
+            .report_deadline(&actr_id.to_string_repr(), generation)?;
+        let deadline = report.min(credential_expiry);
+        (deadline > actr_protocol::verifier::now_ms()).then_some(deadline)
+    }
+
+    /// Whether the Realm Verifier authenticated a current state for this Actor.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub fn has_fresh_verifier_state(&self) -> bool {
+        self.verifier_state_deadline_ms().is_some()
     }
 
     /// Trigger Actr shutdown

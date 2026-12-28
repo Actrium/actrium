@@ -1,9 +1,10 @@
 package io.actrium.app.home
 
 /** A built-in about: navigation requested by the address bar, together with
- *  the navigation generation that produced it. */
+ *  its canonical address and the navigation generation that produced it. */
 data class SystemPageNavigation(
     val page: SystemPage,
+    val address: String,
     val navigationGeneration: Int,
 )
 

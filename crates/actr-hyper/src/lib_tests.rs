@@ -904,6 +904,7 @@ async fn linked_manifest_identity_rejects_actr_type_override() {
             authors: vec![],
             license: None,
         },
+        display_name: None,
         exports: vec![],
         dependencies: vec![],
         acl: None,

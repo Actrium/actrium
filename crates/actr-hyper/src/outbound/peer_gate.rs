@@ -10,13 +10,14 @@ use crate::lifecycle::SendProjection;
 use crate::request_scope::RequestScope;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::transport::DATA_CHUNK_SEND_TIMEOUT;
-use crate::transport::correlation::PendingRequestsMap;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::transport::correlation::{CompleteOutcome, RpcCorrelation};
+use crate::transport::correlation::{PendingRequestsMap, PendingRpc, PinRefresh};
+use crate::transport::secure_channel::RpcPin;
 use crate::transport::{
-    DeliveryProgress, DeliveryProgressCell, Dest, DestTransportRef, PayloadTypeExt,
-    PeerSendAttempt, PeerTransport, RpcDeadline, SentTransportSlot, WireIdentity,
-    new_delivery_progress_cell, observed_delivery_progress,
+    ConnType, DeliveryProgress, DeliveryProgressCell, Dest, DestTransport, DestTransportRef,
+    PayloadTypeExt, PeerSendAttempt, PeerTransport, RpcDeadline, SentTransportSlot,
+    VerifiedPeerContext, WireIdentity, new_delivery_progress_cell, observed_delivery_progress,
 };
 use actr_framework::Bytes;
 use actr_framework::MediaSample;
@@ -93,6 +94,13 @@ struct GateSendAttempt {
     /// This is independent of `DeliveryProgress::NotAttempted`, so a lane
     /// adapter that misclassifies a post-write failure fails closed.
     proven_pre_send: bool,
+}
+
+struct RpcRoute {
+    transport: Arc<DestTransport>,
+    conn_type: ConnType,
+    payload_type: PayloadType,
+    pin: RpcPin,
 }
 
 /// Hard limits for readiness waiters.  These are deliberately conservative:
@@ -442,23 +450,24 @@ impl PeerGate {
                         let Some(pending) = pending.upgrade() else {
                             break;
                         };
-                        // AwaitingSend entries are deliberately left: their
-                        // send task is still resolving and a retryable
-                        // release here could race the physical send into a
-                        // duplicate delivery. Submitted entries rode the now
-                        // retired transport, so their responses can never
-                        // arrive — release them with terminal uncertainty and
-                        // let caller idempotency decide.
-                        pending.fail_submitted_where(
-                            |target| target == &peer,
-                            |_| true,
-                            |request_id, _| {
-                                Self::delivery_uncertain_error(
-                                    Some(request_id),
-                                    "terminal WebRTC transport retirement before the response arrived",
-                                )
-                            },
-                        );
+                        // An initial WebRTC attempt can fail while a sibling
+                        // WebSocket is carrying RPCs to the same peer.
+                        if let Some(generation) = retirement.generation {
+                            pending.fail_submitted_where(
+                                |target| target == &peer,
+                                |identity| matches!(
+                                    identity,
+                                    Some(WireIdentity::WebRtc { peer_id, session_id })
+                                        if peer_id == &peer && *session_id == generation
+                                ),
+                                |request_id, _| {
+                                    Self::delivery_uncertain_error(
+                                        Some(request_id),
+                                        "terminal WebRTC transport retirement before the response arrived",
+                                    )
+                                },
+                            );
+                        }
 
                         if let Some(transports) = transports.upgrade() {
                             let dest = Dest::peer(peer.clone());
@@ -490,26 +499,11 @@ impl PeerGate {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::warn!(
                             skipped,
-                            "terminal-transport cleanup lagged; releasing all pending RPCs"
+                            "terminal-transport cleanup lagged; reconciling cached WebRTC attempts"
                         );
-                        let Some(pending) = pending.upgrade() else {
-                            break;
-                        };
-                        // Lagged: conservatively release only submitted
-                        // entries with terminal uncertainty (retryable here
-                        // would invite replay of possibly-delivered
-                        // requests); AwaitingSend entries keep resolving
-                        // through their own send tasks.
-                        pending.fail_submitted_where(
-                            |_| true,
-                            |_| true,
-                            |request_id, _| {
-                                Self::delivery_uncertain_error(
-                                    Some(request_id),
-                                    "terminal transport retirement events were missed by the cleanup subscriber",
-                                )
-                            },
-                        );
+                        // Lost generation identities cannot be reconstructed
+                        // from terminal snapshots. Waits keep their deadline
+                        // and response-channel validation.
                         let (Some(manager), Some(transports)) =
                             (manager.upgrade(), transports.upgrade())
                         else {
@@ -553,11 +547,18 @@ impl PeerGate {
                         let Some(pending) = pending.upgrade() else {
                             break;
                         };
-                        // Same contract as terminal retirement: only
-                        // submitted entries are released, terminally.
+                        if pc_generation == 0 {
+                            continue;
+                        }
                         pending.fail_submitted_where(
                             |target| target == &peer,
-                            |_| true,
+                            |identity| {
+                                matches!(
+                                    identity,
+                                    Some(WireIdentity::WebRtc { peer_id, session_id })
+                                        if peer_id == &peer && *session_id == pc_generation
+                                )
+                            },
                             |request_id, _| {
                                 Self::delivery_uncertain_error(
                                     Some(request_id),
@@ -567,13 +568,9 @@ impl PeerGate {
                         );
                         if let Some(transports) = transports.upgrade() {
                             let dest = Dest::peer(peer.clone());
-                            let close_result = if pc_generation == 0 {
-                                transports.close_transport(&dest).await.map(|_| true)
-                            } else {
-                                transports
-                                    .close_transport_if_webrtc_session(&dest, &peer, pc_generation)
-                                    .await
-                            };
+                            let close_result = transports
+                                .close_transport_if_webrtc_session(&dest, &peer, pc_generation)
+                                .await;
                             if let Err(error) = close_result {
                                 tracing::warn!(
                                     %error,
@@ -585,20 +582,7 @@ impl PeerGate {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::warn!(
                             skipped,
-                            "peer-close cleanup lagged; conservatively releasing all pending RPCs"
-                        );
-                        let Some(pending) = pending.upgrade() else {
-                            break;
-                        };
-                        pending.fail_submitted_where(
-                            |_| true,
-                            |_| true,
-                            |request_id, _| {
-                                Self::delivery_uncertain_error(
-                                    Some(request_id),
-                                    "peer close events were missed by the cleanup subscriber",
-                                )
-                            },
+                            "WebRTC peer-close cleanup lagged; pending calls keep their deadlines"
                         );
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -909,6 +893,217 @@ impl PeerGate {
         envelope
     }
 
+    fn now_ms() -> ActrResult<u64> {
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .ok_or_else(|| ActrError::PermissionDenied("invalid authorization clock".into()))?;
+        Ok(wall.max(actr_protocol::verifier::now_ms()))
+    }
+
+    fn checked_rpc_pin(channel: Arc<VerifiedPeerContext>, expiry: u64) -> ActrResult<RpcPin> {
+        let expiry = expiry.min(
+            channel
+                .peer_credential_expires_at_epoch_secs
+                .saturating_mul(1_000),
+        );
+        if expiry <= Self::now_ms()? {
+            return Err(ActrError::PermissionDenied(
+                "RPC authorization or channel credential has expired".into(),
+            ));
+        }
+        Ok(RpcPin {
+            channel,
+            not_after_ms: expiry,
+        })
+    }
+
+    async fn rpc_route_current_channel(
+        &self,
+        target: &ActrId,
+        route: &RpcRoute,
+    ) -> ActrResult<Arc<VerifiedPeerContext>> {
+        let remaining = route
+            .pin
+            .not_after_ms
+            .checked_sub(Self::now_ms()?)
+            .filter(|remaining| *remaining > 0)
+            .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
+        let dest = Self::actr_id_to_dest(target);
+        let live_channel = crate::timer::timeout(
+            crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
+            Duration::from_millis(remaining.min(86_400_000)),
+            async {
+                let current = self
+                    .transport_manager
+                    .get_or_materialize_existing_transport(&dest)
+                    .await?
+                    .ok_or_else(|| {
+                        ActrError::PermissionDenied("RPC transport was retired".into())
+                    })?;
+                let selected = current
+                    .verified_rpc_context(route.payload_type, Some(route.conn_type))
+                    .await;
+                let Some((_, context)) = selected else {
+                    return Err(ActrError::PermissionDenied(
+                        "RPC channel or runtime instance changed".into(),
+                    ));
+                };
+                if !Arc::ptr_eq(&current, &route.transport)
+                    || !context.is_same_or_in_channel_rotation_of(&route.pin.channel)
+                {
+                    return Err(ActrError::PermissionDenied(
+                        "RPC channel or runtime instance changed".into(),
+                    ));
+                }
+                Ok(context)
+            },
+        )
+        .await
+        .map_err(|_| ActrError::PermissionDenied("RPC authorization expired".into()))??;
+        // Validate the existing deadline against the live (possibly rotated)
+        // channel credential expiry.
+        Self::checked_rpc_pin(live_channel.clone(), route.pin.not_after_ms)?;
+        Ok(live_channel)
+    }
+
+    async fn rpc_route_is_current(&self, target: &ActrId, route: &RpcRoute) -> ActrResult<()> {
+        self.rpc_route_current_channel(target, route)
+            .await
+            .map(|_| ())
+    }
+
+    /// Resolve and pin the physical channel for an explicitly verified session
+    /// RPC. Ordinary RPCs (`expected == None`) return `Ok(None)` immediately.
+    /// Session RPCs carry the returned pin through transport retries and
+    /// response correlation, refreshing it across in-channel rotations.
+    async fn prepare_rpc_route(
+        &self,
+        target: &ActrId,
+        payload_type: PayloadType,
+        admission: SendAdmission,
+        expected: Option<Arc<VerifiedPeerContext>>,
+    ) -> ActrResult<Option<RpcRoute>> {
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+
+        let dest = Self::actr_id_to_dest(target);
+        let transport = match self.tighten_with_current_projection(admission)? {
+            SendAdmission::Normal => {
+                self.transport_manager
+                    .get_or_create_transport(&dest)
+                    .await?
+            }
+            SendAdmission::ExistingOnly => self
+                .transport_manager
+                .get_or_materialize_existing_transport(&dest)
+                .await?
+                .ok_or_else(|| ActrError::Unavailable("Peer transport is unavailable".into()))?,
+        };
+        transport.wait_for_rpc_payload_lane(payload_type).await?;
+        let expected_unexpired = expected
+            .peer_credential_expires_at_epoch_secs
+            .saturating_mul(1_000)
+            > Self::now_ms()?;
+        let mut selected = None;
+        if expected_unexpired {
+            for conn_type in [ConnType::WebRTC, ConnType::WebSocket] {
+                if let Some((kind, context)) = transport
+                    .verified_rpc_context(payload_type, Some(conn_type))
+                    .await
+                    && context.is_same_or_in_channel_rotation_of(&expected)
+                {
+                    selected = Some((kind, context));
+                    break;
+                }
+            }
+        }
+        let (conn_type, channel) = selected.ok_or_else(|| {
+            ActrError::PermissionDenied("no matching verified RPC channel".into())
+        })?;
+        if channel.peer_actr_id != *target {
+            return Err(ActrError::PermissionDenied(
+                "verified RPC channel names a different peer".into(),
+            ));
+        }
+        let expiry = channel
+            .peer_credential_expires_at_epoch_secs
+            .saturating_mul(1_000);
+        let pin = Self::checked_rpc_pin(channel, expiry)?;
+        let route = RpcRoute {
+            transport,
+            conn_type,
+            payload_type,
+            pin,
+        };
+        self.rpc_route_is_current(target, &route).await?;
+        Ok(Some(route))
+    }
+
+    async fn await_pinned_response(
+        &self,
+        target: &ActrId,
+        pending: PendingRpc<ActrId>,
+        mut route: RpcRoute,
+    ) -> ActrResult<Bytes> {
+        let renewal = pending.pin_handle();
+        let mut dest_state = self.transport_manager.watch_dest_state();
+        let mut transports_rev = self.transport_manager.watch_transports_revision();
+        let mut response = Box::pin(pending.recv());
+        loop {
+            let live_channel = self.rpc_route_current_channel(target, &route).await?;
+            if *live_channel != *route.pin.channel {
+                let expiry = live_channel
+                    .peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1_000);
+                let pin = Self::checked_rpc_pin(live_channel, expiry)?;
+                match renewal.refresh(pin.clone()) {
+                    PinRefresh::Updated => route.pin = pin,
+                    PinRefresh::Completed => {
+                        let result = response.await;
+                        self.rpc_route_is_current(target, &route).await?;
+                        return result;
+                    }
+                    PinRefresh::Rejected => {
+                        return Err(ActrError::PermissionDenied(
+                            "RPC authorization changed or expired during channel rotation".into(),
+                        ));
+                    }
+                }
+            }
+            let remaining = route
+                .pin
+                .not_after_ms
+                .checked_sub(Self::now_ms()?)
+                .filter(|remaining| *remaining > 0)
+                .ok_or_else(|| ActrError::PermissionDenied("RPC authorization expired".into()))?;
+            let delay = Duration::from_millis((remaining / 2).clamp(1, 1_000));
+            tokio::select! {
+                biased;
+                result = &mut response => {
+                    self.rpc_route_is_current(target, &route).await?;
+                    return result;
+                }
+                changed = dest_state.changed() => {
+                    if changed.is_err() {
+                        return Err(ActrError::PermissionDenied("RPC transport was retired".into()));
+                    }
+                }
+                changed = transports_rev.changed() => {
+                    if changed.is_err() {
+                        return Err(ActrError::PermissionDenied("RPC transport was retired".into()));
+                    }
+                }
+                _ = crate::timer::sleep(
+                    crate::timer::ids::PEER_RPC_AUTHORIZATION_EXPIRY,
+                    delay,
+                ) => {}
+            }
+        }
+    }
+
     /// Outbound admission. The global send projection is read before any
     /// await so globally blocked work fails fast.
     ///
@@ -1207,6 +1402,7 @@ impl PeerGate {
         record: Option<&SentTransportSlot>,
         operation_id: &str,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
     ) -> ActrResult<DestTransportRef> {
         let policy = payload_type.retry_policy();
         self.send_with_retry_policy_record_identity(
@@ -1218,6 +1414,7 @@ impl PeerGate {
             record,
             Some(operation_id),
             progress_sink,
+            pin,
             None::<fn(Option<WireIdentity>)>,
         )
         .await
@@ -1242,12 +1439,14 @@ impl PeerGate {
             None,
             operation_id,
             None,
+            None,
             None::<fn(Option<WireIdentity>)>,
         )
         .await
         .map(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)] // Keep the selected pin with send progress.
     async fn attempt_send(
         &self,
         dest: &Dest,
@@ -1256,6 +1455,7 @@ impl PeerGate {
         admission: SendAdmission,
         record: Option<&SentTransportSlot>,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
     ) -> GateSendAttempt {
         match admission {
             SendAdmission::Normal => {
@@ -1265,7 +1465,7 @@ impl PeerGate {
                     proven_pre_send,
                 } = self
                     .transport_manager
-                    .send_with_progress(dest, payload_type, data, record, progress_sink)
+                    .send_with_progress(dest, payload_type, data, record, progress_sink, pin)
                     .await;
                 GateSendAttempt {
                     result: result.map(Some).map_err(ActrError::from),
@@ -1276,7 +1476,14 @@ impl PeerGate {
             SendAdmission::ExistingOnly => {
                 let attempt = self
                     .transport_manager
-                    .send_existing_with_progress(dest, payload_type, data, record, progress_sink)
+                    .send_existing_with_progress(
+                        dest,
+                        payload_type,
+                        data,
+                        record,
+                        progress_sink,
+                        pin,
+                    )
                     .await;
                 GateSendAttempt {
                     result: attempt.result.map_err(ActrError::from),
@@ -1307,6 +1514,7 @@ impl PeerGate {
         record: Option<&SentTransportSlot>,
         operation_id: Option<&str>,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
     ) -> ActrResult<DestTransportRef> {
         // Re-attempting a proven `NotAttempted` failure cannot duplicate
         // delivery (nothing entered a transport), so a single immediate
@@ -1322,7 +1530,15 @@ impl PeerGate {
         loop {
             let admission = self.tighten_with_current_projection(admission)?;
             let attempt = self
-                .attempt_send(dest, payload_type, data, admission, record, progress_sink)
+                .attempt_send(
+                    dest,
+                    payload_type,
+                    data,
+                    admission,
+                    record,
+                    progress_sink,
+                    pin,
+                )
                 .await;
             match attempt.result {
                 Ok(Some(identity)) => return Ok(identity),
@@ -1361,6 +1577,7 @@ impl PeerGate {
         record: Option<&SentTransportSlot>,
         operation_id: Option<&str>,
         progress_sink: Option<&DeliveryProgressCell>,
+        pin: Option<&RpcPin>,
         mut on_first_attempt_resolved: Option<impl FnMut(Option<WireIdentity>) + Send>,
     ) -> ActrResult<DestTransportRef> {
         let mut delay = policy.initial_delay;
@@ -1369,7 +1586,15 @@ impl PeerGate {
         loop {
             admission = self.tighten_with_current_projection(admission)?;
             let send_attempt = self
-                .attempt_send(dest, payload_type, data, admission, record, progress_sink)
+                .attempt_send(
+                    dest,
+                    payload_type,
+                    data,
+                    admission,
+                    record,
+                    progress_sink,
+                    pin,
+                )
                 .await;
             if attempt_count == 0 {
                 if let Some(callback) = on_first_attempt_resolved.as_mut() {
@@ -1513,7 +1738,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
     ) -> ActrResult<Bytes> {
-        self.send_request_until(target, payload_type, envelope, deadline, None)
+        self.send_request_until(target, payload_type, envelope, deadline, None, None)
             .await
     }
 
@@ -1523,6 +1748,20 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         channel: Arc<crate::transport::VerifiedPeerContext>,
+    ) -> ActrResult<Bytes> {
+        self.send_request_on_verified_channel_with_on_submitted(
+            target, envelope, deadline, channel, None,
+        )
+        .await
+    }
+
+    pub(crate) async fn send_request_on_verified_channel_with_on_submitted(
+        &self,
+        target: &ActrId,
+        envelope: RpcEnvelope,
+        deadline: RpcDeadline,
+        channel: Arc<crate::transport::VerifiedPeerContext>,
+        on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         let signed_channel = envelope
             .metadata
@@ -1541,6 +1780,7 @@ impl PeerGate {
             envelope,
             deadline,
             Some(channel),
+            on_submitted,
         )
         .await
     }
@@ -1552,6 +1792,7 @@ impl PeerGate {
         envelope: RpcEnvelope,
         deadline: RpcDeadline,
         expected_channel: Option<Arc<crate::transport::VerifiedPeerContext>>,
+        mut on_submitted: Option<Box<dyn FnOnce() + Send>>,
     ) -> ActrResult<Bytes> {
         deadline.ensure_remaining()?;
         let envelope = Self::stamp_envelope_direction(envelope, Direction::Request);
@@ -1571,6 +1812,9 @@ impl PeerGate {
                 let admission = self
                     .wait_until_route_ready(target, &dest, payload_type, deadline, payload_bytes)
                     .await?;
+                let route = self
+                    .prepare_rpc_route(target, payload_type, admission, expected_channel)
+                    .await?;
                 // No proportional admission floor here: a floor derived from
                 // the total budget would reject usable residual budgets solely
                 // because route readiness consumed more than half of it (a
@@ -1584,10 +1828,10 @@ impl PeerGate {
 
                 // The RAII guard removes pending state on send failure,
                 // response-channel closure, timeout, or caller cancellation.
-                let pending = self.pending_requests.register_on_channel(
+                let pending = self.pending_requests.register_on_pin(
                     request_id.clone(),
                     target.clone(),
-                    expected_channel,
+                    route.as_ref().map(|route| route.pin.clone()),
                 );
                 deadline.ensure_remaining()?;
 
@@ -1600,6 +1844,7 @@ impl PeerGate {
                         None,
                         &request_id,
                         Some(&progress_cell),
+                        route.as_ref().map(|route| &route.pin),
                     )
                     .await?;
                 if !self
@@ -1611,10 +1856,17 @@ impl PeerGate {
                         "pending RPC was completed while the physical send was resolving"
                     );
                 }
+                if let Some(done) = on_submitted.take() {
+                    done();
+                }
                 tracing::debug!("Sent request to {:?}", target);
 
                 // The outer timeout owns the combined send + response budget.
-                pending.recv().await
+                if let Some(route) = route {
+                    self.await_pinned_response(target, pending, route).await
+                } else {
+                    pending.recv().await
+                }
             },
         )
         .await;
@@ -1673,6 +1925,7 @@ impl PeerGate {
             SendAdmission::ExistingOnly,
             None,
             &envelope.request_id,
+            None,
             None,
         )
         .await
@@ -1770,6 +2023,7 @@ impl PeerGate {
                     None,
                     operation_id.as_deref(),
                     Some(&progress_cell),
+                    None,
                 )
                 .await
                 .map(|_| ())
@@ -1821,6 +2075,7 @@ impl PeerGate {
             admission,
             None,
             &envelope.request_id,
+            None,
             None,
         )
         .await
@@ -2063,6 +2318,7 @@ impl PeerGate {
                     None,
                     Some(operation_id),
                     Some(&progress_cell),
+                    None,
                 )
                 .await
             },
@@ -2268,6 +2524,24 @@ mod tests {
 
     #[async_trait]
     impl DataLane for SuccessfulLane {
+        async fn send_pinned_with_progress(
+            &self,
+            data: Bytes,
+            channel: &VerifiedPeerContext,
+            not_after_ms: u64,
+        ) -> crate::transport::SendAttemptResult {
+            let pin = RpcPin {
+                channel: Arc::new(channel.clone()),
+                not_after_ms,
+            };
+            if let Err(error) = pin.check(Some(Arc::new(
+                crate::transport::secure_channel::test_context(1),
+            ))) {
+                return crate::transport::SendAttemptResult::failed_pre_send(error);
+            }
+            self.send_with_progress(data).await
+        }
+
         async fn send(&self, _data: bytes::Bytes) -> NetworkResult<()> {
             self.sends.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -2319,6 +2593,17 @@ mod tests {
             Ok(Arc::new(SuccessfulLane {
                 sends: self.sends.clone(),
             }))
+        }
+
+        async fn get_pinned_lane(
+            &self,
+            payload_type: PayloadType,
+            channel: &VerifiedPeerContext,
+        ) -> NetworkResult<Arc<dyn DataLane>> {
+            if *channel != crate::transport::secure_channel::test_context(1) {
+                return Err(NetworkError::PermissionError("wrong test channel".into()));
+            }
+            self.get_lane(payload_type).await
         }
     }
 
@@ -2498,6 +2783,33 @@ mod tests {
             Some(projection_rx),
         );
         (gate, transport, projection_tx, builds, sends)
+    }
+
+    include!("rpc_pin_tests.rs");
+
+    #[tokio::test]
+    async fn session_request_cannot_use_another_channel_generation() {
+        let (gate, _transport, _projection, _builds, sends) =
+            gate_with_projection(SendProjection::Normal);
+        let channel = Arc::new(crate::transport::secure_channel::test_context(2));
+        let target = channel.peer_actr_id.clone();
+        let result = gate
+            .send_request_on_verified_channel(
+                &target,
+                RpcEnvelope {
+                    request_id: "session-stale".into(),
+                    metadata: vec![actr_protocol::MetadataEntry {
+                        key: crate::actrium::metadata::CHANNEL_ID.into(),
+                        value: channel.channel_id.clone(),
+                    }],
+                    ..Default::default()
+                },
+                RpcDeadline::from_duration(Duration::from_secs(2)),
+                channel,
+            )
+            .await;
+        assert!(matches!(result, Err(ActrError::PermissionDenied(_))));
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -2778,10 +3090,25 @@ mod tests {
         // releases (an AwaitingSend entry stays with its send task — see the
         // twin assertion after the retirement below).
         assert!(
-            gate.pending_requests
-                .mark_submitted("terminal-pending", None),
+            gate.pending_requests.mark_submitted(
+                "terminal-pending",
+                Some(WireIdentity::WebRtc {
+                    peer_id: target.clone(),
+                    session_id: 6,
+                }),
+            ),
             "test seed must flip the pending entry to Submitted"
         );
+        let mut fallback = gate
+            .register_pending_for_test("fallback-pending", target.clone())
+            .await;
+        assert!(gate.pending_requests.mark_submitted(
+            "fallback-pending",
+            Some(WireIdentity::WebSocket {
+                peer_id: target.clone(),
+                session_id: 8,
+            }),
+        ));
         let awaiting = gate
             .register_pending_for_test("terminal-awaiting", target.clone())
             .await;
@@ -2790,6 +3117,7 @@ mod tests {
             crate::wire::webrtc::rtc::status::PeerTransportRetirement {
                 lifecycle: lifecycle.clone(),
                 reason: actr_framework::WebRtcUnavailableReason::RecoveryExhausted,
+                generation: Some(6),
             },
         );
 
@@ -2808,6 +3136,10 @@ mod tests {
         assert!(matches!(
             pending_result,
             Err(ActrError::DeliveryUncertain { .. })
+        ));
+        assert!(matches!(
+            fallback.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         ));
         // The AwaitingSend twin must NOT have been released: its physical
         // send may still commit, so a wakeup here could combine caller retry
@@ -2940,14 +3272,14 @@ mod tests {
             gate_with_projection(SendProjection::Blocked);
         let target = test_actr_id(2);
 
-        // The projection clears only after most of the 200ms budget is gone.
+        // The projection clears only after most of the 400ms budget is gone.
         // There is deliberately no proportional admission floor for requests:
-        // the ~20ms residual budget is usable, the request is committed, and
+        // the ~100ms residual budget is usable, the request is committed, and
         // the deadline reports uncertain delivery when no response arrives.
         tokio::spawn(async move {
             crate::timer::sleep(
                 crate::timer::ids::PEER_TEST_EVENT_DELAY,
-                Duration::from_millis(180),
+                Duration::from_millis(300),
             )
             .await;
             projection_tx.send_replace(SendProjection::Normal);
@@ -2955,7 +3287,7 @@ mod tests {
 
         let envelope = RpcEnvelope {
             request_id: "admission-floor".to_string(),
-            timeout_ms: 200,
+            timeout_ms: 400,
             ..Default::default()
         };
         let error = gate
@@ -2963,7 +3295,7 @@ mod tests {
                 &target,
                 PayloadType::RpcReliable,
                 envelope,
-                RpcDeadline::from_duration(Duration::from_millis(200)),
+                RpcDeadline::from_duration(Duration::from_millis(400)),
             )
             .await
             .expect_err("the response wait still races the residual budget");

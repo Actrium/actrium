@@ -119,7 +119,7 @@ internal static class RealmFrontProbe
         var policy = new string('a', 64);
         var profile = plan.Realm.Profile with
         {
-            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy),
+            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy, true),
         };
         var configured = plan with { Realm = plan.Realm with { Profile = profile } };
         var configuration = configured.BuildConfiguration(root);
@@ -127,8 +127,16 @@ internal static class RealmFrontProbe
         {
             "[verifier]", $"url = \"{url}\"", $"public_key = \"{publicKey}\"",
             $"policy_digest = \"{policy}\"", $"profile_sequence = {profile.sequence}",
+            "allow_unbound_streams = true",
         })
             CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
+        var closedProfile = plan.Realm.Profile with
+        {
+            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy, false),
+        };
+        var closedConfiguration = (plan with { Realm = plan.Realm with { Profile = closedProfile } })
+            .BuildConfiguration(root);
+        CoreProbe.Equal(true, closedConfiguration.Split('\n').Any(candidate => candidate.Trim() == "allow_unbound_streams = false"));
         await File.WriteAllTextAsync(path, configuration);
         CoreProbe.Equal(profile.realmName, uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path).Realm);
     }

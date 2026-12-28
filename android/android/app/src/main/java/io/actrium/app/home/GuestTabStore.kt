@@ -45,6 +45,8 @@ object GuestTabStore {
         val tabId: String,
         var title: String,
         val address: String,
+        /** Canonical `realmId@domain` of the Realm this tab renders, if any. */
+        val realmName: String? = null,
         val fingerprint: String?,
         val packageBytes: ByteArray?,
         val profileJson: String?,
@@ -133,15 +135,28 @@ object GuestTabStore {
             }
 
             val restored = mutableListOf<GuestTab>()
+            // Tabs used the canonical Realm identity as their id before every
+            // tab carried its own UUID; a fresh process has no renderer state
+            // bound to the old id, so the rename is safe here.
+            val renamedIds = mutableMapOf<String, String>()
+            val legacySnapshotIds = mutableMapOf<String, String>()
             val array = json.optJSONArray("tabs") ?: JSONArray()
             for (index in 0 until array.length()) {
                 val tab = array.getJSONObject(index)
                 val rawGroupId = tab.optString("groupId").ifEmpty { DEFAULT_GROUP_ID }
                 val validGroupId = if (restoredGroups.any { it.id == rawGroupId }) rawGroupId else DEFAULT_GROUP_ID
+                val rawTabId = tab.getString("tabId")
+                val tabId = if (isLegacyRealmTabId(rawTabId)) {
+                    UUID.randomUUID().toString().also { renamedIds[rawTabId] = it }
+                } else {
+                    rawTabId
+                }
+                if (tabId != rawTabId) legacySnapshotIds[tabId] = rawTabId
                 restored += GuestTab(
-                    tabId = tab.getString("tabId"),
+                    tabId = tabId,
                     title = tab.optString("title"),
                     address = tab.getString("address"),
+                    realmName = tab.optString("realmName").takeIf { it.isNotEmpty() },
                     fingerprint = null,
                     packageBytes = null,
                     profileJson = null,
@@ -155,22 +170,26 @@ object GuestTabStore {
                 restored.firstOrNull()?.tabId
             } else {
                 val persistedId = json.optString("activeTabId")
+                val renamedId = renamedIds[persistedId]
                 when {
                     // An empty ID is an explicitly selected blank tab, not
                     // missing session data.
                     persistedId.isEmpty() -> null
                     restored.any { it.tabId == persistedId } -> persistedId
+                    renamedId != null && restored.any { it.tabId == renamedId } -> renamedId
                     else -> restored.firstOrNull()?.tabId
                 }
             }
             // Restored tabs keep the thumbnail captured when they were last
             // visible (stale, but far better than a black placeholder).
             for (tab in restored) {
-                val png = File(dir, "${tab.tabId}.png")
+                val snapshotId = legacySnapshotIds[tab.tabId] ?: tab.tabId
+                val png = File(dir, "$snapshotId.png")
                 if (png.exists()) {
                     BitmapFactory.decodeFile(png.absolutePath)?.let { snapshots[tab.tabId] = it }
                 }
             }
+            if (renamedIds.isNotEmpty()) persist()
         }
     }
 
@@ -240,6 +259,7 @@ object GuestTabStore {
             tabId = UUID.randomUUID().toString(),
             title = source.title,
             address = source.address,
+            realmName = source.realmName,
             fingerprint = null,
             packageBytes = null,
             profileJson = null,
@@ -361,6 +381,7 @@ object GuestTabStore {
         val tabId: String,
         val title: String,
         val address: String,
+        val realmName: String?,
         val scrollOffsets: Map<String, ScrollOffset>,
         val groupId: String,
     )
@@ -392,6 +413,7 @@ object GuestTabStore {
                             .put("title", tab.title)
                             .put("address", tab.address)
                             .put("groupId", tab.groupId)
+                            .apply { tab.realmName?.let { put("realmName", it) } }
                             .put(
                                 "scrollOffsets",
                                 JSONObject().apply {
@@ -430,7 +452,7 @@ object GuestTabStore {
             activeGroupId = activeGroupId,
             groups = tabGroups.map { GroupSnapshot(it.id, it.name) },
             tabs = openTabs.map { tab ->
-                TabSnapshot(tab.tabId, tab.title, tab.address, tab.scrollOffsets.snapshot(), tab.groupId)
+                TabSnapshot(tab.tabId, tab.title, tab.address, tab.realmName, tab.scrollOffsets.snapshot(), tab.groupId)
             },
         )
         persistExecutor.execute {

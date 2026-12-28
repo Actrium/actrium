@@ -519,6 +519,12 @@ check_pattern_in_each_file \
   "Windows shell does not bind the app menu to the toolbar" \
   windows/src/MainForm.cs
 
+check_pattern_in_each_file \
+  'toolbar\.ReloadRequested.*ExecuteCommand\(BrowserMenuCommand\.Reload\)' \
+  "Windows toolbar uses the same reload command during navigation" \
+  "Windows toolbar must route refresh to the reload command" \
+  windows/src/MainForm.cs
+
 # Explicit decision (Chrome/Edge default): no toolbar Home button. Home
 # stays a menu command plus Alt+Home, routed through the command router.
 if rg -q 'HomeRequested' windows/src/BrowserToolbar.cs; then
@@ -1112,7 +1118,7 @@ check_pattern_in_each_file \
   windows/src/MainForm.cs
 
 missing_permission_manager_symbols=()
-for permission_manager_symbol in HandlePermissionRequested MessageBox CoreWebView2PermissionState; do
+for permission_manager_symbol in HandlePermissionRequested TaskDialog 'DefaultButton = deny' CoreWebView2PermissionState; do
   if ! rg -q "$permission_manager_symbol" windows/src/BrowserPermissionManager.cs; then
     missing_permission_manager_symbols+=("$permission_manager_symbol")
   fi
@@ -1203,7 +1209,7 @@ check_pattern_in_each_file \
   windows/tests/Program.cs
 
 missing_navigation_calls=()
-for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateLibraryTab OpenNewWindowRequestAsync ReloadOrStopActiveTab ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
+for navigation_call in GoBack GoForward Reload Stop NavigationPolicy HandleNavigationStarting HandleWebResourceRequested SyncStatusBarText NavigateBack NavigateForward NavigateLibraryTab OpenNewWindowRequestAsync ReloadActiveTab StopLoadingActiveTab OpenDeveloperTools OpenDownloadsFolder OpenLastDownload RevealLastDownloadInFolder TryGetLastCompletedDownloadPath SetLastCompletedDownload HasCompletedDownload ToggleActivePageBookmark IsAddressBookmarked RecordHistoryVisit ClearLocalHistory CopyActivePageAddress OpenActivePageInDefaultBrowser OpenLocalFile PrintActiveTab ClearBrowsingDataAsync SaveActiveTabAsPdfAsync ToggleContentBlocking PersistContentBlockingSettings SetSearchEngine SetRestorePreviousSession ZoomInActiveTab ZoomOutActiveTab ResetActiveTabZoom ToggleBrowserFullScreen OpenFindBar CloseFindBar FindInActiveTabAsync RepeatFind ReopenClosedTab DuplicateActiveTab RequestNewWindow TryHandleTabShortcut ProcessCmdKey; do
   if ! rg -q "$navigation_call" windows/src/MainForm.cs; then
     missing_navigation_calls+=("$navigation_call")
   fi
@@ -1979,6 +1985,33 @@ check_pattern_in_each_file \
   "Windows packaging entry point delegates to the PowerShell pipeline" \
   "Windows packaging entry point does not delegate to the PowerShell pipeline" \
   scripts/actrium/package-windows.sh
+
+if rg -q 'SetCurrentProcessExplicitAppUserModelID\("io\.actrium\.windows"\)' windows/src/Program.cs &&
+   rg --crlf -q '^#define WindowsAppId "io\.actrium\.windows"$' windows/packaging/actrium-installer.iss &&
+   rg --crlf -q '^AppId=\{#WindowsAppId\}$' windows/packaging/actrium-installer.iss &&
+   rg -q '^Name: "\{autoprograms\}.*AppUserModelID: "\{#WindowsAppId\}"' windows/packaging/actrium-installer.iss; then
+  print_ok "Windows process, Start menu shortcut and installer share the same identity"
+else
+  print_failure "Windows process, Start menu shortcut and installer must use io.actrium.windows"
+fi
+
+if rg -Fq "CopyFile(ExpandConstant('{autoprograms}\Actrium.lnk'), Path, True)" windows/packaging/actrium-installer.iss; then
+  print_ok "Desktop shortcut inherits the Start menu AppUserModelID without overwriting existing files"
+else
+  print_failure "Desktop shortcut must preserve the Start menu AppUserModelID and existing files"
+fi
+
+if awk '
+  /^procedure CurUninstallStepChanged/ { uninstall = 1 }
+  uninstall && /UnpinShellLink\(Path\)/ { unpin = NR }
+  uninstall && /DeleteFile\(Path\)/ { deleteLine = NR }
+  /^end;/ { uninstall = 0 }
+  END { exit !(unpin && unpin < deleteLine) }
+' windows/packaging/actrium-installer.iss; then
+  print_ok "Uninstall unpins the desktop shortcut before deleting it"
+else
+  print_failure "Uninstall must unpin the desktop shortcut before deleting it"
+fi
 
 missing_installer_policy_symbols=()
 for installer_symbol in \

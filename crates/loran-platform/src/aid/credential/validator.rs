@@ -11,10 +11,10 @@ use crate::aid::key_cache::KeyCache;
 use actr_protocol::{AIdCredential, ActrId, IdentityClaims};
 use base64::Engine as _;
 use ed25519_dalek::VerifyingKey;
-use once_cell::sync::OnceCell;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
-static KEY_CACHE: OnceCell<Arc<KeyCache>> = OnceCell::new();
+static KEY_CACHE: OnceCell<Arc<KeyCache>> = OnceCell::const_new();
 
 /// AId Token verifier - verifies AIdCredential via static methods (Ed25519 signature)
 pub struct AIdCredentialValidator;
@@ -24,14 +24,22 @@ impl AIdCredentialValidator {
     ///
     /// Can be called multiple times; the first call takes effect, subsequent calls are ignored (idempotent).
     pub async fn init(sqlite_path: &std::path::Path) -> Result<(), AidError> {
-        if KEY_CACHE.get().is_some() {
-            return Ok(());
-        }
-        let cache_db = sqlite_path.join("signaling_key_cache.db");
-        let cache = KeyCache::new(&cache_db).await?;
-        // Best-effort set; concurrent callers may race but both produce valid caches
-        let _ = KEY_CACHE.set(Arc::new(cache));
-        Ok(())
+        Self::init_once(&KEY_CACHE, sqlite_path).await
+    }
+
+    async fn init_once(
+        cell: &OnceCell<Arc<KeyCache>>,
+        sqlite_path: &std::path::Path,
+    ) -> Result<(), AidError> {
+        // Serialize SQLite open, WAL configuration and schema creation, not
+        // just publication of the pool. A failed initializer leaves the cell empty.
+        cell.get_or_try_init(|| async {
+            KeyCache::new(sqlite_path.join("signaling_key_cache.db"))
+                .await
+                .map(Arc::new)
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Get the global KeyCache instance
@@ -256,6 +264,29 @@ mod tests {
             signature: key.sign(&bytes).to_bytes().to_vec().into(),
             claims: bytes.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_initializers_share_the_first_successful_open() {
+        let cell = OnceCell::new();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        assert!(
+            AIdCredentialValidator::init_once(&cell, &missing)
+                .await
+                .is_err()
+        );
+        assert!(cell.get().is_none());
+
+        // Poll the good initializer first. The second would fail if it tried
+        // to open a separate database before the first one was published.
+        let (first, second) = tokio::join!(biased;
+            AIdCredentialValidator::init_once(&cell, dir.path()),
+            AIdCredentialValidator::init_once(&cell, &missing),
+        );
+        first.unwrap();
+        second.unwrap();
+        assert!(cell.get().is_some());
     }
 
     #[tokio::test]

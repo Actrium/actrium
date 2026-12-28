@@ -1742,6 +1742,7 @@ impl SwRuntime {
             criteria: Some(criteria),
             client_location: None,
             client_fingerprint: self.service_fingerprint.clone(),
+            ..Default::default()
         };
 
         let envelope = SignalingEnvelope {
@@ -1854,6 +1855,7 @@ impl SwRuntime {
             client_location: None,
             client_fingerprint: crate::dependency_aliases::fingerprint_for(target_type)
                 .unwrap_or_default(),
+            ..Default::default()
         };
 
         let envelope = SignalingEnvelope {

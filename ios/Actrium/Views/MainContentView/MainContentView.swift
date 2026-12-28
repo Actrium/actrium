@@ -41,6 +41,19 @@ struct MainContentView: View {
                     isAddressBarFirstResponder = false
                 }
             }
+            // Rejected actr:// links (discovery/admission/verification failures)
+            .alert(
+                "Invalid Actr Link",
+                isPresented: Binding(
+                    get: { viewModel.realmLinkError != nil },
+                    set: { if !$0 { viewModel.realmLinkError = nil } }
+                ),
+                presenting: viewModel.realmLinkError
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { error in
+                Text(error.message)
+            }
             // Note: Drag and drag processing moved ReactNativeTabHostView It's... Glass View
             .toolbar {
                 ToolbarItemGroup(placement: .principal) {
@@ -122,7 +135,7 @@ private struct AddressBarContainer: View {
     var toggleLeftPanel: () -> Void
     var refreshAction: () -> Void
     
-    private let placeholder = "Search from bookmark or enter app id"
+    private let placeholder = "Search favorites or enter an app id"
     @State private var focusRingScale: CGFloat = 1.0
     @State private var focusRingOpacity: Double = 0.0
     

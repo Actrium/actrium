@@ -150,6 +150,7 @@ final class SyncManager: ObservableObject {
              "adapterUnsupported",
              "storageSetupRequired",
              "recoveryRequired",
+             "authExpired",
              "providerAuthRequired",
              "providerQuotaExceeded":
             return true
@@ -166,7 +167,7 @@ final class SyncManager: ObservableObject {
             return "Folder not supported"
         case "storageSetupRequired", "recoveryRequired":
             return "Folder needs setup"
-        case "providerAuthRequired":
+        case "authExpired", "providerAuthRequired":
             return "Folder access required"
         case "providerQuotaExceeded":
             return "Folder is full"

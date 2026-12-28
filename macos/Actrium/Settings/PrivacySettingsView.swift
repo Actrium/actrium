@@ -35,7 +35,8 @@ struct PrivacySettingsView: View {
     @State private var showPackageCacheConfirmation = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
             // Ad Blocking
             Text("Content Blocking")
                 .font(.headline)
@@ -133,10 +134,10 @@ struct PrivacySettingsView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-
-            Spacer()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
         }
-        .padding(20)
         .task {
             await refreshPackageCacheSize()
         }
@@ -167,7 +168,7 @@ struct PrivacySettingsView: View {
 
     @MainActor
     private func clearPackageCache() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         isClearingPackageCache = true
         let protectedDigests = appDelegate.protectedPackageDigests()
         Task { @MainActor in

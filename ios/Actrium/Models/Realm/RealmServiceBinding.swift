@@ -1,6 +1,7 @@
 import Actr
 import ActrBindings
 import ActriumCore
+import Combine
 import Foundation
 import os
 
@@ -61,6 +62,13 @@ nonisolated protocol RealmServiceBindingHandle: AnyObject, Sendable {
     func subscribe(events: [String], generation: UInt64) async throws
     func suspendEvents(ifGeneration generation: UInt64) async
     func stop() async
+}
+
+nonisolated protocol RealmServiceTopologyControlling: RealmServiceBindingHandle {
+    var topologyAllowed: Bool { get }
+    /// Updates the active topology and returns `true` only when the
+    /// canonical active edge set actually changed.
+    func setActiveTopology(edgesJson: String) throws -> Bool
 }
 
 nonisolated protocol RealmServiceUploading: RealmServiceBindingHandle {
@@ -129,7 +137,9 @@ private final class RealmServiceEventRoutingSnapshot: @unchecked Sendable {
 }
 
 @MainActor
-final class RealmServiceBindings {
+final class RealmServiceBindings: ObservableObject {
+    @Published private(set) var badges: [GuestSessionKey: TabSecurityState] = [:]
+    private var monitors: [GuestSessionKey: RealmAssuranceMonitor] = [:]
     static let shared = RealmServiceBindings()
     private struct ReplyStreamKey: Hashable {
         let bindingId: UUID
@@ -167,6 +177,7 @@ final class RealmServiceBindings {
     private var bindingEventGenerations: [UUID: UInt64] = [:]
     var eventHandler: ((GuestSessionKey, RealmServiceEvent) -> Void)?
     var replyStreamHandler: ((GuestSessionKey, RealmServiceEvent) async -> Void)?
+    var topologyHandler: ((UUID, UUID) -> Void)?
     /// Every open tab across live windows, used by ACTR Discovery to enumerate
     /// the Realm tabs it may inspect. Wired from `BrowserViewModel.init`.
     var openTabs: @MainActor () -> [Tab] = { [] }
@@ -186,11 +197,54 @@ final class RealmServiceBindings {
         routingSnapshot.replace(with: subscriptions)
     }
 
+    func badge(for tabId: UUID, windowId: UUID? = nil) -> TabSecurityState? {
+        badges[GuestSessionKey(tabId: tabId, windowId: windowId)]
+    }
+
+    func bindingId(for tabId: UUID, windowId: UUID? = nil) -> UUID? {
+        bindings[GuestSessionKey(tabId: tabId, windowId: windowId)]?.id
+    }
+
+    func attachAssuranceMonitor(
+        for tabId: UUID,
+        windowId: UUID? = nil,
+        query: @escaping () async throws -> RealmAssurance,
+        changes: AsyncStream<Bool>? = nil,
+        connect: (() async throws -> Void)? = nil
+    ) {
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        monitors.removeValue(forKey: session)?.stop()
+        badges[session] = .unknown
+        let monitor = RealmAssuranceMonitor(
+            query: query,
+            badge: { [weak self] state in
+                if self?.badges[session] != state { self?.badges[session] = state }
+            }
+        )
+        monitors[session] = monitor
+        if let changes { monitor.observe(changes) }
+        if let connect { monitor.startConnection(connect: connect) }
+    }
+
     func attach(_ binding: any RealmServiceBindingHandle, to tabId: UUID, windowId: UUID? = nil) {
         remove(tabId, windowId: windowId)
         let session = GuestSessionKey(tabId: tabId, windowId: windowId)
         bindings[session] = binding
         bindingSessions[binding.id] = session
+        guard let binding = binding as? RealmServiceBinding else { return }
+        badges[session] = .unknown
+        guard binding.hasVerifier else { return }
+        attachAssuranceMonitor(
+            for: tabId,
+            windowId: windowId,
+            query: { try await binding.badgeAssurance() },
+            changes: binding.runtimeChanges.stream,
+            connect: { _ = try await binding.connect() }
+        )
+    }
+
+    func refreshAssurance() {
+        for monitor in monitors.values { monitor.resume() }
     }
 
     func remove(_ tabId: UUID, windowId: UUID? = nil) {
@@ -199,6 +253,8 @@ final class RealmServiceBindings {
             $0.key != tabId && $0.value.scope.sourceTabId != tabId
         }
         let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        monitors.removeValue(forKey: session)?.stop()
+        if badges[session] != nil { badges.removeValue(forKey: session) }
         retireReplyStreams(for: session)
         guard let binding = bindings.removeValue(forKey: session) else { return }
         bindingSessions.removeValue(forKey: binding.id)
@@ -272,17 +328,19 @@ final class RealmServiceBindings {
         publish: @escaping @MainActor (RealmDiscoveryProgress, @escaping RealmDiscoveryValidation) async throws -> Void
     ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
         let tabs = openTabs()
-        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
+        guard let page = tabs.first(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
             throw RealmServiceError(message: "The ACTR Discovery tab is no longer available.")
         }
         switch operation {
         case .listTabs:
             discoveryRequests.removeValue(forKey: tabId)
             assuranceSources.removeValue(forKey: tabId)
+            let target = SystemTabType.discoverySource(in: page.url)
             let sources = tabs.compactMap { tab -> RealmDiscoveryTab? in
                 guard let binding = binding(for: tab.id) else { return nil }
                 return RealmDiscoveryTab(
-                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm
+                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm,
+                    initialSource: tab.id == target
                 )
             }
             return (.tabs(sources), {})
@@ -307,7 +365,7 @@ final class RealmServiceBindings {
             let snapshot = RealmDiscoverySnapshot(
                 realm: graph.realm, frontPackage: graph.frontPackage, primaryPackage: graph.primaryPackage,
                 packages: graph.packages, connection: graph.connection, instances: graph.instances,
-                discoveryId: requestID
+                discoveryId: requestID, app: graph.app, activeEdges: graph.activeEdges
             )
             let scope = RealmDiscoveryAssuranceScope(
                 tabId: tabId, sourceTabId: sourceTabId, sourceBindingId: sourceBindingId, discoveryId: requestID
@@ -410,6 +468,18 @@ final class RealmServiceBindings {
         try validateDiscoverySourceTabs(sourceTabId: sourceTabId, discoveryTabId: discoveryTabId)
         guard self.binding(for: sourceTabId) === binding else {
             throw RealmDiscoveryConnectionChanged()
+        }
+    }
+
+    func setActiveTopology(_ edges: String, tabId: UUID, windowId: UUID? = nil) throws {
+        let session = try session(for: tabId, windowId: windowId, allowsTabFallback: windowId == nil)
+        guard let source = bindings[session] as? any RealmServiceTopologyControlling, source.topologyAllowed else {
+            throw RealmServiceError(message: "No application topology for this tab.")
+        }
+        guard try source.setActiveTopology(edgesJson: edges) else { return }
+        monitors[session]?.topologyChanged()
+        for tab in openTabs() where tab.systemTabType == .actrDiscovery {
+            topologyHandler?(tab.id, source.id)
         }
     }
 
@@ -784,7 +854,46 @@ actor RealmServiceEventPeerController {
     }
 }
 
-actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
+/// Tracks when the active Service target was last verified via discovery.
+/// Reusing a recently verified healthy connection avoids sending a
+/// `RouteCandidates` request to signaling on every RPC (for example during
+/// high-frequency streaming polls), while still allowing periodic refresh
+/// and immediate forced rediscovery after transport or peer failures.
+nonisolated struct RealmServiceTargetCache: Sendable {
+    static let defaultTTL: Duration = .seconds(30)
+
+    private(set) var target: ActrBindings.ActrId?
+    private var verifiedAt: ContinuousClock.Instant?
+    let ttl: Duration
+
+    init(ttl: Duration = Self.defaultTTL) {
+        self.ttl = ttl
+    }
+
+    mutating func recordVerified(
+        _ target: ActrBindings.ActrId,
+        at now: ContinuousClock.Instant = .now
+    ) {
+        self.target = target
+        self.verifiedAt = now
+    }
+
+    func isFresh(
+        for target: ActrBindings.ActrId,
+        at now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard self.target == target, let verifiedAt else { return false }
+        return verifiedAt.duration(to: now) < ttl
+    }
+
+    mutating func invalidate(ifTarget target: ActrBindings.ActrId? = nil) {
+        if let target, self.target != target { return }
+        self.target = nil
+        self.verifiedAt = nil
+    }
+}
+
+actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, RealmServiceTopologyControlling {
     private struct Provider: Decodable {
         struct Signaling: Decodable {
             let url: String
@@ -836,6 +945,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         let reference: ActrRefWrapper
         let session: ActrPeerSessionWrapper?
         let target: ActrBindings.ActrId
+        let monitoring: MobileMonitoringHandle?
+
+        init(
+            reference: ActrRefWrapper,
+            session: ActrPeerSessionWrapper?,
+            target: ActrBindings.ActrId,
+            monitoring: MobileMonitoringHandle? = nil
+        ) {
+            self.reference = reference
+            self.session = session
+            self.target = target
+            self.monitoring = monitoring
+        }
 
         func call(route: String, capability: String, payload: Data, timeoutMs: UInt64) async throws -> Data {
             if let session {
@@ -866,6 +988,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     /// under the same Front (which only changes `RuntimeConnection.id`) cannot
     /// keep handing out the old snapshot's assurance results.
     private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+    nonisolated let hasVerifier: Bool
+    nonisolated let topology: ActrTabTopology
+    nonisolated let topologyAllowed: Bool
+
+    nonisolated func setActiveTopology(edgesJson: String) throws -> Bool {
+        let previous = topology.activeEdges()
+        try topology.setActiveTopology(edgesJson: edgesJson)
+        return topology.activeEdges() != previous
+    }
+    nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
     private let profile: AppProfileInfo
     private let front: Data
     private let metadata: ActriumSessionMetadata
@@ -898,10 +1031,23 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     private var activeReplyConnection: RuntimeConnection? {
         replyStreams.values.lazy.filter { !$0.cancelled && !$0.peerLost }.compactMap(\.connection).first
     }
+    nonisolated enum ConnectionSelectionSource: Equatable, Sendable {
+        case pinned
+        case cached
+        case rediscovered
+    }
+
+    private struct ResolvedConnection: Sendable {
+        let connection: RuntimeConnection
+        let source: ConnectionSelectionSource
+    }
+
     private let eventRelay: RealmServiceEventRelay
     private let eventPeers = RealmServiceEventPeerController()
+    private var targetCache = RealmServiceTargetCache()
+    private let discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)?
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
-    private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
+    private var recovery: (id: UUID, task: Task<ResolvedConnection, Error>, discoversTarget: Bool)?
     private var stopped = false
 
     /// MainActor-confined so the event relay can bind the shared registry;
@@ -915,7 +1061,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         trustedFrontKey: Data,
         capabilitiesJSON: String,
         permissions: [String],
-        tabId: String
+        tabId: String,
+        discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)? = nil
     ) throws {
         let connection = try Connection(profile: profile, verifiedProfileBody: verifiedProfileBody)
         let capabilities = try JSONDecoder().decode(Capabilities.self, from: Data(capabilitiesJSON.utf8))
@@ -939,6 +1086,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             ),
             trustedFrontKey: trustedFrontKey,
             routes: declaredRoutes,
+            topologyAllowed: permissions.contains("host:tab.setActiveTopology") || permissions.contains("host:tab"),
             events: Set(services.flatMap { $0.events ?? [] }),
             replyStreamsAllowed: streamRPC.contains("register")
                 && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) }),
@@ -947,7 +1095,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                     || (permissions.contains("host:service-stream.send")
                         && permissions.contains("host:service-stream.closeUpload")))
                 && metadata.programCapabilities.contains("host:service-stream.send"),
-            tabId: tabId
+            tabId: tabId,
+            discoveryConnectionOverride: discoveryConnectionOverride
         )
     }
 
@@ -961,16 +1110,21 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         serviceType: ActrBindings.ActrType,
         trustedFrontKey: Data,
         routes: Set<String>,
+        topologyAllowed: Bool,
         events: Set<String>,
         replyStreamsAllowed: Bool,
         uploadsAllowed: Bool,
-        tabId: String
+        tabId: String,
+        discoveryConnectionOverride: (@Sendable () async throws -> DiscoveryConnection)? = nil
     ) throws {
         self.connection = connection
         self.profile = profile
+        self.hasVerifier = profile.verifier != nil
+        self.topologyAllowed = topologyAllowed
         let bindingId = UUID()
         self.id = bindingId
         self.eventRelay = RealmServiceEventRelay(bindingId: bindingId, registry: .shared)
+        self.discoveryConnectionOverride = discoveryConnectionOverride
         self.front = front
         self.metadata = metadata
         self.frontType = frontType
@@ -990,7 +1144,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         func literal<T: Encodable>(_ value: T) throws -> String {
             try String(decoding: encoder.encode(value), as: UTF8.self)
         }
-        self.configuration = try """
+        var configuration = try """
         edition = 1
         [signaling]
         url = \(literal(connection.signalingURL))
@@ -1013,6 +1167,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         kind = "static"
         pubkey_b64 = \(literal(trustedFrontKey.base64EncodedString()))
         """
+        if let verifier = profile.verifier {
+            configuration += try """
+
+            [verifier]
+            url = \(literal(verifier.url))
+            public_key = \(literal(verifier.publicKey))
+            policy_digest = \(literal(verifier.policyDigest))
+            profile_sequence = \(profile.sequence)
+            allow_unbound_streams = \(verifier.allowUnboundStreams ? "true" : "false")
+            """
+        }
+        self.configuration = configuration
+        self.topology = try ActrTabTopology(packagesJson: literal(Self.discoveryPackages(profile)))
     }
 
     func call(_ request: RealmServiceCall) async throws -> Data {
@@ -1021,22 +1188,28 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
         }
         let eventGeneration = await eventPeers.activeGeneration()
-        let connection = try await selectReplyConnection(eventGeneration: eventGeneration)
-        guard !stopped else { throw CancellationError() }
-        do {
-            return try await connection.call(
-                route: request.route,
-                capability: routeCapabilities[request.route] ?? "service",
-                payload: request.payload,
-                timeoutMs: UInt64(request.timeoutMs)
-            )
-        } catch let error as ActrBindings.ActrError {
-            if case .ConnectionNotReady = error {
-                failReplies(for: connection.target)
-                uploads.invalidate { $0.id == connection.id }
+        return try await Self.dispatchCall(
+            select: {
+                let resolved = try await self.selectReplyConnection(eventGeneration: eventGeneration)
+                guard !self.stopped else { throw CancellationError() }
+                return (resolved.connection, resolved.source)
+            },
+            dispatch: { connection in
+                try await connection.call(
+                    route: request.route,
+                    capability: self.routeCapabilities[request.route] ?? "service",
+                    payload: request.payload,
+                    timeoutMs: UInt64(request.timeoutMs)
+                )
+            },
+            invalidateTarget: { connection in
+                self.targetCache.invalidate(ifTarget: connection.target)
+            },
+            onConnectionNotReady: { connection in
+                self.failReplies(for: connection.target)
+                self.uploads.invalidate { $0.id == connection.id }
             }
-            throw error
-        }
+        )
     }
 
     func callUpload(_ request: RealmServiceCall, _ upload: RealmServiceCall.Upload) async throws -> Data {
@@ -1088,7 +1261,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         try uploads.reserve(request.id, route: request.route, scope: uploadScope)
         do {
             let generation = await eventPeers.activeGeneration()
-            let peer = try await selectReplyConnection(eventGeneration: generation)
+            let peer = try await selectReplyConnection(eventGeneration: generation).connection
             try uploads.pin(request.id, peer: peer)
             let response = try await uploadRPC(request, peer: peer)
             guard uploads.isActive(request.id) else { throw CancellationError() }
@@ -1211,7 +1384,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         }
         replyStreams[subscriptionId] = ReplyStream(streamId: streamId, fail: fail)
         do {
-            let connection = try await selectReplyConnection()
+            let connection = try await selectReplyConnection().connection
             try Task.checkCancellation()
             if replyStreams.values.contains(where: { $0.connection?.target == connection.target && $0.peerLost }) {
                 throw RealmServiceError(message: "The previous Service reply stream is closing. Retry the registration.")
@@ -1311,6 +1484,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     }
 
     private func failReplies(for target: ActrBindings.ActrId) {
+        targetCache.invalidate(ifTarget: target)
         guard !Task.isCancelled, activeReplyConnection?.target == target else { return }
         let failure = RealmServiceFailure(code: "realm_service_peer_lost", message: "The Service for this reply stream is unavailable.")
         for (id, stream) in replyStreams where stream.connection?.target == target && !stream.cancelled && !stream.peerLost {
@@ -1320,34 +1494,70 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         stopReplyPeerMonitorIfIdle()
     }
 
-    private func selectReplyConnection(eventGeneration: UInt64? = nil) async throws -> RuntimeConnection {
-        let connection = try await RealmServiceReplySelection.resolve(pinned: {
-            guard let connection = activeReplyConnection, connection.session == nil else { return nil }
-            return connection
+    private func selectReplyConnection(
+        eventGeneration: UInt64? = nil,
+        forceRediscover: Bool = false
+    ) async throws -> ResolvedConnection {
+        let resolved = try await RealmServiceReplySelection.resolve(pinned: {
+            guard !forceRediscover, let connection = activeReplyConnection, connection.session == nil else {
+                return nil
+            }
+            return ResolvedConnection(connection: connection, source: .pinned)
         }) {
-            try await readyConnection(resolveTargetForCall: true, eventGeneration: eventGeneration)
+            try await readyConnectionWithMeta(
+                resolveTargetForCall: true,
+                forceRediscover: forceRediscover,
+                eventGeneration: eventGeneration
+            )
         }
         guard !stopped else { throw CancellationError() }
-        return connection
+        return resolved
+    }
+
+    private func readyConnection(
+        resolveTargetForCall: Bool = false,
+        eventGeneration: UInt64? = nil
+    ) async throws -> RuntimeConnection {
+        try await readyConnectionWithMeta(
+            resolveTargetForCall: resolveTargetForCall,
+            forceRediscover: false,
+            eventGeneration: eventGeneration
+        ).connection
+    }
+
+    private func currentTargetCache() -> RealmServiceTargetCache {
+        targetCache
+    }
+
+    private func recordVerifiedTarget(_ target: ActrBindings.ActrId) {
+        targetCache.recordVerified(target)
+    }
+
+    private func isCachedTargetFresh() -> Bool {
+        guard let target = targetCache.target else { return false }
+        return targetCache.isFresh(for: target)
     }
 
     /// Return a connection whose session is valid on the current verified
     /// channel. Actor reentrancy is serialized through one shared recovery
     /// task, so concurrent requests cannot Resume or re-Attach independently.
-    private func readyConnection(
+    private func readyConnectionWithMeta(
         resolveTargetForCall: Bool = false,
+        forceRediscover: Bool = false,
         eventGeneration: UInt64? = nil
-    ) async throws -> RuntimeConnection {
+    ) async throws -> ResolvedConnection {
         guard !stopped else { throw CancellationError() }
+        let needsDiscovery = resolveTargetForCall && (forceRediscover || !isCachedTargetFresh())
         if let recovery {
-            if resolveTargetForCall && !recovery.discoversTarget {
+            if needsDiscovery && !recovery.discoversTarget {
                 let id = recovery.id
                 let recovered = try await Self.recoverCallAfterJoining(
                     recovery: recovery.task,
                     recover: { joined in
                         try await self.recoverJoinedCall(
-                            joined: joined,
+                            joined: joined.connection,
                             replacingRecovery: id,
+                            forceRediscover: forceRediscover,
                             eventGeneration: eventGeneration
                         )
                     },
@@ -1358,8 +1568,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                         if self.recovery?.id == id {
                             self.recovery = nil
                         }
-                        return try await self.readyConnection(
+                        return try await self.readyConnectionWithMeta(
                             resolveTargetForCall: true,
+                            forceRediscover: forceRediscover,
                             eventGeneration: eventGeneration
                         )
                     }
@@ -1375,32 +1586,46 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         let id = UUID()
         // Reserve the shared slot before connect() can suspend this actor.
         // Every reentrant caller then awaits this same Resume/re-Attach.
-        let task = Task<RuntimeConnection, Error> {
+        let task = Task<ResolvedConnection, Error> {
             let connection = try await self.connect()
             if resolveTargetForCall {
-                // Discover before touching the old session. If A is offline and
-                // B is now the unique Service, resuming A first would surface a
-                // transport error and hide the available replacement.
-                let discovery = try await self.eventPeers.resolve(
-                    ifGeneration: eventGeneration,
-                    reference: connection.reference,
-                    serviceType: self.serviceType
-                )
-                return try await Self.recoverDiscoveredConnection(
+                let outcome = try await Self.resolveCallConnection(
                     currentTarget: connection.target,
-                    discoveredTarget: discovery.target,
-                    retarget: { try await self.retarget(connection, to: discovery.target) },
-                    resume: { try await self.resumeOrReattach(connection) },
-                    commit: { recovered in
-                        await self.eventPeers.commit(
-                            discovery, reference: recovered.reference, target: recovered.target
+                    cache: await self.currentTargetCache(),
+                    forceRediscover: forceRediscover,
+                    reuse: { try await self.resumeOrReattach(connection) },
+                    rediscover: {
+                        // Discover before touching the old session. If A is offline and
+                        // B is now the unique Service, resuming A first would surface a
+                        // transport error and hide the available replacement.
+                        let discovery = try await self.eventPeers.resolve(
+                            ifGeneration: eventGeneration,
+                            reference: connection.reference,
+                            serviceType: self.serviceType
                         )
+                        let recovered = try await Self.recoverDiscoveredConnection(
+                            currentTarget: connection.target,
+                            discoveredTarget: discovery.target,
+                            retarget: { try await self.retarget(connection, to: discovery.target) },
+                            resume: { try await self.resumeOrReattach(connection) },
+                            commit: { recovered in
+                                await self.eventPeers.commit(
+                                    discovery, reference: recovered.reference, target: recovered.target
+                                )
+                            }
+                        )
+                        await self.recordVerifiedTarget(recovered.target)
+                        return recovered
                     }
                 )
+                return ResolvedConnection(
+                    connection: outcome.connection,
+                    source: outcome.rediscovered ? .rediscovered : .cached
+                )
             }
-            return try await self.resumeOrReattach(connection)
+            return ResolvedConnection(connection: try await self.resumeOrReattach(connection), source: .cached)
         }
-        recovery = (id: id, task: task, discoversTarget: resolveTargetForCall)
+        recovery = (id: id, task: task, discoversTarget: needsDiscovery)
         return try await awaitRecovery(id: id, task: task)
     }
 
@@ -1410,12 +1635,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     private func recoverJoinedCall(
         joined: RuntimeConnection,
         replacingRecovery previousID: UUID,
+        forceRediscover: Bool,
         eventGeneration: UInt64?
-    ) async throws -> RuntimeConnection {
+    ) async throws -> ResolvedConnection {
         guard !stopped else { throw CancellationError() }
         if let recovery, recovery.id != previousID {
-            return try await readyConnection(
+            return try await readyConnectionWithMeta(
                 resolveTargetForCall: true,
+                forceRediscover: forceRediscover,
                 eventGeneration: eventGeneration
             )
         }
@@ -1427,7 +1654,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         Self.publishJoinedRecovery(joined: joined, ownsRecoverySlot: ownsRecoverySlot) { connection in
             self.publishStartup(connection, id: id)
         }
-        let task = Task<RuntimeConnection, Error> {
+        let task = Task<ResolvedConnection, Error> {
             // Once the owner has published, use the latest connection. Another
             // RPC may already have finished the replacement before this waiter.
             let connection = try await Self.joinedRecoveryConnection(
@@ -1435,21 +1662,35 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                 ownsRecoverySlot: ownsRecoverySlot,
                 connect: { try await self.connect() }
             )
-            let discovery = try await self.eventPeers.resolve(
-                ifGeneration: eventGeneration,
-                reference: connection.reference,
-                serviceType: self.serviceType
-            )
-            return try await Self.recoverDiscoveredConnection(
+            let outcome = try await Self.resolveCallConnection(
                 currentTarget: connection.target,
-                discoveredTarget: discovery.target,
-                retarget: { try await self.retarget(connection, to: discovery.target) },
-                resume: { connection },
-                commit: { recovered in
-                    await self.eventPeers.commit(
-                        discovery, reference: recovered.reference, target: recovered.target
+                cache: await self.currentTargetCache(),
+                forceRediscover: forceRediscover,
+                reuse: { connection },
+                rediscover: {
+                    let discovery = try await self.eventPeers.resolve(
+                        ifGeneration: eventGeneration,
+                        reference: connection.reference,
+                        serviceType: self.serviceType
                     )
+                    let recovered = try await Self.recoverDiscoveredConnection(
+                        currentTarget: connection.target,
+                        discoveredTarget: discovery.target,
+                        retarget: { try await self.retarget(connection, to: discovery.target) },
+                        resume: { connection },
+                        commit: { recovered in
+                            await self.eventPeers.commit(
+                                discovery, reference: recovered.reference, target: recovered.target
+                            )
+                        }
+                    )
+                    await self.recordVerifiedTarget(recovered.target)
+                    return recovered
                 }
+            )
+            return ResolvedConnection(
+                connection: outcome.connection,
+                source: outcome.rediscovered ? .rediscovered : .cached
             )
         }
         recovery = (id: id, task: task, discoversTarget: true)
@@ -1458,13 +1699,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
 
     private func awaitRecovery(
         id: UUID,
-        task: Task<RuntimeConnection, Error>
-    ) async throws -> RuntimeConnection {
+        task: Task<ResolvedConnection, Error>
+    ) async throws -> ResolvedConnection {
         do {
             let recovered = try await task.value
             guard !stopped else { throw CancellationError() }
             if recovery?.id == id {
-                publishStartup(recovered, id: id)
+                publishStartup(recovered.connection, id: id)
                 recovery = nil
             }
             return recovered
@@ -1480,6 +1721,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
         startup = (id, Task { connection })
         publishedRuntimeID.withLock { $0 = connection.id }
+        runtimeChanges.continuation.yield(true)
     }
 
     /// Internal for shared-recovery tests. The recovery closure must enter the
@@ -1545,6 +1787,61 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         return recovered
     }
 
+    /// Internal for call-path discovery-caching tests. Reuses a fresh, healthy
+    /// target without issuing `discoverService` (`RouteCandidates`), while
+    /// forcing strict rediscovery when `forceRediscover` is set or the cache
+    /// entry is missing/expired.
+    static func resolveCallConnection<RecoveredConnection: Sendable>(
+        currentTarget: ActrBindings.ActrId,
+        cache: RealmServiceTargetCache,
+        forceRediscover: Bool = false,
+        now: ContinuousClock.Instant = .now,
+        reuse: () async throws -> RecoveredConnection,
+        rediscover: () async throws -> RecoveredConnection
+    ) async throws -> (connection: RecoveredConnection, rediscovered: Bool) {
+        if !forceRediscover, cache.isFresh(for: currentTarget, at: now) {
+            return (try await reuse(), false)
+        }
+        return (try await rediscover(), true)
+    }
+
+    /// Internal for call-dispatch and failover tests. Selects a connection (pinned
+    /// reply peer, cached healthy target, or fresh discovery), dispatches the RPC
+    /// exactly once without replaying ambiguous failures (such as remote 10011
+    /// `ConnectionNotReady` or `DeliveryUncertain`), invalidates the target cache
+    /// on transport/session errors so the next call rediscovers, and notifies
+    /// connection-loss handlers on `ConnectionNotReady`.
+    static func dispatchCall<Connection: Sendable, Result: Sendable>(
+        select: () async throws -> (connection: Connection, source: ConnectionSelectionSource),
+        dispatch: (Connection) async throws -> Result,
+        invalidateTarget: (Connection) async -> Void,
+        onConnectionNotReady: (Connection) async -> Void
+    ) async throws -> Result {
+        let selected = try await select()
+        do {
+            return try await dispatch(selected.connection)
+        } catch {
+            if shouldInvalidateDiscoveredTarget(error) {
+                await invalidateTarget(selected.connection)
+            }
+            if let actrError = error as? ActrBindings.ActrError, case .ConnectionNotReady = actrError {
+                await onConnectionNotReady(selected.connection)
+            }
+            throw error
+        }
+    }
+
+    static func shouldInvalidateDiscoveredTarget(_ error: Error) -> Bool {
+        if requiresReattach(error) { return true }
+        guard let actrError = error as? ActrBindings.ActrError else { return false }
+        switch actrError {
+        case .ConnectionNotReady, .DeliveryUncertain, .Unavailable, .TimedOut, .NotFound:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func requiresReattach(_ error: Error) -> Bool {
         let message = String(describing: error)
         return ["SessionExpired", "SessionEpochMismatch", "ChannelExpired"]
@@ -1565,6 +1862,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             do {
                 try Task.checkCancellation()
                 guard !stopped else { throw CancellationError() }
+                targetCache.recordVerified(replacement.target)
                 return replacement
             } catch {
                 try? await replacement.session?.detach()
@@ -1580,7 +1878,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         if let activeReplyConnection { return activeReplyConnection }
         try? await connection.session?.detach()
         guard !stopped else { throw CancellationError() }
-        let replacement = try await openConnection(using: connection.reference, target: target)
+        let replacement = try await openConnection(
+            using: connection.reference, target: target, monitoring: connection.monitoring
+        )
         do {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
@@ -1626,9 +1926,20 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             } else {
                 node
             }
-            let reference = try await configured.start()
+            // Attach platform lifecycle & network path monitoring before `start()`
+            // so actr receives initial foreground/background state and subsequent
+            // resume / network-switch events.
+            let monitoring = try ActrNode.attachMobileMonitoring(to: configured)
+            let reference: ActrRefWrapper
             do {
-                let connection = try await openConnection(using: reference)
+                reference = try await configured.start()
+            } catch {
+                monitoring.stop()
+                throw error
+            }
+            do {
+                try reference.bindTabTopology(topology: self.topology)
+                let connection = try await openConnection(using: reference, monitoring: monitoring)
                 do {
                     try Task.checkCancellation()
                 } catch {
@@ -1638,10 +1949,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                 // Only publish if this startup is still the current one; a
                 // stopped or superseded binding must not resurrect its ID.
                 if self.startup?.id == id && !self.stopped {
+                    self.targetCache.recordVerified(connection.target)
                     self.publishedRuntimeID.withLock { $0 = connection.id }
+                    self.runtimeChanges.continuation.yield(true)
                 }
                 return connection
             } catch {
+                monitoring.stop()
                 reference.shutdown()
                 await reference.waitForShutdown()
                 throw error
@@ -1660,7 +1974,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
     }
 
     private func openConnection(
-        using reference: ActrRefWrapper, target: ActrBindings.ActrId
+        using reference: ActrRefWrapper,
+        target: ActrBindings.ActrId,
+        monitoring: MobileMonitoringHandle? = nil
     ) async throws -> RuntimeConnection {
         let session: ActrPeerSessionWrapper?
         if Self.actriumAttachEnabled {
@@ -1669,11 +1985,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
             session = nil
         }
-        return RuntimeConnection(reference: reference, session: session, target: target)
+        return RuntimeConnection(reference: reference, session: session, target: target, monitoring: monitoring)
     }
 
     /// Allow the selected Service time to become discoverable after startup.
-    private func openConnection(using reference: ActrRefWrapper) async throws -> RuntimeConnection {
+    private func openConnection(
+        using reference: ActrRefWrapper,
+        monitoring: MobileMonitoringHandle? = nil
+    ) async throws -> RuntimeConnection {
         let deadline = Date().addingTimeInterval(30)
         var lastError: Error?
         while Date() < deadline {
@@ -1681,7 +2000,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             guard !stopped else { throw CancellationError() }
             do {
                 let target = try await findService(using: reference)
-                return try await openConnection(using: reference, target: target)
+                return try await openConnection(using: reference, target: target, monitoring: monitoring)
             } catch {
                 lastError = error
             }
@@ -1761,42 +2080,175 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         guard publishedID == connectionID else { throw RealmDiscoveryConnectionChanged() }
     }
 
+    private nonisolated func discoveryConnection(_ connection: RuntimeConnection) -> DiscoveryConnection {
+        let reference = connection.reference
+        let front = reference.actrId()
+        return DiscoveryConnection(
+            front: front, service: connection.target,
+            kind: connection.session == nil ? .rpc : .attach,
+            prepareService: { target in
+                // An attached session has already been verified by readyConnection().
+                if connection.session == nil {
+                    try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
+                }
+            },
+            lookup: { [sequence = profile.sequence] type in
+                try await reference.discoverProfileCandidates(
+                    targetType: type, count: Self.discoveryCandidateLimit,
+                    profileSequence: sequence, serviceActrId: connection.target
+                )
+            },
+            validate: { [publishedRuntimeID] in
+                // A retarget can switch Services under the same Front, so
+                // the Front identity alone is not enough: the snapshot is
+                // only valid while its original runtime connection is still
+                // the one published for this tab.
+                guard reference.actrId() == front else {
+                    throw RealmDiscoveryConnectionChanged()
+                }
+                try Self.validateDiscoveryConnection(
+                    publishedID: publishedRuntimeID.withLock { $0 }, connectionID: connection.id
+                )
+            }
+        )
+    }
+
     func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
         guard !stopped else { throw CancellationError() }
-        let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
+        let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
+        let connectOverride = discoveryConnectionOverride
+        let snapshot = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: publish) {
+            if let connectOverride {
+                return try await connectOverride()
+            }
             let connection = try await self.readyConnection()
-            let reference = connection.reference
-            let front = reference.actrId()
-            return DiscoveryConnection(
-                front: front, service: connection.target,
-                kind: connection.session == nil ? .rpc : .attach,
-                prepareService: { target in
-                    // An attached session has already been verified by readyConnection().
-                    if connection.session == nil {
-                        try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
-                    }
-                },
-                lookup: { type in
-                    try await reference.discoverProfileCandidates(
-                        targetType: type, count: Self.discoveryCandidateLimit
-                    )
-                },
-                validate: { [publishedRuntimeID] in
-                    // A retarget can switch Services under the same Front, so
-                    // the Front identity alone is not enough: the snapshot is
-                    // only valid while its original runtime connection is still
-                    // the one published for this tab.
-                    guard reference.actrId() == front else {
-                        throw RealmDiscoveryConnectionChanged()
-                    }
-                    try Self.validateDiscoveryConnection(
-                        publishedID: publishedRuntimeID.withLock { $0 }, connectionID: connection.id
-                    )
-                }
-            )
+            return self.discoveryConnection(connection)
         }
         guard !stopped else { throw CancellationError() }
         return snapshot
+    }
+
+    @MainActor
+    static func makeForDiscoveryTesting(
+        profile: AppProfileInfo,
+        tabId: String,
+        frontSerialNumber: UInt64 = 1,
+        serviceSerialNumber: UInt64 = 2
+    ) throws -> RealmServiceBinding {
+        let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
+        let metadata = ActriumSessionMetadata(
+            program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+            packageDigest: Data(),
+            guestDigest: Data(),
+            protocolFingerprint: Data(),
+            runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+            programCapabilities: [],
+            routes: []
+        )
+        let realm = profile.realmName
+        return try RealmServiceBinding(
+            profile: profile,
+            verifiedProfileBody: body,
+            front: Data(),
+            metadata: metadata,
+            trustedFrontKey: Data(),
+            capabilitiesJSON: #"{"hostModules":{}}"#,
+            permissions: [],
+            tabId: tabId,
+            discoveryConnectionOverride: {
+                DiscoveryConnection(
+                    front: ActrBindings.ActrId(realm: realm, serialNumber: frontSerialNumber),
+                    service: ActrBindings.ActrId(realm: realm, serialNumber: serviceSerialNumber),
+                    kind: .rpc,
+                    prepareService: { _ in },
+                    lookup: { type in
+                        let serial = type.name == "front" ? frontSerialNumber : serviceSerialNumber
+                        return [ActrBindings.ActrId(realm: realm, serialNumber: serial)]
+                    },
+                    validate: {}
+                )
+            }
+        )
+    }
+
+    private actor DiscoveryPeer: ActrBindings.RtcPeerStateListener {
+        let onReconnect: @Sendable () async -> Void
+        private var previous: WebRtcPeerStateBridge?
+
+        init(_ onReconnect: @escaping @Sendable () async -> Void) { self.onReconnect = onReconnect }
+
+        func onState(state: WebRtcPeerStateBridge) async {
+            let last = previous
+            previous = state
+            if let last, state.sendable && (!last.sendable || last.pcGeneration != state.pcGeneration) {
+                await onReconnect()
+            }
+        }
+    }
+
+    private func watchBadgePeer(_ connection: RuntimeConnection) async throws {
+        let id = connection.id
+        guard badgePeer?.id != id else { return }
+        let listener = DiscoveryPeer { [publishedRuntimeID, events = runtimeChanges.continuation] in
+            if publishedRuntimeID.withLock({ $0 }) == id { events.yield(true) }
+        }
+        let subscription = await connection.reference.subscribeRtcPeerStatus(peer: connection.target, listener: listener)
+        try Task.checkCancellation()
+        guard publishedRuntimeID.withLock({ $0 }) == id else { throw RealmDiscoveryConnectionChanged() }
+        badgePeer = (id, subscription)
+    }
+
+    private func badgeInstances(_ connection: RuntimeConnection) async throws -> ([RealmDiscoveryInstances], Bool) {
+        let packages = Self.discoveryPackages(profile)
+        guard let front = packages.first(where: { $0.reference == profile.frontPackage }) else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
+        let active = RealmAssurance.reachable(front.actrType, edges)
+        let dependencies = packages.filter {
+            $0.reference != profile.frontPackage && $0.reference != profile.primaryPackage &&
+                active.contains($0.actrType.components(separatedBy: "@")[0])
+        }
+        let unambiguous = dependencies.allSatisfy { dep in
+            packages.filter { $0.actrType == dep.actrType }.count == 1
+        }
+        let instances = try await Self.discoverInstances(
+            dependencies, realm: profile.realmName, publish: { _, _ in },
+            connection: discoveryConnection(connection)
+        )
+        return (instances, unambiguous)
+    }
+
+    /// A badge refresh must not recover or retarget the Service.
+    func badgeAssurance() async throws -> RealmAssurance {
+        guard profile.verifier != nil else {
+            return RealmAssurance(unavailable: "VERIFIER_NOT_CONFIGURED")
+        }
+        guard !stopped, let startup, let runtime = publishedRuntimeID.withLock({ $0 }) else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        let connection = try await startup.task.value
+        try await watchBadgePeer(connection)
+        let front = connection.reference.actrId()
+        let frontId = Self.renderActrId(front)
+        let serviceId = Self.renderActrId(connection.target)
+        let (instances, unambiguous) = try await badgeInstances(connection)
+        let ids = Set(instances.flatMap(\.actrIds)).subtracting([frontId, serviceId])
+        let complete = unambiguous && instances.allSatisfy { item in
+            !item.limitReached && item.errorMessage == nil && item.actrIds.contains(where: ids.contains)
+        }
+        let response = await connection.reference.getApplicationAssurance(
+            frontId: frontId, serviceId: serviceId, dependencyIds: ids.sorted()
+        )
+        try Task.checkCancellation()
+        guard connection.id == runtime, publishedRuntimeID.withLock({ $0 }) == runtime,
+              connection.reference.actrId() == front else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        guard let json = response.valueJson else {
+            return RealmAssurance(unavailable: response.unavailableCode ?? "ASSURANCE_INVALID")
+        }
+        return try RealmAssurance(json: json, front: frontId, service: serviceId, dependencies: ids, complete: complete)
     }
 
     func getApplicationAssurance(
@@ -1829,19 +2281,29 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         return response
     }
 
-    static func discoverySnapshot(
-        in profile: AppProfileInfo, publish: @escaping DiscoveryPublisher,
-        connect: () async throws -> DiscoveryConnection
-    ) async throws -> DiscoveryResult {
-        let packages = profile.packages.map { package in
+    nonisolated private static func discoveryPackages(_ profile: AppProfileInfo) -> [RealmDiscoveryPackage] {
+        profile.packages.map { package in
             RealmDiscoveryPackage(
                 reference: package.reference, actrType: package.actrType,
-                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) }
+                dependencies: package.dependencies.map { .init(alias: $0.alias, targetPackage: $0.targetPackage) },
+                displayName: package.displayName
             )
         }
+    }
+
+    static func discoverySnapshot(
+        in profile: AppProfileInfo, activeEdges: [[String]]? = nil, publish: @escaping DiscoveryPublisher,
+        connect: () async throws -> DiscoveryConnection
+    ) async throws -> DiscoveryResult {
+        let packages = discoveryPackages(profile)
+        let app = RealmDiscoveryApp(
+            displayName: profile.displayName, providerId: profile.providerId,
+            profileSequence: String(profile.sequence), verifierUrl: profile.verifier?.url,
+            applicationTemplateId: profile.applicationTemplateId
+        )
         try await publish(.profile(RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages
+            packages: packages, app: app, activeEdges: activeEdges
         )), {})
         let connection = try await connect()
         try await connection.prepareService(connection.service)
@@ -1851,19 +2313,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         )
         try await publish(.connected(peers), connection.validate)
         let instances = try await discoverInstances(
-            packages, realm: profile.realmName, publish: publish, validate: connection.validate, lookup: connection.lookup
+            packages, realm: profile.realmName, publish: publish, connection: connection
         )
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
             realm: profile.realmName, frontPackage: profile.frontPackage, primaryPackage: profile.primaryPackage,
-            packages: packages, connection: peers, instances: instances
+            packages: packages, connection: peers, instances: instances, app: app, activeEdges: activeEdges
         )
         return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
     }
 
     private static func discoverInstances(
         _ packages: [RealmDiscoveryPackage], realm: String, publish: @escaping DiscoveryPublisher,
-        validate: @escaping RealmDiscoveryValidation, lookup: @escaping DiscoveryLookup
+        connection: DiscoveryConnection
     ) async throws -> [RealmDiscoveryInstances] {
         try await withThrowingTaskGroup(of: RealmDiscoveryInstances.self) { group in
             for actrType in Set(packages.map(\.actrType)) {
@@ -1871,14 +2333,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
                     do {
                         let parts = try ActriumCore.parseActrType(raw: actrType)
                         let type = ActrBindings.ActrType(publisher: parts.publisher, name: parts.name, version: parts.version)
-                        let ids = try await lookup(type)
+                        let ids = try await connection.lookup(type)
                         return RealmDiscoveryInstances(
                             actrType: actrType,
                             actrIds: Set(ids.filter { $0.realm == realm }.map(renderActrId)).sorted(),
                             limitReached: ids.count >= Int(discoveryCandidateLimit)
                         )
                     } catch ActrBindings.ActrError.NotFound(_) {
-                        return RealmDiscoveryInstances(actrType: actrType, actrIds: [])
+                        try Task.checkCancellation()
+                        return RealmDiscoveryInstances(
+                            actrType: actrType, actrIds: []
+                        )
                     } catch {
                         try Task.checkCancellation()
                         return RealmDiscoveryInstances(
@@ -1889,8 +2354,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
             }
             var results: [RealmDiscoveryInstances] = []
             for try await result in group {
-                try validate()
-                try await publish(.instances(result), validate)
+                try connection.validate()
+                try await publish(.instances(result), connection.validate)
                 results.append(result)
             }
             return results.sorted { $0.actrType < $1.actrType }
@@ -1903,7 +2368,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
 
     func stop() async {
         stopped = true
+        targetCache.invalidate()
         publishedRuntimeID.withLock { $0 = nil }
+        badgePeer = nil
+        runtimeChanges.continuation.yield(false)
+        runtimeChanges.continuation.finish()
         uploads.removeAll()
         uploadScope.invalidate()
         replyPeerMonitor?.cancel()
@@ -1924,13 +2393,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading {
         }
         var recovered: RuntimeConnection?
         if let recovery {
-            recovered = try? await recovery.task.value
+            recovered = (try? await recovery.task.value)?.connection
         }
         // A completed recovery owns the newest session; its reference is the
         // same runtime as the original startup connection.
         let connection = recovered ?? base
 
         if let connection {
+            connection.monitoring?.stop()
             try? await connection.session?.detach()
             connection.reference.shutdown()
             await connection.reference.waitForShutdown()

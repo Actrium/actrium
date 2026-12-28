@@ -29,9 +29,9 @@ impl Scope {
         if !matches!(
             op,
             "acquire"
-                | "renew"
                 | "status"
                 | "revoke"
+                | "fence-generation"
                 | "release"
                 | "quarantine"
                 | "registration"
@@ -39,6 +39,7 @@ impl Scope {
                 | "evidence"
                 | "ready"
                 | "current"
+                | "receipt"
                 | "invalidate"
         ) {
             return Err("invalid control operation");
@@ -353,9 +354,9 @@ mod tests {
         let server = SigningKey::from_bytes(&[9; 32]);
         for op in [
             "acquire",
-            "renew",
             "status",
             "revoke",
+            "fence-generation",
             "release",
             "quarantine",
             "registration",
@@ -363,6 +364,7 @@ mod tests {
             "evidence",
             "ready",
             "current",
+            "receipt",
             "invalidate",
         ] {
             let req = request(&client, op);
@@ -532,7 +534,7 @@ mod tests {
         let signer = SigningKey::from_bytes(&[3; 32]).verifying_key();
         let weak = VerifyingKey::from_bytes(&[0; 32]).unwrap();
         let packet =
-            |payload: Value| Request::new(&scope(), "renew", &signer, [5; 32], 1, 100, payload);
+            |payload: Value| Request::new(&scope(), "status", &signer, [5; 32], 1, 100, payload);
         assert!(packet(json!({"safe": MAX_EXACT_INTEGER})).is_ok());
         for invalid in [
             json!({"n":[MAX_EXACT_INTEGER+1]}),
@@ -551,11 +553,12 @@ mod tests {
         assert!(packet(json!({"nested":v})).is_err());
         for (start, end) in [(0, 10), (100, 100), (99, 98), (1, 120002), (1, u64::MAX)] {
             assert!(
-                Request::new(&scope(), "renew", &signer, [1; 32], start, end, json!({})).is_err()
+                Request::new(&scope(), "status", &signer, [1; 32], start, end, json!({})).is_err()
             );
         }
-        assert!(Request::new(&scope(), "renew", &weak, [3; 32], 1, 100, json!({})).is_err());
-        assert!(Request::new(&scope(), "renew", &signer, [0; 32], 1, 100, json!({})).is_err());
+        assert!(Request::new(&scope(), "status", &weak, [3; 32], 1, 100, json!({})).is_err());
+        assert!(Request::new(&scope(), "status", &signer, [0; 32], 1, 100, json!({})).is_err());
+        assert!(Request::new(&scope(), "renew", &signer, [1; 32], 1, 100, json!({})).is_err());
         assert!(Request::new(&scope(), "unknown", &signer, [1; 32], 1, 100, json!({})).is_err());
         assert!(
             Request::new(
@@ -575,7 +578,7 @@ mod tests {
                     realm: "not a realm".into(),
                     ..scope()
                 },
-                "renew",
+                "status",
                 &signer,
                 [1; 32],
                 1,

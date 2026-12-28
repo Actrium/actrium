@@ -32368,10 +32368,11 @@ where
 {
     let mut deduped: Vec<T> = Vec::with_capacity(items.len());
     for item in items.drain(..) {
-        if let Some(existing) = deduped
-            .iter_mut()
-            .find(|existing| address(existing).eq_ignore_ascii_case(address(&item)))
-        {
+        if let Some(existing) = deduped.iter_mut().find(|existing| {
+            let url = address(&item);
+            address(existing) == url
+                || (url.starts_with("file:") && address(existing).eq_ignore_ascii_case(url))
+        }) {
             if sort_value(&item) > sort_value(existing) {
                 *existing = item;
             }
@@ -35641,6 +35642,30 @@ mod tests {
             browser_storage_retention_pruning_plan_json(r#"{"maxHistoryPages":1}"#),
             "null"
         );
+    }
+
+    #[test]
+    fn canonical_web_addresses_preserve_case_after_the_authority() {
+        let input = r#"{
+            "version": 1,
+            "items": [
+                {"title":"Old","address":"HTTPS://EXAMPLE.COM:443/Doc?q=A#B","createdAtUnixSeconds":1},
+                {"title":"New","address":"https://example.com/Doc?q=A#B","createdAtUnixSeconds":2},
+                {"title":"Path","address":"https://example.com/doc?q=A#B","createdAtUnixSeconds":3},
+                {"title":"Query","address":"https://example.com/Doc?q=a#B","createdAtUnixSeconds":4},
+                {"title":"Fragment","address":"https://example.com/Doc?q=A#b","createdAtUnixSeconds":5},
+                {"title":"File","address":"file:///C:/Doc","createdAtUnixSeconds":6},
+                {"title":"File updated","address":"file:///C:/doc","createdAtUnixSeconds":7}
+            ]
+        }"#;
+        let snapshot: BrowserBookmarkSnapshot =
+            serde_json::from_str(&normalize_bookmark_snapshot_json(input)).unwrap();
+        let titles: Vec<_> = snapshot
+            .items
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect();
+        assert_eq!(titles, ["File updated", "Fragment", "Query", "Path", "New"]);
     }
 
     #[test]

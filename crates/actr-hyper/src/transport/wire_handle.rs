@@ -79,6 +79,16 @@ pub trait WireHandle: Send + Sync + std::fmt::Debug {
     /// Get or create DataLane (with caching)
     async fn get_lane(&self, payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>>;
 
+    /// Legacy adapters may never handle a pinned send.
+    async fn get_pinned_lane(
+        &self,
+        _payload_type: PayloadType,
+        _channel: &VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        Err(super::error::NetworkError::PermissionError(
+            "no authenticated physical lane".into(),
+        ))
+    }
     /// Invalidate cached lane (no-op by default).
     ///
     /// Used when the underlying transport (e.g. DataChannel) has closed

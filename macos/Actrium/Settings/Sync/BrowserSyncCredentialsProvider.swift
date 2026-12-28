@@ -37,7 +37,7 @@ final class BrowserSyncCredentialsProvider: AppleBrowserStorageSyncCredentialsPr
         var savedAtUnixSeconds: Int64
     }
 
-    private static let logger = Logger(subsystem: "io.actrium.actro", category: "BrowserSyncCredentials")
+    private static let logger = Logger(subsystem: "io.actrium.macos", category: "BrowserSyncCredentials")
 
     // Legacy plaintext UserDefaults keys. The session (including the access
     // token) now lives in the Keychain; these keys are only read once for
@@ -46,14 +46,21 @@ final class BrowserSyncCredentialsProvider: AppleBrowserStorageSyncCredentialsPr
     private let accessTokenKey = "browserSyncAccessToken"
     private let scopeKey = "browserSyncScope"
     private let legacyStoredSessionKey = "com.actrium.actro.browserSync.session"
-    private let deviceIdKey = "com.actrium.actro.browserSync.deviceId"
-    private let legacyDeviceIdKey = "syncDeviceId"
+    static let deviceIdKey = "com.actrium.actro.browserSync.deviceId"
+    static let legacyDeviceIdKey = "syncDeviceId"
     private let defaultScope = "default"
-    private let userDefaults = UserDefaults.standard
+    private let userDefaults: UserDefaults
+    private let legacyUserDefaults: UserDefaults?
     private let keychain = KeychainStore(service: "com.actrium.actro.browserSync")
     private let keychainSessionAccount = "session"
 
-    private init() {}
+    init(
+        userDefaults: UserDefaults = .standard,
+        legacyUserDefaults: UserDefaults? = UserDefaults(suiteName: BrowserSyncProviderSettingsStore.legacyBundleIdentifier)
+    ) {
+        self.userDefaults = userDefaults
+        self.legacyUserDefaults = legacyUserDefaults
+    }
 
     func save(baseUrl: String, accessToken: String, scope: String = "default") {
         saveSession(
@@ -243,20 +250,34 @@ final class BrowserSyncCredentialsProvider: AppleBrowserStorageSyncCredentialsPr
     }
 
     private func deviceId() -> String {
-        if let existing = userDefaults.string(forKey: deviceIdKey),
-           !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let existing = nonEmptyDeviceId(in: userDefaults, key: Self.deviceIdKey) {
             return existing
         }
 
-        if let legacy = userDefaults.string(forKey: legacyDeviceIdKey),
-           !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userDefaults.set(legacy, forKey: deviceIdKey)
-            userDefaults.removeObject(forKey: legacyDeviceIdKey)
+        if let legacy = nonEmptyDeviceId(in: userDefaults, key: Self.legacyDeviceIdKey) {
+            userDefaults.set(legacy, forKey: Self.deviceIdKey)
+            userDefaults.removeObject(forKey: Self.legacyDeviceIdKey)
             return legacy
         }
 
+        // Carry the existing device identity across the pre-rename
+        // UserDefaults domain change before minting a new UUID.
+        if let legacyDefaults = legacyUserDefaults,
+           let migrated = nonEmptyDeviceId(in: legacyDefaults, key: Self.deviceIdKey)
+            ?? nonEmptyDeviceId(in: legacyDefaults, key: Self.legacyDeviceIdKey) {
+            userDefaults.set(migrated, forKey: Self.deviceIdKey)
+            Self.logger.notice("Migrated browser sync device ID from legacy defaults domain")
+            return migrated
+        }
+
         let next = UUID().uuidString
-        userDefaults.set(next, forKey: deviceIdKey)
+        userDefaults.set(next, forKey: Self.deviceIdKey)
         return next
+    }
+
+    private func nonEmptyDeviceId(in defaults: UserDefaults, key: String) -> String? {
+        guard let raw = defaults.string(forKey: key) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }

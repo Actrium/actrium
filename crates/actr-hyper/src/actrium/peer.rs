@@ -45,18 +45,45 @@ const SESSION_RPC_TIMEOUT_MS: i64 = 30_000;
 const CHANNEL_RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_RECOVERY_POLL: Duration = Duration::from_millis(200);
 /// Open the lease-migration window this far ahead of the lease deadline. RTC
-/// rotation starts 60 seconds before the channel credential expires, so the
-/// window has to open earlier for the replacement to be authenticated when we
-/// look for it.
-const LEASE_MIGRATION_LEAD_SECS: u64 = 90;
+/// rotation starts `WEBRTC_CHANNEL_ROTATION_MARGIN_SECS` (60s) before the
+/// channel credential expires, so the window has to open earlier for the
+/// replacement to be authenticated when we look for it.
+const LEASE_MIGRATION_LEAD_SECS: u64 = crate::wire::relay::CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS;
+const _: () = {
+    assert!(LEASE_MIGRATION_LEAD_SECS > crate::wire::relay::WEBRTC_CHANNEL_ROTATION_MARGIN_SECS);
+};
 /// Re-check for the authenticated replacement inside the migration window.
 const LEASE_MIGRATION_POLL: Duration = Duration::from_secs(1);
 
-fn now_secs() -> u64 {
+fn now_wall_duration() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+}
+
+fn now_secs() -> u64 {
+    now_wall_duration().as_secs()
+}
+
+/// Derive `(issued_at_epoch_secs, deadline_epoch_secs)` for a signed session
+/// claim from the full-precision wall clock (`wall_since_epoch`) and the
+/// caller's remaining monotonic budget (`remaining`).
+///
+/// `issued_at` floors to whole seconds so a synchronized receiver clock never
+/// observes `issued_at > now`. `deadline` adds `remaining` at full precision
+/// and rounds only the final timestamp up to the ceiling whole second:
+/// `actrium-runtime` rejects when `deadline <= floor(arrival_wall)`, so ceiling
+/// rounding is the tightest whole-second bound that never expires a valid
+/// request or stream chunk ahead of its monotonic [`RpcDeadline`].
+pub(crate) fn signed_wall_timing(wall_since_epoch: Duration, remaining: Duration) -> (u64, u64) {
+    let issued_at = wall_since_epoch.as_secs();
+    let wall_deadline = wall_since_epoch.saturating_add(remaining);
+    let rounded_deadline = if wall_deadline.subsec_nanos() > 0 {
+        wall_deadline.as_secs().saturating_add(1)
+    } else {
+        wall_deadline.as_secs()
+    };
+    (issued_at, rounded_deadline.max(issued_at.saturating_add(1)))
 }
 
 /// Everything the attaching peer declares for one Attach attempt.
@@ -172,11 +199,19 @@ pub struct ActriumPeerSession {
     service_actr_id: String,
     params: ActriumAttachParams,
     actr_signing_key: ed25519_dalek::SigningKey,
-    state: Mutex<SessionState>,
+    state: Arc<Mutex<SessionState>>,
     session_transport: ConnType,
-    lease_transition: Mutex<()>,
+    lease_transition: Arc<Mutex<()>>,
+    /// Coordinates signed business/stream message submission with session lease
+    /// migration (`Resume` / `Takeover`): outbound messages hold a shared read
+    /// guard from envelope signing until all wire fragments are submitted, so a
+    /// concurrent `Resume` cannot advance the Service's expected `channel_id` /
+    /// `lease_epoch` ahead of an in-flight fragmented request.
+    submission_gate: Arc<tokio::sync::RwLock<()>>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
     lease_migration: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(test)]
+    wall_clock: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -325,6 +360,85 @@ impl ActriumPeerSession {
         self.state.lock().await.lease_mode
     }
 
+    fn wall_now(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(clock) = &self.wall_clock {
+            return clock();
+        }
+        now_wall_duration()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_signing_test(
+        topology: Arc<crate::topology::Topology>,
+        runtime: Arc<PeerRuntime>,
+        service: ActrId,
+        front_actr_id: String,
+        params: ActriumAttachParams,
+        actr_signing_key: ed25519_dalek::SigningKey,
+        session_id: String,
+        lease_epoch: u64,
+        secret: SessionSecret,
+        channel: Arc<VerifiedPeerContext>,
+        expires_at_epoch_secs: u64,
+        wall_clock: Arc<dyn Fn() -> Duration + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            topology,
+            runtime,
+            service_actr_id: service.to_string_repr(),
+            service,
+            front_actr_id,
+            params,
+            actr_signing_key,
+            state: Arc::new(Mutex::new(SessionState {
+                session_id,
+                lease_epoch,
+                lease_mode: LeaseMode::Exclusive,
+                secret,
+                channel,
+                expires_at_epoch_secs,
+                recovery_required: false,
+            })),
+            session_transport: ConnType::WebSocket,
+            lease_transition: Arc::new(Mutex::new(())),
+            submission_gate: Arc::new(tokio::sync::RwLock::new(())),
+            heartbeat: Mutex::new(None),
+            lease_migration: Mutex::new(None),
+            wall_clock: Some(wall_clock),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submission_gate_for_test(&self) -> &Arc<tokio::sync::RwLock<()>> {
+        &self.submission_gate
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn business_envelope_for_test(
+        &self,
+        route: &str,
+        capability: &str,
+        payload: Vec<u8>,
+        deadline: RpcDeadline,
+    ) -> ActrResult<(
+        RpcEnvelope,
+        PendingCall,
+        Arc<VerifiedPeerContext>,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    )> {
+        self.business_envelope_with_graph(
+            route,
+            capability,
+            MessageKind::Request,
+            payload,
+            deadline,
+            None,
+        )
+        .await
+    }
+
     #[cfg(feature = "test-utils")]
     pub async fn lease_expiry_for_test(&self) -> u64 {
         self.state.lock().await.expires_at_epoch_secs
@@ -391,15 +505,15 @@ impl ActriumPeerSession {
         }
     }
 
-    fn verify_response(
-        &self,
+    fn verify_attach_or_resume_response(
+        expected_service_actr_id: &str,
         response: &AttachResponse,
         request_digest: &[u8],
         channel: &VerifiedPeerContext,
     ) -> ActrResult<SessionSecret> {
         verify_attach_response(response, request_digest, &channel.peer_actr_public_key)
             .map_err(|error| ActrError::PermissionDenied(error.to_string()))?;
-        if response.service.actr_id != self.service_actr_id {
+        if response.service.actr_id != expected_service_actr_id {
             return Err(ActrError::PermissionDenied(
                 "AttachResponse names a different Service".to_string(),
             ));
@@ -408,6 +522,20 @@ impl ActriumPeerSession {
             ActrError::PermissionDenied("AttachResponse carries no valid session secret".into())
         })?;
         Ok(SessionSecret::from_bytes(secret))
+    }
+
+    fn verify_response(
+        &self,
+        response: &AttachResponse,
+        request_digest: &[u8],
+        channel: &VerifiedPeerContext,
+    ) -> ActrResult<SessionSecret> {
+        Self::verify_attach_or_resume_response(
+            &self.service_actr_id,
+            response,
+            request_digest,
+            channel,
+        )
     }
 
     fn response_expiry(response: &AttachResponse, channel: &VerifiedPeerContext) -> u64 {
@@ -447,6 +575,7 @@ impl ActriumPeerSession {
                 let Some(session) = weak.upgrade() else {
                     break;
                 };
+                let _ = session.sync_in_channel_rotation().await;
                 let (request, channel) = {
                     let state = session.state.lock().await;
                     (
@@ -501,18 +630,93 @@ impl ActriumPeerSession {
         *self.heartbeat.lock().await = Some(handle);
     }
 
+    /// If the physical transport has already rotated its channel certificate
+    /// in-place ahead of the background migration poll, migrate the session
+    /// lease immediately so newly signed requests bind the current `channel_id`
+    /// and `lease_epoch`.
+    async fn sync_in_channel_rotation(&self) -> ActrResult<()> {
+        let current_channel = self.state.lock().await.channel.clone();
+        if let Ok((_, live)) = self
+            .runtime
+            .verified_context(&self.service, Some(self.session_transport))
+            .await
+            && live != current_channel
+            && live.is_same_or_in_channel_rotation_of(&current_channel)
+        {
+            self.resume().await?;
+        }
+        Ok(())
+    }
+
+    /// Lock a consistent `(SessionState, OwnedRwLockReadGuard)` snapshot for
+    /// signing and submitting one outbound session message, bounded by the
+    /// caller's absolute `deadline`. Holding the read guard until wire
+    /// submission completes prevents `Resume` from migrating the Service lease
+    /// past `state.channel` while fragments of this signed message are still
+    /// entering the wire.
+    async fn lock_state_for_submission(
+        &self,
+        deadline: RpcDeadline,
+    ) -> ActrResult<(SessionState, tokio::sync::OwnedRwLockReadGuard<()>)> {
+        deadline.ensure_remaining()?;
+        crate::timer::timeout_at(
+            crate::timer::ids::PEER_REQUEST_DEADLINE,
+            deadline.instant(),
+            async {
+                loop {
+                    self.sync_in_channel_rotation().await?;
+                    let guard = self.submission_gate.clone().read_owned().await;
+                    let state = self.state.lock().await.clone();
+                    Self::ensure_usable(&state, self.wall_now().as_secs())?;
+                    if let Ok((_, live)) = self
+                        .runtime
+                        .verified_context(&self.service, Some(self.session_transport))
+                        .await
+                        && live != state.channel
+                        && live.is_same_or_in_channel_rotation_of(&state.channel)
+                    {
+                        drop(guard);
+                        self.resume().await?;
+                        continue;
+                    }
+                    return Ok((state, guard));
+                }
+            },
+        )
+        .await
+        .map_err(|_| ActrError::TimedOut)?
+    }
+
     async fn business_envelope_with_graph(
         &self,
         route: &str,
         capability: &str,
         kind: MessageKind,
         payload: Vec<u8>,
-        timeout: Duration,
+        deadline: RpcDeadline,
         graph: Option<Arc<crate::topology::Graph>>,
-    ) -> ActrResult<(RpcEnvelope, PendingCall, Arc<VerifiedPeerContext>)> {
-        let state = self.state.lock().await.clone();
-        let now = now_secs();
-        Self::ensure_usable(&state, now)?;
+    ) -> ActrResult<(
+        RpcEnvelope,
+        PendingCall,
+        Arc<VerifiedPeerContext>,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    )> {
+        let (state, submission_guard) = self.lock_state_for_submission(deadline).await?;
+        deadline.ensure_remaining()?;
+        let remaining = deadline
+            .instant()
+            .saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(ActrError::TimedOut);
+        }
+        let effective_ttl = match kind {
+            MessageKind::Request => remaining,
+            MessageKind::Tell => remaining.min(Duration::from_secs(1)),
+            _ => unreachable!("only Request and Tell use business_envelope"),
+        };
+        let wall_now = self.wall_now();
+        let (issued_at, signed_deadline) = signed_wall_timing(wall_now, effective_ttl);
+        Self::ensure_usable(&state, issued_at)?;
         if let Some(graph) = graph.as_deref() {
             self.topology
                 .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
@@ -525,8 +729,8 @@ impl ActriumPeerSession {
             route: route.to_string(),
             capability: capability.to_string(),
             request_id: Uuid::new_v4().to_string(),
-            issued_at: now,
-            deadline: now.saturating_add(timeout.as_secs().max(1)),
+            issued_at,
+            deadline: signed_deadline,
             kind,
             idempotency_key: None,
             payload: payload.clone(),
@@ -540,13 +744,16 @@ impl ActriumPeerSession {
                 &self.service,
                 &request.request_id,
                 graph,
-                RpcDeadline::from_timeout_ms(timeout.as_millis().min(i64::MAX as u128) as i64)?
-                    .instant(),
+                deadline.instant(),
             );
         }
         let pending = PendingCall {
             request: request.clone(),
             secret: state.secret,
+        };
+        let wire_timeout_ms = match kind {
+            MessageKind::Request => remaining.as_millis().max(1).min(i64::MAX as u128) as i64,
+            _ => 0,
         };
         Ok((
             RpcEnvelope {
@@ -558,15 +765,13 @@ impl ActriumPeerSession {
                     _ => unreachable!("only Request and Tell use business_envelope"),
                 }),
                 payload: Some(Bytes::from(payload)),
-                timeout_ms: match kind {
-                    MessageKind::Request => timeout.as_millis().min(i64::MAX as u128) as i64,
-                    _ => 0,
-                },
+                timeout_ms: wire_timeout_ms,
                 metadata,
                 ..Default::default()
             },
             pending,
             state.channel,
+            submission_guard,
         ))
     }
 
@@ -578,22 +783,30 @@ impl ActriumPeerSession {
         timeout: Duration,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<Vec<u8>> {
-        let (envelope, pending, channel) = self
+        let timeout_ms =
+            i64::try_from(timeout.as_millis().min(i64::MAX as u128)).unwrap_or(i64::MAX);
+        let deadline = RpcDeadline::from_timeout_ms(timeout_ms)?;
+        let (envelope, pending, channel, submission_guard) = self
             .business_envelope_with_graph(
                 route,
                 capability,
                 MessageKind::Request,
                 payload,
-                timeout,
+                deadline,
                 graph,
             )
             .await?;
         let request_id = envelope.request_id.clone();
-        let deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
         let _pending = PendingCallGuard::new(self.runtime.shared.clone(), request_id, pending);
         self.runtime
             .gate
-            .send_request_on_verified_channel(&self.service, envelope, deadline, channel)
+            .send_request_on_verified_channel_with_on_submitted(
+                &self.service,
+                envelope,
+                deadline,
+                channel,
+                Some(Box::new(move || drop(submission_guard))),
+            )
             .await
             .map(|bytes| bytes.to_vec())
     }
@@ -605,39 +818,42 @@ impl ActriumPeerSession {
         payload: Vec<u8>,
         graph: Option<Arc<crate::topology::Graph>>,
     ) -> ActrResult<()> {
-        let (envelope, _pending, _) = self
+        let deadline = RpcDeadline::from_duration(Duration::from_secs(30));
+        let (envelope, _pending, _channel, _submission_guard) = self
             .business_envelope_with_graph(
                 route,
                 capability,
                 MessageKind::Tell,
                 payload,
-                Duration::from_secs(1),
+                deadline,
                 graph,
             )
             .await?;
         self.runtime
             .gate
-            .send_tell_with_type_until(
-                &self.service,
-                PayloadType::RpcReliable,
-                envelope,
-                RpcDeadline::from_duration(Duration::from_secs(30)),
-            )
+            .send_tell_with_type_until(&self.service, PayloadType::RpcReliable, envelope, deadline)
             .await
     }
 
-    async fn send_data_chunk_with_graph(
+    pub(crate) async fn prepare_data_chunk_with_graph(
         &self,
         route: &str,
         capability: &str,
         mut chunk: DataChunk,
-        payload_type: PayloadType,
-        timeout: Duration,
+        deadline: RpcDeadline,
         graph: Option<Arc<crate::topology::Graph>>,
-    ) -> ActrResult<()> {
-        let state = self.state.lock().await.clone();
-        let now = now_secs();
-        Self::ensure_usable(&state, now)?;
+    ) -> ActrResult<(DataChunk, tokio::sync::OwnedRwLockReadGuard<()>)> {
+        let (state, submission_guard) = self.lock_state_for_submission(deadline).await?;
+        deadline.ensure_remaining()?;
+        let remaining = deadline
+            .instant()
+            .saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(ActrError::TimedOut);
+        }
+        let wall_now = self.wall_now();
+        let (issued_at, signed_deadline) = signed_wall_timing(wall_now, remaining);
+        Self::ensure_usable(&state, issued_at)?;
         if let Some(graph) = graph.as_deref() {
             self.topology
                 .authorize_outbound(graph, &state.channel.peer_actr_type, false)?;
@@ -651,8 +867,8 @@ impl ActriumPeerSession {
             route: route.to_string(),
             capability: capability.to_string(),
             request_id,
-            issued_at: now,
-            deadline: now.saturating_add(timeout.as_secs().max(1)),
+            issued_at,
+            deadline: signed_deadline,
             kind: MessageKind::StreamChunk,
             idempotency_key: None,
             payload: chunk.payload.to_vec(),
@@ -681,7 +897,22 @@ impl ActriumPeerSession {
             key: metadata::ROUTE.to_string(),
             value: route.to_string(),
         });
+        Ok((chunk, submission_guard))
+    }
 
+    async fn send_data_chunk_with_graph(
+        &self,
+        route: &str,
+        capability: &str,
+        chunk: DataChunk,
+        payload_type: PayloadType,
+        timeout: Duration,
+        graph: Option<Arc<crate::topology::Graph>>,
+    ) -> ActrResult<()> {
+        let deadline = RpcDeadline::from_duration(timeout);
+        let (chunk, _submission_guard) = self
+            .prepare_data_chunk_with_graph(route, capability, chunk, deadline, graph)
+            .await?;
         let stream_id = chunk.stream_id.clone();
         let operation_id = format!("{stream_id}#{}", chunk.sequence);
         self.runtime
@@ -691,7 +922,7 @@ impl ActriumPeerSession {
                 payload_type,
                 &stream_id,
                 Bytes::from(chunk.encode_to_vec()),
-                RpcDeadline::from_duration(timeout),
+                deadline,
                 &operation_id,
             )
             .await
@@ -757,45 +988,98 @@ impl ActriumPeerSession {
         // Wait for the replacement *outside* the lease transition. This can
         // take the whole recovery window, and `detach` must not queue behind a
         // background migration while it does.
-        let (_, channel) = self
+        let (_, initial_channel) = self
             .runtime
             .wait_for_verified_context(&self.service, Some(self.session_transport))
             .await?;
-        let _transition = self.lease_transition.lock().await;
-        // Revalidate now that the transition is held: the lease may have
-        // expired, or already moved onto this channel, during the wait.
-        let previous = self.state.lock().await.clone();
-        Self::ensure_usable(&previous, now_secs())?;
-        if previous.channel == channel {
-            return Ok(());
-        }
-        let mut request = ResumeRequest {
-            session_id: previous.session_id,
-            lease_epoch: previous.lease_epoch,
-            channel_id: channel.channel_id.clone(),
-            channel_transcript_digest: channel.transcript_digest.clone(),
-            session_proof: Vec::new(),
-        };
-        request.session_proof = resume_proof(previous.secret.as_bytes(), &request);
-        let response: AttachResponse = self.session_rpc("Resume", &request, &channel).await?;
-        let secret = self.verify_response(&response, &resume_digest(&request), &channel)?;
-        if previous.lease_mode != LeaseMode::Unspecified
-            && response.lease.mode != previous.lease_mode
-        {
-            return Err(ActrError::PermissionDenied(
-                "Resume response changed the session lease mode".to_string(),
-            ));
-        }
-        *self.state.lock().await = SessionState {
-            session_id: response.session_id.clone(),
-            lease_epoch: response.lease_epoch,
-            lease_mode: response.lease.mode,
-            secret,
-            channel: channel.clone(),
-            expires_at_epoch_secs: Self::response_expiry(&response, &channel),
-            recovery_required: false,
-        };
-        Ok(())
+        let transition = self.lease_transition.clone().lock_owned().await;
+        // Wait for any in-flight signed session messages bound to the previous
+        // channel to finish submitting their wire fragments before sending
+        // `Resume` so `Resume` never overtakes them on `RpcReliable`.
+        let submission_barrier = self.submission_gate.clone().write_owned().await;
+        // Execute the `Resume` RPC and local state update inside a non-aborted
+        // task so a short-deadline caller timing out while waiting on
+        // `lock_state_for_submission` never cancels a half-applied `Resume`.
+        let runtime = self.runtime.clone();
+        let service = self.service.clone();
+        let service_actr_id = self.service_actr_id.clone();
+        let session_transport = self.session_transport;
+        let state_cell = self.state.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _transition = transition;
+            let _submission_barrier = submission_barrier;
+            let result: ActrResult<()> = async {
+                let channel = runtime
+                    .verified_context(&service, Some(session_transport))
+                    .await
+                    .map_or(initial_channel, |(_, current)| current);
+                // Revalidate now that both barriers are held: the lease may have
+                // expired, or already moved onto this channel, during the wait.
+                let previous = state_cell.lock().await.clone();
+                Self::ensure_usable(&previous, now_secs())?;
+                if previous.channel == channel {
+                    return Ok(());
+                }
+                let mut request = ResumeRequest {
+                    session_id: previous.session_id,
+                    lease_epoch: previous.lease_epoch,
+                    channel_id: channel.channel_id.clone(),
+                    channel_transcript_digest: channel.transcript_digest.clone(),
+                    session_proof: Vec::new(),
+                };
+                request.session_proof = resume_proof(previous.secret.as_bytes(), &request);
+                let payload = serde_json::to_vec(&request).map_err(|error| {
+                    ActrError::Internal(format!("session encoding failed: {error}"))
+                })?;
+                let mut envelope = Self::envelope("Resume", payload)?;
+                envelope.metadata.push(MetadataEntry {
+                    key: metadata::CHANNEL_ID.into(),
+                    value: channel.channel_id.clone(),
+                });
+                let rpc_deadline = RpcDeadline::from_timeout_ms(envelope.timeout_ms)?;
+                let raw = runtime
+                    .gate
+                    .send_request_on_verified_channel(
+                        &service,
+                        envelope,
+                        rpc_deadline,
+                        channel.clone(),
+                    )
+                    .await?;
+                let response: AttachResponse = serde_json::from_slice(&raw).map_err(|error| {
+                    ActrError::Internal(format!("invalid session response: {error}"))
+                })?;
+                let secret = Self::verify_attach_or_resume_response(
+                    &service_actr_id,
+                    &response,
+                    &resume_digest(&request),
+                    &channel,
+                )?;
+                if previous.lease_mode != LeaseMode::Unspecified
+                    && response.lease.mode != previous.lease_mode
+                {
+                    return Err(ActrError::PermissionDenied(
+                        "Resume response changed the session lease mode".to_string(),
+                    ));
+                }
+                *state_cell.lock().await = SessionState {
+                    session_id: response.session_id.clone(),
+                    lease_epoch: response.lease_epoch,
+                    lease_mode: response.lease.mode,
+                    secret,
+                    channel: channel.clone(),
+                    expires_at_epoch_secs: Self::response_expiry(&response, &channel),
+                    recovery_required: false,
+                };
+                Ok(())
+            }
+            .await;
+            let _ = done_tx.send(result);
+        });
+        done_rx
+            .await
+            .map_err(|_| ActrError::Internal("session resume task cancelled".into()))?
     }
 
     /// Take over another peer's exclusive lease. The caller must be
@@ -803,6 +1087,7 @@ impl ActriumPeerSession {
     /// lease to the complete new Attach request.
     pub async fn takeover(self: &Arc<Self>, session_id: &str, lease_epoch: u64) -> ActrResult<()> {
         let _transition = self.lease_transition.lock().await;
+        let _submission_barrier = self.submission_gate.write().await;
         let (_, channel) = self
             .runtime
             .wait_for_verified_context(&self.service, Some(self.session_transport))
@@ -930,7 +1215,9 @@ impl ActriumPeerSession {
 
     /// Release the lease immediately and stop the heartbeat.
     pub async fn detach(&self) -> ActrResult<()> {
+        let _ = self.sync_in_channel_rotation().await;
         let _transition = self.lease_transition.lock().await;
+        let _submission_barrier = self.submission_gate.write().await;
         let (request, channel) = {
             let state = self.state.lock().await;
             (
@@ -1014,7 +1301,7 @@ impl ActrRef {
             service_actr_id: service.to_string_repr(),
             params,
             actr_signing_key,
-            state: Mutex::new(SessionState {
+            state: Arc::new(Mutex::new(SessionState {
                 session_id: String::new(),
                 lease_epoch: 0,
                 lease_mode: LeaseMode::Unspecified,
@@ -1022,11 +1309,14 @@ impl ActrRef {
                 channel: channel.clone(),
                 expires_at_epoch_secs: u64::MAX,
                 recovery_required: false,
-            }),
+            })),
             session_transport,
-            lease_transition: Mutex::new(()),
+            lease_transition: Arc::new(Mutex::new(())),
+            submission_gate: Arc::new(tokio::sync::RwLock::new(())),
             heartbeat: Mutex::new(None),
             lease_migration: Mutex::new(None),
+            #[cfg(test)]
+            wall_clock: None,
         });
         let mut attach = session.attach_request(&channel);
         sign_attach_request(&mut attach, &session.actr_signing_key);

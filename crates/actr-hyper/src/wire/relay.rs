@@ -1,13 +1,17 @@
 //! Outbound peer relay adapter. Business identities and rotating credentials
 //! are mapped here, outside the application-independent relay crates.
 
+#[path = "relay_rotation.rs"]
+mod rotation;
+
 use super::websocket::{WebSocketConnection, WebSocketGate};
 use crate::timer;
 use crate::{
     lifecycle::session_state::SessionState,
     transport::{
-        ConnType, DataLane, NetworkError, NetworkResult, PeerTransport, SecureChannelState,
-        VerifiedPeerContext, WireHandle, WireIdentity,
+        ConnType, DataLane, DeliveryProgress, NetworkError, NetworkResult, PeerTransport,
+        SecureCell, SecureChannelState, SendAttemptResult, VerifiedPeerContext, WireHandle,
+        WireIdentity, secure_channel::RpcPin,
     },
 };
 use actr_protocol::{ActrId, ActrType, PayloadType, prost::Message as ProstMessage};
@@ -20,12 +24,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use loran_relay_protocol::{
-    ClientControl, MAX_CONTROL_BYTES, RelayDiscovery, SUBPROTOCOL, ServerControl, decode_data,
-    encode_data,
+    ClientControl, MAX_CONTROL_BYTES, ROTATING_SUBPROTOCOL, RelayDiscovery, SUBPROTOCOL,
+    ServerControl, decode_data, encode_data,
 };
 use sha2::Digest as _;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    future::Future,
     sync::{
         Arc, OnceLock, RwLock as SyncRwLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -61,13 +66,50 @@ const OUTGOING_QUEUE_SLOTS: usize = 128;
 const CLOSE_QUEUE_SLOTS: usize = 512;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum renewal margin for v2. A legacy relay requires a reconnect.
+pub(crate) const RELAY_SOCKET_ROTATION_MARGIN_SECS: u64 = 30;
+/// Maximum remaining certificate lifetime at which WebRTC initiates proactive
+/// channel credential rotation (`channel_rotation_delay`).
+pub(crate) const WEBRTC_CHANNEL_ROTATION_MARGIN_SECS: u64 = 60;
+/// Minimum remaining lifetime required to reuse a cached relay / Actr channel
+/// certificate in [`RelayClient::certified_identity`]. Must stay strictly
+/// greater than both transport rotation margins so a rotating connection always
+/// receives a newly minted certificate instead of re-entering rotation with the
+/// expiring cached certificate.
+pub(crate) const CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS: u64 = 90;
+
+const _: () = {
+    assert!(CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS > WEBRTC_CHANNEL_ROTATION_MARGIN_SECS);
+    assert!(WEBRTC_CHANNEL_ROTATION_MARGIN_SECS > RELAY_SOCKET_ROTATION_MARGIN_SECS);
+    assert!(CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS < actr_relay_security::CERTIFICATE_TTL);
+};
 const MAX_DESIRED_PEERS: usize = 1024;
 
+static RUNTIME_INSTANCE_ID: OnceLock<String> = OnceLock::new();
+
 pub(crate) fn runtime_instance_id() -> &'static str {
-    static RUNTIME_INSTANCE_ID: OnceLock<String> = OnceLock::new();
     RUNTIME_INSTANCE_ID
         .get_or_init(|| uuid::Uuid::new_v4().to_string())
         .as_str()
+}
+
+fn bind_runtime_instance_id_to(
+    slot: &OnceLock<String>,
+    id: uuid::Uuid,
+) -> actr_protocol::ActrResult<()> {
+    if id.is_nil() {
+        return Err(actr_protocol::ActrError::InvalidArgument(
+            "runtime instance ID must not be nil".into(),
+        ));
+    }
+    slot.set(id.to_string()).map_err(|_| {
+        actr_protocol::ActrError::InvalidArgument("runtime instance ID is already set".into())
+    })
+}
+
+pub(crate) fn bind_runtime_instance_id(id: uuid::Uuid) -> actr_protocol::ActrResult<()> {
+    bind_runtime_instance_id_to(&RUNTIME_INSTANCE_ID, id)
 }
 
 fn closed() -> NetworkError {
@@ -85,9 +127,156 @@ fn receive_record_reservation(payload_len: usize) -> NetworkResult<u32> {
 struct Outgoing {
     message: Message,
     ack: Option<oneshot::Sender<Result<(), WsError>>>,
+    pin: Option<QueuedPin>,
     _permit: Option<OwnedSemaphorePermit>,
     _slot: OwnedSemaphorePermit,
     _close: Option<CloseTicket>,
+}
+
+/// State belonging to one physical relay channel, including its retirement.
+#[derive(Debug)]
+struct RelayChannelLive {
+    current: AtomicBool,
+    write_gate: SyncRwLock<()>,
+    secure: SecureCell,
+    cancel: CancellationToken,
+}
+
+impl RelayChannelLive {
+    fn is_current(&self, context: &VerifiedPeerContext) -> bool {
+        self.current.load(Ordering::Acquire)
+            && !self.cancel.is_cancelled()
+            && self.secure.accepts_pinned_channel(context)
+    }
+
+    fn retire(&self) {
+        let _guard = self.write_gate.write().unwrap_or_else(|p| p.into_inner());
+        self.current.store(false, Ordering::Release);
+        self.cancel.cancel();
+        self.secure.drive_terminal(SecureChannelState::Failed);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QueuedPin {
+    pin: RpcPin,
+    live: Arc<RelayChannelLive>,
+    cancel: CancellationToken,
+}
+
+impl QueuedPin {
+    fn check(&self) -> NetworkResult<()> {
+        if self.cancel.is_cancelled() || !self.live.is_current(&self.pin.channel) {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Relay channel was retired".into(),
+            ));
+        }
+        self.pin.check(self.live.secure.verified_peer())
+    }
+}
+
+/// A failed or cancelled encryption must retire the channel because Noise's
+/// outbound nonce may already have advanced even when no record was submitted.
+struct PinnedAttemptGuard {
+    live: Arc<RelayChannelLive>,
+    cancel: CancellationToken,
+    encrypted: bool,
+    completed: bool,
+}
+
+impl Drop for PinnedAttemptGuard {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if self.encrypted && !self.completed {
+            self.live.retire();
+        }
+    }
+}
+
+/// Return true when the physical socket must be discarded.
+async fn write_outgoing<S>(sink: &mut S, queued: Outgoing) -> bool
+where
+    S: futures_util::Sink<Message, Error = WsError> + Unpin,
+{
+    let Outgoing {
+        message,
+        ack,
+        pin,
+        _permit,
+        _slot,
+        _close,
+    } = queued;
+    if let Some(pin) = &pin
+        && pin.check().is_err()
+    {
+        pin.live.retire();
+        if let Some(ack) = ack {
+            let _ = ack.send(Err(ws_closed()));
+        }
+        return false;
+    }
+
+    let (result, socket_corrupted) = if let Some(pin) = &pin {
+        let epoch = pin.live.secure.epoch();
+        let remaining = pin.pin.not_after_ms.saturating_sub(now_millis());
+        let deadline = IO_TIMEOUT.min(Duration::from_millis(remaining));
+        let write = sink.send(message);
+        tokio::pin!(write);
+        let write_polled = AtomicBool::new(false);
+        // Serialize each actual socket poll with replacement of this channel.
+        // Recheck the pin on every poll, including wakeups.
+        let guarded_write = std::future::poll_fn(|cx| {
+            let _guard = pin
+                .live
+                .write_gate
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            let _transition = pin.live.secure.write_guard();
+            if pin.check().is_err() {
+                return std::task::Poll::Ready(Err(ws_closed()));
+            }
+            write_polled.store(true, Ordering::Release);
+            write.as_mut().poll(cx)
+        });
+        let result = tokio::select! {
+            biased;
+            _ = pin.cancel.cancelled() => Err(ws_closed()),
+            _ = pin.live.cancel.cancelled() => Err(ws_closed()),
+            _ = pin.live.secure.wait_after(epoch) => Err(ws_closed()),
+            result = timer::timeout(timer::ids::RELAY_SOCKET_WRITE, deadline, guarded_write) => {
+                result.unwrap_or_else(|_| Err(ws_closed()))
+            },
+        };
+        let socket_corrupted = match &result {
+            Ok(()) => false,
+            Err(_) => write_polled.load(Ordering::Acquire),
+        };
+        (result, socket_corrupted)
+    } else {
+        let result = timer::timeout(
+            timer::ids::RELAY_SOCKET_WRITE,
+            IO_TIMEOUT,
+            sink.send(message),
+        )
+        .await
+        .unwrap_or_else(|_| Err(ws_closed()));
+        let socket_corrupted = result.is_err();
+        (result, socket_corrupted)
+    };
+    let result = if let Some(pin) = &pin {
+        if result.is_err() || pin.check().is_err() {
+            pin.live.retire();
+            Err(ws_closed())
+        } else {
+            result
+        }
+    } else {
+        result
+    };
+    if let Some(ack) = ack {
+        let _ = ack.send(result);
+    }
+    socket_corrupted
 }
 
 struct CloseTicket {
@@ -110,11 +299,15 @@ struct Transport {
     pending_closes: Arc<std::sync::Mutex<HashSet<u64>>>,
     encryption_budget: Arc<Semaphore>,
     cancel: CancellationToken,
-    actr_identity: Arc<ActrChannelIdentity>,
+    actr_identity: watch::Sender<Arc<ActrChannelIdentity>>,
 }
 
 impl Transport {
     async fn submit(&self, message: Message) -> Result<(), WsError> {
+        self.submit_inner(message, None).await
+    }
+
+    async fn submit_inner(&self, message: Message, pin: Option<QueuedPin>) -> Result<(), WsError> {
         let size = message.len().max(1);
         if size > MAX_FRAME {
             return Err(WsError::Io(std::io::Error::new(
@@ -135,11 +328,15 @@ impl Transport {
                 .acquire_owned()
                 .await
                 .map_err(|_| ws_closed())?;
+            if pin.as_ref().is_some_and(|pin| pin.check().is_err()) {
+                return Err(ws_closed());
+            }
             let (tx, rx) = oneshot::channel();
             self.tx
                 .send(Outgoing {
                     message,
                     ack: Some(tx),
+                    pin,
                     _permit: Some(permit),
                     _slot: slot,
                     _close: None,
@@ -187,6 +384,7 @@ impl Transport {
             .try_send(Outgoing {
                 message: Message::Text(message.into()),
                 ack: None,
+                pin: None,
                 _permit: None,
                 _slot: slot,
                 _close: Some(ticket),
@@ -233,7 +431,11 @@ impl Drop for PendingGuard {
     }
 }
 struct Channel {
+    actr_front: bool,
+    rotation: Mutex<rotation::Rotation>,
     security: Arc<Mutex<SecureSession>>,
+    transport: Transport,
+    live: Arc<RelayChannelLive>,
     receive_budget: Arc<Semaphore>,
     receive_permits: Mutex<Vec<OwnedSemaphorePermit>>,
     connected: AtomicBool,
@@ -264,6 +466,236 @@ impl Drop for SinkState {
     }
 }
 
+/// Sends pinned traffic through one captured relay channel and physical socket.
+pub(super) struct RelayPinnedSender {
+    channel: u64,
+    transport: Transport,
+    security: Arc<Mutex<SecureSession>>,
+    sink: crate::transport::WsSink,
+    live: Arc<RelayChannelLive>,
+    ready: watch::Receiver<bool>,
+}
+
+impl RelayPinnedSender {
+    fn new(channel: u64, entry: &Channel) -> Self {
+        Self {
+            channel,
+            transport: entry.transport.clone(),
+            security: entry.security.clone(),
+            sink: entry.conn.sink(),
+            live: entry.live.clone(),
+            ready: entry.ready.subscribe(),
+        }
+    }
+
+    pub(super) fn can_register(&self, context: &VerifiedPeerContext) -> bool {
+        context.transport_kind == "relay"
+            && (context.channel_id == self.channel.to_string()
+                || context.channel_id
+                    == rotation::logical_id(self.channel, &context.transcript_digest))
+            && self.live.is_current(context)
+    }
+
+    pub(super) fn verified_channel_is_current(&self, context: &VerifiedPeerContext) -> bool {
+        *self.ready.borrow() && self.can_register(context)
+    }
+
+    pub(super) async fn send_pinned(
+        &self,
+        payload_type: PayloadType,
+        data: Bytes,
+        pin: &RpcPin,
+    ) -> SendAttemptResult {
+        let queued = QueuedPin {
+            pin: pin.clone(),
+            live: self.live.clone(),
+            cancel: CancellationToken::new(),
+        };
+        let mut attempt = PinnedAttemptGuard {
+            live: self.live.clone(),
+            cancel: queued.cancel.clone(),
+            encrypted: false,
+            completed: false,
+        };
+        // RpcPin checks the live certificate on each physical submission.
+        // A continuation can legitimately outlive the original certificate.
+        let expiry_ms = self.live.secure.verified_peer().map_or(0, |live| {
+            pin.not_after_ms.min(
+                live.peer_credential_expires_at_epoch_secs
+                    .saturating_mul(1000),
+            )
+        });
+        // Keep even an unexpectedly distant timestamp representable by the
+        // platform monotonic clock. This cap can only shorten authorization.
+        let expiry_wait =
+            Duration::from_millis(expiry_ms.saturating_sub(now_millis()).min(86_400_000));
+        let epoch = self.live.secure.epoch();
+        let send = async {
+            if !self.verified_channel_is_current(&pin.channel) {
+                return Err(NetworkError::SecureChannelNotReady(
+                    "Relay channel no longer matches the pinned session".into(),
+                ));
+            }
+            queued.check()?;
+            if payload_type == PayloadType::MediaRtp {
+                return Err(NetworkError::InvalidArgument(
+                    "Native media requires WebRTC".into(),
+                ));
+            }
+            let len = u32::try_from(data.len()).map_err(|_| {
+                NetworkError::InvalidArgument("Relay payload exceeds size limit".into())
+            })?;
+            let frame_len = data.len().checked_add(5).ok_or_else(|| {
+                NetworkError::InvalidArgument("Relay payload exceeds size limit".into())
+            })?;
+            let bytes = actr_relay_security::encrypted_bytes(frame_len).map_err(secure_error)?;
+            let mut frame = Vec::with_capacity(frame_len);
+            frame.push(payload_type as u8);
+            frame.extend_from_slice(&len.to_be_bytes());
+            frame.extend_from_slice(&data);
+
+            // All lanes and direct responses use this same physical sink lock,
+            // so record ordering remains identical to the ordinary Noise path.
+            let sink = self.sink.lock().await;
+            if sink.is_none() {
+                return Err(closed());
+            }
+            queued.check()?;
+            let encrypted = timer::timeout(
+                timer::ids::RELAY_SUBMIT,
+                IO_TIMEOUT,
+                self.transport
+                    .encryption_budget
+                    .clone()
+                    .acquire_many_owned(bytes as u32),
+            )
+            .await
+            .map_err(|_| closed())?
+            .map_err(|_| closed())?;
+            queued.check()?;
+            let mut security = self.security.lock().await;
+            let verified = security.verified_actr().cloned().ok_or_else(closed)?;
+            let live = self.live.secure.verified_peer().ok_or_else(closed)?;
+            let mut current = verified_peer_context(
+                pin.channel.local_actr_id.clone(),
+                pin.channel.peer_actr_id.clone(),
+                &self.channel.to_string(),
+                live.channel_generation,
+                verified,
+            )?;
+            if live.channel_id != self.channel.to_string() {
+                current.channel_id = rotation::logical_id(self.channel, &current.transcript_digest);
+            }
+            if current != *live || !self.live.secure.accepts_pinned_channel(&pin.channel) {
+                return Err(NetworkError::SecureChannelNotReady(
+                    "Noise session no longer matches the pinned context".into(),
+                ));
+            }
+            let records = {
+                let _guard = self
+                    .live
+                    .write_gate
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner());
+                queued.check()?;
+                attempt.encrypted = true;
+                security.send(&frame, now_secs()).map_err(secure_error)?
+            };
+            drop(security);
+            for record in records {
+                queued.check()?;
+                let encoded = encode_data(self.channel, &record).map_err(|_| closed())?;
+                self.transport
+                    .submit_inner(Message::Binary(encoded), Some(queued.clone()))
+                    .await
+                    .map_err(|_| closed())?;
+            }
+            queued.check()?;
+            drop(encrypted);
+            drop(sink);
+            Ok(())
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.live.cancel.cancelled() => Err(closed()),
+            _ = self.live.secure.wait_after(epoch) => Err(NetworkError::SecureChannelNotReady(
+                "Relay channel changed during pinned send".into(),
+            )),
+            _ = timer::sleep(timer::ids::RELAY_PIN_EXPIRY, expiry_wait) => Err(
+                NetworkError::CredentialExpired("Pinned relay authorization expired".into()),
+            ),
+            result = send => result,
+        };
+        match result {
+            Ok(()) => {
+                attempt.completed = true;
+                SendAttemptResult::submitted()
+            }
+            Err(error) if attempt.encrypted => {
+                let error = if matches!(error, NetworkError::SecureChannelNotReady(_)) {
+                    NetworkError::ChannelClosed(error.to_string())
+                } else {
+                    error
+                };
+                SendAttemptResult::failed(error, DeliveryProgress::Unknown)
+            }
+            Err(error) => SendAttemptResult::failed_pre_send(error),
+        }
+    }
+}
+
+struct RelayPinnedLane {
+    inner: Arc<dyn DataLane>,
+    sender: RelayPinnedSender,
+    channel: Arc<VerifiedPeerContext>,
+    payload_type: PayloadType,
+}
+
+impl std::fmt::Debug for RelayPinnedLane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayPinnedLane")
+            .field("payload_type", &self.payload_type)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DataLane for RelayPinnedLane {
+    async fn send_pinned_with_progress(
+        &self,
+        data: Bytes,
+        channel: &VerifiedPeerContext,
+        not_after_ms: u64,
+    ) -> SendAttemptResult {
+        if self.channel.as_ref() != channel {
+            return SendAttemptResult::failed_pre_send(NetworkError::SecureChannelNotReady(
+                "Pinned relay lane does not match the requested channel".into(),
+            ));
+        }
+        let pin = RpcPin {
+            channel: self.channel.clone(),
+            not_after_ms,
+        };
+        self.sender.send_pinned(self.payload_type, data, &pin).await
+    }
+
+    async fn recv(&self) -> NetworkResult<Bytes> {
+        self.inner.recv().await
+    }
+
+    async fn try_recv(&self) -> NetworkResult<Option<Bytes>> {
+        self.inner.try_recv().await
+    }
+
+    fn lane_type(&self) -> &'static str {
+        "RelayPinned"
+    }
+
+    fn is_healthy(&self) -> bool {
+        self.sender.verified_channel_is_current(&self.channel) && self.inner.is_healthy()
+    }
+}
+
 /// One WSS per node, shared by all peers. Only a peer-acknowledged channel is
 /// exposed to WirePool; opening the relay socket alone is insufficient.
 pub(crate) struct RelayClient {
@@ -276,6 +708,7 @@ pub(crate) struct RelayClient {
     actr_storage_root: Option<std::path::PathBuf>,
     actr_key_namespace: Option<String>,
     reissue: Option<crate::lifecycle::credential_manager::CredentialManager>,
+    membership: OnceLock<crate::lifecycle::membership::MembershipHandle>,
     enrollment: Mutex<()>,
     /// Credential digests already tried against the Actr-key-binding heal,
     /// so a persistent enrollment rejection cannot rotate credentials in a
@@ -289,6 +722,7 @@ pub(crate) struct RelayClient {
     retry_disabled: Notify,
     channels: RwLock<HashMap<u64, Arc<Channel>>>,
     peers: RwLock<HashMap<ActrId, u64>>,
+    active_channels: std::sync::Mutex<HashMap<ActrId, Weak<RelayChannelLive>>>,
     pending: PendingMap,
     desired: Mutex<VecDeque<ActrId>>,
     transport_manager: OnceLock<Weak<PeerTransport>>,
@@ -322,6 +756,7 @@ impl RelayClient {
             actr_storage_root,
             actr_key_namespace,
             reissue,
+            membership: OnceLock::new(),
             enrollment: Mutex::new(()),
             heal_attempted: std::sync::Mutex::new(HashSet::new()),
             runtime_instance_id: runtime_instance_id().to_owned(),
@@ -332,6 +767,7 @@ impl RelayClient {
             retry_disabled: Notify::new(),
             channels: RwLock::new(HashMap::new()),
             peers: RwLock::new(HashMap::new()),
+            active_channels: std::sync::Mutex::new(HashMap::new()),
             pending: Arc::new(std::sync::Mutex::new(HashMap::new())),
             desired: Mutex::new(VecDeque::new()),
             transport_manager: OnceLock::new(),
@@ -350,6 +786,13 @@ impl RelayClient {
 
     pub(crate) fn set_transport(&self, transport: &Arc<PeerTransport>) {
         let _ = self.transport_manager.set(Arc::downgrade(transport));
+    }
+
+    pub(crate) fn install_membership(
+        &self,
+        handle: crate::lifecycle::membership::MembershipHandle,
+    ) {
+        let _ = self.membership.set(handle);
     }
 
     pub(crate) fn wire(self: &Arc<Self>, peer: ActrId) -> Arc<dyn WireHandle> {
@@ -479,9 +922,20 @@ impl RelayClient {
 
     async fn run(self: Arc<Self>) {
         let mut backoff_ms = 250u64;
+        let mut readiness = self.session.subscribe_readiness();
         loop {
             if self.shutdown.is_cancelled() {
                 break;
+            }
+            let admitted = *readiness.borrow_and_update();
+            if admitted.phase != crate::lifecycle::session_state::SessionPhase::Active {
+                self.status.send_replace(Status::Disabled);
+                self.clear().await;
+                tokio::select! {
+                    _ = self.shutdown.cancelled() => break,
+                    changed = readiness.changed() => if changed.is_err() { break; },
+                }
+                continue;
             }
             let started = tokio::time::Instant::now();
             let attempt = async {
@@ -494,7 +948,21 @@ impl RelayClient {
                     Err(error) => Err(error),
                 }
             };
-            let result = tokio::select! { _ = self.shutdown.cancelled() => break, result = attempt => result };
+            // A hard rebind also interrupts an in-flight enrollment, handshake,
+            // or writer wait. Do not let a late ack republish the retired generation.
+            let result = tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => break,
+                _ = readiness.wait_for(|current| *current != admitted) => Err(closed()),
+                result = attempt => result,
+            };
+            if self.session.phase().await
+                == crate::lifecycle::session_state::SessionPhase::RealmUnavailable
+            {
+                self.status.send_replace(Status::Disabled);
+                self.clear().await;
+                continue;
+            }
             if matches!(*self.status.borrow(), Status::Disabled) {
                 self.clear().await;
                 let delay = Duration::from_millis(backoff_ms);
@@ -530,7 +998,7 @@ impl RelayClient {
         let generation = snapshot.generation;
         let initial_token = snapshot.credential.encode_to_vec();
         let expires_at = snapshot.credential_expires_at.seconds;
-        let (socket, identity, actr_identity) = {
+        let (socket, identity, actr_identity, rotating, session) = {
             use tracing::Instrument;
             let connect_span = tracing::info_span!("relay.connect", endpoint = %endpoint);
             async {
@@ -538,9 +1006,12 @@ impl RelayClient {
                     .certified_identity(&endpoint, &snapshot.renewal_token)
                     .await?;
                 let mut request = url.into_client_request()?;
-                request
-                    .headers_mut()
-                    .insert("Sec-WebSocket-Protocol", SUBPROTOCOL.parse().unwrap());
+                request.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    format!("{ROTATING_SUBPROTOCOL}, {SUBPROTOCOL}")
+                        .parse()
+                        .unwrap(),
+                );
                 crate::wire::webrtc::trace::inject_span_context_to_ws_request(
                     &tracing::Span::current(),
                     &mut request,
@@ -561,17 +1032,22 @@ impl RelayClient {
                 )
                 .await
                 .map_err(|_| closed())??;
-                if response
+                let rotating = response
                     .headers()
                     .get("sec-websocket-protocol")
-                    .is_none_or(|header| header != SUBPROTOCOL)
+                    .is_some_and(|p| p == ROTATING_SUBPROTOCOL);
+                if !rotating
+                    && response
+                        .headers()
+                        .get("sec-websocket-protocol")
+                        .is_none_or(|header| header != SUBPROTOCOL)
                 {
                     return Err(NetworkError::ConnectionError(
                         "Relay subprotocol not negotiated".into(),
                     ));
                 }
                 let hello = ClientControl::Hello {
-                    endpoint,
+                    endpoint: endpoint.clone(),
                     token: STANDARD.encode(
                         serde_json::to_vec(&identity.relay_credential()).map_err(|_| closed())?,
                     ),
@@ -591,13 +1067,10 @@ impl RelayClient {
                 let Message::Text(text) = welcome else {
                     return Err(closed());
                 };
-                if !matches!(
-                    serde_json::from_str::<ServerControl>(&text),
-                    Ok(ServerControl::Welcome { .. })
-                ) {
+                let Ok(ServerControl::Welcome { session }) = serde_json::from_str(&text) else {
                     return Err(closed());
-                }
-                Ok::<_, NetworkError>((socket, identity, actr_identity))
+                };
+                Ok::<_, NetworkError>((socket, identity, actr_identity, rotating, session))
             }
             .instrument(connect_span)
             .await?
@@ -606,6 +1079,11 @@ impl RelayClient {
         let (tx, mut rx) = mpsc::channel::<Outgoing>(OUTGOING_QUEUE_SLOTS + CLOSE_QUEUE_SLOTS);
         let cancel = self.shutdown.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
+        let routing_expires = identity.expires_at;
+        let actr_expires = actr_identity.expires_at();
+        let expires = routing_expires.min(actr_expires);
+        drop(identity);
+        let mut admission = rotation::Admission::new(session, routing_expires, actr_expires);
         let transport = Transport {
             tx,
             budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
@@ -614,29 +1092,32 @@ impl RelayClient {
             pending_closes: Arc::new(std::sync::Mutex::new(HashSet::new())),
             encryption_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
             cancel: cancel.clone(),
-            actr_identity,
+            actr_identity: watch::channel(actr_identity).0,
         };
         let writer_cancel = cancel.clone();
         let writer = tokio::spawn(async move {
+            let mut discard_socket = false;
             loop {
                 tokio::select! {
                     _ = writer_cancel.cancelled() => break,
                     queued = rx.recv() => {
                         let Some(queued) = queued else { break; };
-                        let result = timer::timeout(timer::ids::RELAY_SOCKET_WRITE, IO_TIMEOUT, sink.send(queued.message)).await.unwrap_or_else(|_| Err(ws_closed()));
-                        let failed = result.is_err();
-                        if let Some(ack) = queued.ack { let _ = ack.send(result); }
-                        if failed { break; }
+                        if write_outgoing(&mut sink, queued).await {
+                            discard_socket = true;
+                            break;
+                        }
                     }
                 }
             }
             writer_cancel.cancel();
-            let _ = timer::timeout(
-                timer::ids::RELAY_SOCKET_SHUTDOWN,
-                Duration::from_secs(1),
-                sink.close(),
-            )
-            .await;
+            if !discard_socket {
+                let _ = timer::timeout(
+                    timer::ids::RELAY_SOCKET_SHUTDOWN,
+                    Duration::from_secs(1),
+                    sink.close(),
+                )
+                .await;
+            }
         });
         self.status.send_replace(Status::Ready(transport.clone()));
         let warm = tokio::spawn(self.clone().warm(cancel.clone()));
@@ -646,24 +1127,44 @@ impl RelayClient {
         let result = loop {
             tokio::select! {
                 _ = cancel.cancelled() => break Ok(()),
+                pair = admission.enrolled() => {
+                    if !self.session.is_current_generation(generation).await { break Err(closed()); }
+                    if let Err(err) = admission.submit(pair, &transport).await { break Err(err); }
+                }
                 _ = identity_check.tick() => {
                     let current = self.session.snapshot().await;
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-                    if identity.expires_at.min(transport.actr_identity.expires_at()) <= now_secs() + 30 { break Ok(()); }
-                    let expired: Vec<_> = self.channels.read().await.iter().filter_map(|(id, entry)| {
+                    if current.generation != generation || current.actr_id != snapshot.actr_id
+                        || self.session.phase().await == crate::lifecycle::session_state::SessionPhase::RealmUnavailable {
+                        break Err(closed());
+                    }
+                    if rotating {
+                        if let Err(err) = admission.poll(self, &endpoint) { break Err(err); }
+                    } else if expires <= now_secs() + RELAY_SOCKET_ROTATION_MARGIN_SECS
+                        || (expires_at.saturating_sub(now_secs() as i64) < 30 && current.credential.encode_to_vec() != initial_token) {
+                        break Ok(());
+                    }
+                    let channels: Vec<_> = self.channels.read().await.iter().map(|(id, entry)| (*id, entry.clone())).collect();
+                    for (id, entry) in channels {
                         let expired = if *entry.ready.borrow() {
-                            !entry.conn.secure_cell().is_io_sendable()
+                            !entry.live.secure.is_io_sendable() || entry.rotation.lock().await.tick(id, &entry).await.is_err()
                         } else {
                             entry.created.elapsed() > Duration::from_secs(10)
                         };
-                        expired.then_some(*id)
-                    }).collect();
-                    for id in expired { self.close_channel(id).await; transport.try_close(id); }
-                    if current.generation != generation || (expires_at.saturating_sub(now) < 30 && current.credential.encode_to_vec() != initial_token) { break Ok(()); }
+                        if expired { self.close_channel(id).await; transport.try_close(id); }
+                    }
                 }
                 message = stream.next() => match message {
                     Some(Ok(Message::Text(text))) if text.len() <= MAX_CONTROL_BYTES => {
                         match serde_json::from_str::<ServerControl>(&text) {
+                            Ok(ServerControl::Renewed { session }) if rotating => {
+                                if !self.session.is_current_generation(generation).await { break Err(closed()); }
+                                if let Err(err) = admission.acknowledge(session, &transport) { break Err(err); }
+                            }
+                            Ok(ServerControl::Rotatable { channel }) if rotating => {
+                                if let Some(entry) = self.channels.read().await.get(&channel).cloned() {
+                                    entry.rotation.lock().await.enabled = true;
+                                }
+                            }
                             Ok(control) => if let Err(error) = self.handle_control(control, &transport).await { break Err(error); },
                             Err(_) => break Err(NetworkError::DeserializationError("Malformed relay control".into())),
                         }
@@ -717,13 +1218,13 @@ impl RelayClient {
                 "Relay peer identity mismatch".into(),
             ));
         }
-        let identity = &transport.actr_identity;
+        let identity = transport.actr_identity.borrow().clone();
         let local = ActrId::from_string_repr(&identity.claims().actr_id).map_err(|_| closed())?;
         let channel_id = channel.to_string();
         let session = if actr_front {
-            ActrChannelSession::new_front(identity, &endpoint, &channel_id, now_secs())
+            ActrChannelSession::new_front(&identity, &endpoint, &channel_id, now_secs())
         } else {
-            ActrChannelSession::new_service(identity, &endpoint, &channel_id, now_secs())
+            ActrChannelSession::new_service(&identity, &endpoint, &channel_id, now_secs())
         }
         .map_err(secure_error)?;
         let security = Arc::new(Mutex::new(session.into_inner()));
@@ -801,8 +1302,18 @@ impl RelayClient {
         let incoming = tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok);
         let conn =
             WebSocketConnection::from_encrypted_parts(Box::pin(sink), incoming, write_cancel);
+        let live = Arc::new(RelayChannelLive {
+            current: AtomicBool::new(false),
+            write_gate: SyncRwLock::new(()),
+            secure: conn.secure_cell(),
+            cancel: cancel.clone(),
+        });
         let entry = Arc::new(Channel {
+            actr_front,
+            rotation: Mutex::default(),
             security,
+            transport: transport.clone(),
+            live,
             receive_budget: Arc::new(Semaphore::new(PEER_RECEIVE_BUDGET_BYTES)),
             receive_permits: Mutex::new(Vec::new()),
             connected: AtomicBool::new(false),
@@ -971,7 +1482,9 @@ impl RelayClient {
                 }
             }
             ServerControl::Error { request: None, .. } => {}
-            ServerControl::Welcome { .. } => {
+            ServerControl::Renewed { .. }
+            | ServerControl::Rotatable { .. }
+            | ServerControl::Welcome { .. } => {
                 return Err(NetworkError::DeserializationError(
                     "Unexpected relay welcome".into(),
                 ));
@@ -993,7 +1506,21 @@ impl RelayClient {
                 let _ = pending.reply.send(Err(closed()));
             }
         }
-        entry.cancel.cancel();
+        entry.live.retire();
+        {
+            let mut active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if active
+                .get(&entry.peer)
+                .and_then(Weak::upgrade)
+                .is_some_and(|current| Arc::ptr_eq(&current, &entry.live))
+            {
+                active.remove(&entry.peer);
+            }
+        }
+        entry.rotation.lock().await.clear();
         entry.security.lock().await.close();
         entry.receive_permits.lock().await.clear();
         let mut peers = self.peers.write().await;
@@ -1189,6 +1716,61 @@ impl WireHandle for RelayWire {
         let connection = self.connection.read().unwrap().clone().ok_or_else(closed)?;
         connection.get_lane(payload_type).await
     }
+    async fn get_pinned_lane(
+        &self,
+        payload_type: PayloadType,
+        channel: &VerifiedPeerContext,
+    ) -> NetworkResult<Arc<dyn DataLane>> {
+        if payload_type == PayloadType::MediaRtp {
+            return Err(NetworkError::InvalidArgument(
+                "Native media requires WebRTC".into(),
+            ));
+        }
+        let connection = self.connection.read().unwrap().clone().ok_or_else(closed)?;
+        let id = channel
+            .channel_id
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .parse::<u64>()
+            .map_err(|_| {
+                NetworkError::SecureChannelNotReady("Invalid pinned relay channel ID".into())
+            })?;
+        let entry = self
+            .client
+            .channels
+            .read()
+            .await
+            .get(&id)
+            .cloned()
+            .ok_or_else(closed)?;
+        let sender = RelayPinnedSender::new(id, &entry);
+        if !Arc::ptr_eq(&connection.sink(), &entry.conn.sink())
+            || !sender.verified_channel_is_current(channel)
+        {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Pinned relay channel was replaced".into(),
+            ));
+        }
+        let inner = connection.get_lane(payload_type).await?;
+        let still_attached = self
+            .connection
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.sink(), &connection.sink()));
+        if !still_attached || !sender.verified_channel_is_current(channel) {
+            return Err(NetworkError::SecureChannelNotReady(
+                "Pinned relay channel was replaced".into(),
+            ));
+        }
+        Ok(Arc::new(RelayPinnedLane {
+            inner,
+            sender,
+            channel: Arc::new(channel.clone()),
+            payload_type,
+        }))
+    }
     fn identity(&self) -> Option<WireIdentity> {
         Some(WireIdentity::WebSocket {
             peer_id: self.peer.clone(),
@@ -1227,6 +1809,15 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn now_millis() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
 pub(crate) fn secure_error(error: actr_relay_security::SecurityError) -> NetworkError {
     NetworkError::ConnectionError(error.to_string())
 }
@@ -1241,6 +1832,7 @@ pub(crate) fn verified_peer_context(
     if verified.channel_id != channel_id
         || verified.peer_claims.actr_id != peer_actr_id.to_string_repr()
         || verified.peer_claims.realm != peer_actr_id.realm
+        || !matches!(verified.transport_kind.as_str(), "relay" | "webrtc")
         || !verified.is_valid_at(now_secs())
     {
         return Err(NetworkError::ConnectionError(
@@ -1256,7 +1848,13 @@ pub(crate) fn verified_peer_context(
         peer_member: verified.peer_claims.member,
         peer_client_key: verified.peer_claims.client_key,
         peer_role: verified.peer_claims.role,
+        local_actr_public_key: verified.local_actr_public_key.to_vec(),
         peer_actr_public_key: verified.peer_actr_public_key.to_vec(),
+        local_noise_public_key: verified.local_noise_public_key.to_vec(),
+        peer_noise_public_key: verified.peer_noise_public_key.to_vec(),
+        handshake_hash: verified.handshake_hash.to_vec(),
+        transport_binding: verified.transport_binding.to_vec(),
+        transport_kind: verified.transport_kind,
         channel_id: verified.channel_id,
         channel_generation: generation,
         transcript_digest: verified.transcript_digest.to_vec(),
@@ -1327,6 +1925,21 @@ fn enrollment_failed(status: Option<u16>) -> NetworkError {
     NetworkError::ConnectionError(format!("Relay identity enrollment failed: {reason}{hint}"))
 }
 
+/// Bind the session generation and identity/assurance claims across certificate
+/// rotations. Only the access credential's lifetime and signature envelope are
+/// renewable. The exact credential remains independently verified, signed into
+/// the channel certificate, and covered by both peers' transcript proofs.
+fn channel_state_digest(generation: u64, claims: &actr_protocol::IdentityClaims) -> [u8; 32] {
+    let mut stable = claims.clone();
+    stable.expires_at = 0;
+    sha2::Sha256::new()
+        .chain_update(b"actrium.channel.state.v1\0")
+        .chain_update(generation.to_be_bytes())
+        .chain_update(stable.encode_to_vec())
+        .finalize()
+        .into()
+}
+
 impl RelayClient {
     pub(crate) async fn actr_channel_identity(&self) -> NetworkResult<Arc<ActrChannelIdentity>> {
         let snapshot = self.session.snapshot().await;
@@ -1341,9 +1954,30 @@ impl RelayClient {
         endpoint: &str,
         _proof: &[u8],
     ) -> NetworkResult<(Arc<LocalIdentity>, Arc<ActrChannelIdentity>)> {
+        self.certified_identity_after(endpoint, None).await
+    }
+
+    async fn certified_identity_after(
+        &self,
+        endpoint: &str,
+        after: Option<(u64, u64)>,
+    ) -> NetworkResult<(Arc<LocalIdentity>, Arc<ActrChannelIdentity>)> {
         let _enrollment = self.enrollment.lock().await;
+        // A WebRTC refresh can satisfy a later relay renewal even with a
+        // shortened TTL. Never return the certificate we're replacing.
+        let (routing_after, actr_after) = after.unwrap_or_else(|| {
+            let fresh = now_secs() + CERTIFIED_IDENTITY_REFRESH_MARGIN_SECS;
+            (fresh, fresh)
+        });
         let storage_root = self.actr_storage_root.as_ref().ok_or_else(closed)?;
         for attempt in 0..2u8 {
+            if self.session.phase().await
+                == crate::lifecycle::session_state::SessionPhase::RealmUnavailable
+            {
+                return Err(NetworkError::PermissionError(
+                    "Relay identity enrollment blocked: realm membership denied".into(),
+                ));
+            }
             // Bind the cache to the exact credential and generation. A hard rebind
             // may retain the endpoint and actr key, but must never reuse the Actr
             // certificate issued for the previous credential generation.
@@ -1353,16 +1987,16 @@ impl RelayClient {
             }
             let credential = snapshot.credential.encode_to_vec();
             let credential_digest = actr_relay_security::actr_credential_digest(&credential);
-            let mut state_input = credential_digest.to_vec();
-            state_input.extend_from_slice(&snapshot.generation.to_be_bytes());
-            let state_digest: [u8; 32] = sha2::Sha256::digest(&state_input).into();
+            let claims = actr_protocol::IdentityClaims::decode(snapshot.credential.claims.as_ref())
+                .map_err(|_| closed())?;
+            let state_digest = channel_state_digest(snapshot.generation, &claims);
             if let Some(identity) = self
                 .local_identity
                 .read()
                 .await
                 .as_ref()
                 .filter(|identity| {
-                    identity.endpoint == endpoint && identity.expires_at > now_secs() + 30
+                    identity.endpoint == endpoint && identity.expires_at > routing_after
                 })
                 .cloned()
             {
@@ -1374,7 +2008,7 @@ impl RelayClient {
                     .filter(|actr| {
                         actr.claims().actr_credential_digest == credential_digest
                             && actr.claims().actr_state_digest == state_digest
-                            && actr.expires_at() > now_secs() + 30
+                            && actr.expires_at() > actr_after
                     })
                     .cloned()
                 {
@@ -1382,8 +2016,6 @@ impl RelayClient {
                 }
             }
             let key = IdentityKey::generate().map_err(secure_error)?;
-            let claims = actr_protocol::IdentityClaims::decode(snapshot.credential.claims.as_ref())
-                .map_err(|_| closed())?;
             let signer = crate::issuer_client::actr_signer_for_scoped(
                 storage_root,
                 &claims.realm,
@@ -1437,6 +2069,16 @@ impl RelayClient {
             let issued: IssuedIdentity = match bounded_json_with_status(request.body(body)).await {
                 Ok(issued) => issued,
                 Err(status) => {
+                    // A 401 typically means the enrolled Actr credential expired
+                    // during an outage while the renewal token remains valid.
+                    // Route the rejection through the single-flight membership
+                    // authority (which also unparks signaling) and retry once.
+                    if status == Some(401)
+                        && attempt == 0
+                        && self.recover_rejected_credential(&snapshot).await
+                    {
+                        continue;
+                    }
                     // A first 403 may only mean the Actr key is not bound to the
                     // current credential, so reissue it and retry once. A failed
                     // heal must not replace the enrollment rejection with a
@@ -1498,6 +2140,50 @@ impl RelayClient {
             return Ok((identity, actr_identity));
         }
         Err(closed())
+    }
+
+    async fn recover_rejected_credential(
+        &self,
+        stale_snapshot: &crate::lifecycle::session_state::SessionSnapshot,
+    ) -> bool {
+        if self.session.phase().await
+            == crate::lifecycle::session_state::SessionPhase::RealmUnavailable
+        {
+            return false;
+        }
+        if self.session.snapshot().await.credential != stale_snapshot.credential {
+            return true;
+        }
+        if let Some(handle) = self.membership.get() {
+            let stale_revision = handle.current_revision();
+            tracing::warn!(
+                stale_revision,
+                "Relay identity enrollment returned 401; requesting on-demand credential recovery"
+            );
+            match handle
+                .resolve(crate::transport::AuthVerdict::Rejected, stale_revision)
+                .await
+            {
+                crate::lifecycle::membership::MembershipResolution::Published
+                | crate::lifecycle::membership::MembershipResolution::Superseded => {
+                    self.session.snapshot().await.credential != stale_snapshot.credential
+                }
+                crate::lifecycle::membership::MembershipResolution::Deferred
+                | crate::lifecycle::membership::MembershipResolution::DeferredAfter(_)
+                | crate::lifecycle::membership::MembershipResolution::Denied
+                | crate::lifecycle::membership::MembershipResolution::Shutdown => false,
+            }
+        } else if let Some(reissue) = &self.reissue {
+            tracing::warn!(
+                "Relay identity enrollment returned 401; re-acquiring credential via CredentialManager"
+            );
+            matches!(
+                reissue.reacquire().await,
+                crate::lifecycle::credential_manager::ReacquireOutcome::Renewed(_)
+            ) || self.session.snapshot().await.credential != stale_snapshot.credential
+        } else {
+            false
+        }
     }
 
     /// Bind the local Actr identity key Issuer-side by reissuing the
@@ -1658,6 +2344,14 @@ impl RelayClient {
         }
         if let Some(application) = received.application {
             let mut permits = std::mem::take(&mut *entry.receive_permits.lock().await);
+            if application.first().is_some_and(|tag| *tag > 3) {
+                return entry
+                    .rotation
+                    .lock()
+                    .await
+                    .receive(self, id, &entry, &application)
+                    .await;
+            }
             if application.len() < 5
                 || application[0] > 3
                 || u32::from_be_bytes(application[1..5].try_into().unwrap()) as usize
@@ -1724,19 +2418,50 @@ impl RelayClient {
             verified,
         )?;
         let actr_type = context.peer_actr_type.clone();
-        if !entry.conn.publish_verified(context) {
+        if !entry.conn.publish_verified(context.clone()) {
             return Err(closed());
         }
+        {
+            let mut active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if entry.cancel.is_cancelled() {
+                return Err(closed());
+            }
+            if let Some(previous) = active
+                .insert(entry.peer.clone(), Arc::downgrade(&entry.live))
+                .and_then(|previous| previous.upgrade())
+                && !Arc::ptr_eq(&previous, &entry.live)
+            {
+                previous.retire();
+            }
+            entry.live.current.store(true, Ordering::Release);
+        }
+        let pinned_sender = Arc::new(RelayPinnedSender::new(id, entry));
         tokio::select! {
             _ = entry.cancel.cancelled() => return Err(closed()),
-            result = self.gate.attach_relay(entry.conn.clone(), entry.peer.clone(), actr_type) => {
+            result = self.gate.attach_relay(entry.conn.clone(), entry.peer.clone(), actr_type, pinned_sender.clone()) => {
                 result.map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
             }
+        }
+        if !pinned_sender.can_register(&context) {
+            return Err(closed());
         }
         entry.ready.send_replace(true);
         self.gate.relay_ready(entry.peer.clone());
         let _ = self.remember_peer(&entry.peer).await;
-        self.peers.write().await.insert(entry.peer.clone(), id);
+        {
+            let mut peers = self.peers.write().await;
+            let _active = self
+                .active_channels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !pinned_sender.verified_channel_is_current(&context) {
+                return Err(closed());
+            }
+            peers.insert(entry.peer.clone(), id);
+        }
         if let Some(manager) = self.transport_manager.get().and_then(Weak::upgrade) {
             if let Some(wire) = self.existing_wire(&entry.peer).await {
                 manager.adopt_relay(entry.peer.clone(), wire).await;
@@ -1977,7 +2702,16 @@ mod identity_cache_review_tests {
             .await
             .unwrap();
         assert_ne!(second.claims().actr_credential_digest, first_digest);
-        assert_ne!(second.claims().actr_state_digest, first_state);
+        assert_eq!(second.claims().actr_state_digest, first_state);
+
+        // Even assurance claims that are not separate VerifiedPeerContext
+        // fields must remain part of the state binding.
+        let mut development = claims.clone();
+        development.development = Some(true);
+        assert_ne!(channel_state_digest(1, &development), first_state);
+        let mut other_provider = claims.clone();
+        other_provider.provider.push_str(".other");
+        assert_ne!(channel_state_digest(1, &other_provider), first_state);
 
         let mut rebound = session.snapshot().await;
         rebound.generation = 2;
@@ -2002,5 +2736,160 @@ mod identity_cache_review_tests {
         assert!(Arc::ptr_eq(&cached, &third));
         assert_eq!(requests.lock().unwrap().len(), 3);
         mock.assert_async().await;
+    }
+}
+
+#[cfg(test)]
+mod write_outgoing_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    enum ScriptedSinkMode {
+        OkNow,
+        OkAndCancelPin(CancellationToken),
+        PendingForever,
+        ErrNow,
+    }
+
+    struct ScriptedSink {
+        mode: ScriptedSinkMode,
+        polled: Arc<AtomicBool>,
+    }
+
+    impl futures_util::Sink<Message> for ScriptedSink {
+        type Error = WsError;
+
+        fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), WsError> {
+            self.polled.store(true, Ordering::SeqCst);
+            match &self.mode {
+                ScriptedSinkMode::OkNow => Ok(()),
+                ScriptedSinkMode::OkAndCancelPin(cancel) => {
+                    cancel.cancel();
+                    Ok(())
+                }
+                ScriptedSinkMode::PendingForever => Ok(()),
+                ScriptedSinkMode::ErrNow => Err(ws_closed()),
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            match &self.mode {
+                ScriptedSinkMode::PendingForever => Poll::Pending,
+                ScriptedSinkMode::ErrNow => Poll::Ready(Err(ws_closed())),
+                ScriptedSinkMode::OkNow | ScriptedSinkMode::OkAndCancelPin(_) => {
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn queued_pin_fixture(
+        cancel: CancellationToken,
+    ) -> (
+        Outgoing,
+        Arc<RelayChannelLive>,
+        oneshot::Receiver<Result<(), WsError>>,
+    ) {
+        let context = Arc::new(crate::transport::secure_channel::test_context(1));
+        let secure = crate::transport::SecureCell::new_verified((*context).clone());
+        let live = Arc::new(RelayChannelLive {
+            current: AtomicBool::new(true),
+            write_gate: SyncRwLock::new(()),
+            secure,
+            cancel: CancellationToken::new(),
+        });
+        let sem = Arc::new(Semaphore::new(1));
+        let permit = sem.acquire_owned().await.unwrap();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let queued = Outgoing {
+            message: Message::Binary(Vec::new().into()),
+            ack: Some(ack_tx),
+            pin: Some(QueuedPin {
+                pin: RpcPin {
+                    channel: context,
+                    not_after_ms: now_millis() + 60_000,
+                },
+                live: live.clone(),
+                cancel,
+            }),
+            _permit: None,
+            _slot: permit,
+            _close: None,
+        };
+        (queued, live, ack_rx)
+    }
+
+    #[tokio::test]
+    async fn post_send_pin_retirement_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkAndCancelPin(cancel),
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(
+            !discard,
+            "completed write with retired pin must not kill shared socket"
+        );
+        assert!(polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn pre_poll_pin_cancel_keeps_shared_relay_socket() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (queued, live, ack) = queued_pin_fixture(cancel).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::OkNow,
+            polled: polled.clone(),
+        };
+        let discard = write_outgoing(&mut sink, queued).await;
+        assert!(!discard, "pre-poll cancel must not kill shared socket");
+        assert!(!polled.load(Ordering::SeqCst));
+        assert!(ack.await.unwrap().is_err());
+        assert!(!live.current.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn mid_poll_pin_cancel_and_sink_error_discard_socket() {
+        let cancel = CancellationToken::new();
+        let (queued, _live, ack) = queued_pin_fixture(cancel.clone()).await;
+        let polled = Arc::new(AtomicBool::new(false));
+        let mut sink = ScriptedSink {
+            mode: ScriptedSinkMode::PendingForever,
+            polled: polled.clone(),
+        };
+        let cancel_later = cancel.clone();
+        let polled_check = polled.clone();
+        tokio::spawn(async move {
+            while !polled_check.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            cancel_later.cancel();
+        });
+        assert!(write_outgoing(&mut sink, queued).await);
+        assert!(ack.await.unwrap().is_err());
+
+        let (queued_err, _live_err, ack_err) = queued_pin_fixture(CancellationToken::new()).await;
+        let mut err_sink = ScriptedSink {
+            mode: ScriptedSinkMode::ErrNow,
+            polled: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(write_outgoing(&mut err_sink, queued_err).await);
+        assert!(ack_err.await.unwrap().is_err());
     }
 }

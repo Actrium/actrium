@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use prost::Message;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::{Context, Dest, HttpsStreamBatch, MaybeSendBoxFuture, MaybeSendSync, MediaSample};
 
@@ -18,12 +18,14 @@ use super::{Port, Reply, disconnected};
 #[derive(Clone)]
 pub(super) struct GuestContext {
     pub(super) port: Arc<Port>,
+    pub(super) slots: Arc<Semaphore>,
     pub(super) active: Arc<AtomicBool>,
     pub(super) token: Vec<u8>,
     pub(super) invocation: u64,
     pub(super) self_id: ActrId,
     pub(super) caller: Option<ActrId>,
     pub(super) request_id: String,
+    pub(super) measured: Option<([u8; 32], u64)>,
     pub(super) expects_response: bool,
 }
 
@@ -44,13 +46,9 @@ impl GuestContext {
         if !settling && !self.active.load(Ordering::Acquire) {
             return Err(invocation_ended());
         }
-        // Reserve space for cleanup before assigning a sequence, so it stays
-        // ordered with other requests even when the write queue is full.
-        let reserved = if settling {
-            Some(self.port.send.reserve().await.map_err(|_| disconnected())?)
-        } else {
-            None
-        };
+        // Always reserve write-queue capacity before taking the sequence lock so
+        // concurrent InvokeResult bursts can never cause a try_send overflow.
+        let reserved = self.port.send.reserve().await.map_err(|_| disconnected())?;
         request.token.clone_from(&self.token);
         request.operation = operation as i32;
         let receive = {
@@ -64,13 +62,9 @@ impl GuestContext {
             let permit = if settling {
                 None
             } else {
-                Some(
-                    Arc::clone(&self.port.slots)
-                        .try_acquire_owned()
-                        .map_err(|_| {
-                            ActrError::Unavailable("OCI Guest host-request limit reached".into())
-                        })?,
-                )
+                Some(Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
+                    ActrError::Unavailable("OCI Guest host-request limit reached".into())
+                })?)
             };
 
             let sequence = *next;
@@ -165,6 +159,10 @@ impl Context for GuestContext {
 
     fn caller_id(&self) -> Option<&ActrId> {
         self.caller.as_ref()
+    }
+
+    fn measured_rpc_scope(&self) -> Option<([u8; 32], u64)> {
+        self.measured
     }
 
     fn request_id(&self) -> &str {

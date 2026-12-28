@@ -136,27 +136,12 @@ fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     keel_android_host_manifest(Path::new(&apk))
 }
 
-#[cfg(target_os = "ios")]
-fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
-    keel_ios_host_manifest(&std::env::current_exe()?)
-}
-
-#[cfg(any(target_os = "ios", test))]
-fn keel_ios_host_manifest(exe: &Path) -> anyhow::Result<HostManifest> {
-    let app = exe
-        .parent()
-        .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
-        .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an iOS app bundle"))?;
-    load_keel_catalog(app)
-}
-
-#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
     let exe = std::env::current_exe()?;
     let app = exe
         .ancestors()
-        .nth(3)
-        .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
+        .find(|root| root.extension().is_some_and(|ext| ext == "app"))
         .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an app bundle"))?;
     keel_host_manifest(app)
 }
@@ -225,7 +210,16 @@ pub fn oci_host_manifest() -> HostManifest {
 }
 
 pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
-    load_keel_catalog(&app.join("Contents/Resources"))
+    let resources = if app.join("Contents/Resources").is_dir() {
+        app.join("Contents/Resources")
+    } else {
+        anyhow::ensure!(
+            app.join("Actrium").is_file() && app.join("Info.plist").is_file(),
+            "expected a flat Actrium iOS app or macOS app bundle"
+        );
+        app.to_owned()
+    };
+    load_keel_catalog(&resources)
 }
 
 #[cfg(windows)]
@@ -362,21 +356,25 @@ mod tests {
     }
 
     #[test]
-    fn ios_reads_the_catalog_from_the_app_root() {
+    fn ios_flat_bundle_manifest_reads_root_catalog() {
+        const CATALOG: &[u8] =
+            br#"{"capabilities":{"host:service.call":true},"aliases":{},"components":["View"]}"#;
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("Actrium.app");
-        fs::create_dir(&app).unwrap();
-        let exe = app.join("Actrium");
-        assert!(keel_ios_host_manifest(&exe).is_err());
-        fs::write(
-            app.join(CATALOG_FILE),
-            br#"{"capabilities":{"host:service.call":true},"aliases":{},"components":[]}"#,
-        )
-        .unwrap();
-        let manifest = keel_ios_host_manifest(&exe).unwrap();
-        assert_eq!(manifest.workload_profile, KEEL_PROFILE);
-        assert!(manifest.catalog.capabilities["host:service.call"]);
-        assert!(keel_ios_host_manifest(&dir.path().join("Actrium")).is_err());
+        fs::write(dir.path().join("Actrium"), b"binary").unwrap();
+        fs::write(dir.path().join("Info.plist"), b"plist").unwrap();
+        fs::write(dir.path().join(CATALOG_FILE), CATALOG).unwrap();
+        let ios = keel_host_manifest(dir.path()).unwrap();
+        assert_eq!(ios.workload_profile, KEEL_PROFILE);
+        assert_eq!(
+            ios.catalog_digest(),
+            HostManifest {
+                workload_profile: KEEL_PROFILE.into(),
+                catalog: parse_catalog(CATALOG).unwrap(),
+            }
+            .catalog_digest()
+        );
+        fs::remove_file(dir.path().join(CATALOG_FILE)).unwrap();
+        assert!(keel_host_manifest(dir.path()).is_err());
     }
 
     fn write_apk(path: &Path, catalog: Option<&[u8]>) {

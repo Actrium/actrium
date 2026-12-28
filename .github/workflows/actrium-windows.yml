@@ -25,7 +25,15 @@ on:
     paths:
       - "windows/**"
       - "crates/actrium-core/**"
-      - "scripts/actrium/**"
+      - "scripts/actrium/build-actrium-rust-bindings.sh"
+      - "scripts/actrium/build-windows.ps1"
+      - "scripts/actrium/check-windows-layout.sh"
+      - "scripts/actrium/metro/**"
+      - "scripts/actrium/package-windows.ps1"
+      - "scripts/actrium/package-windows.sh"
+      - "scripts/actrium/run-windows.ps1"
+      - "scripts/actrium/run-windows.sh"
+      - "scripts/actrium/verify-windows.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -34,7 +42,15 @@ on:
     paths:
       - "windows/**"
       - "crates/actrium-core/**"
-      - "scripts/actrium/**"
+      - "scripts/actrium/build-actrium-rust-bindings.sh"
+      - "scripts/actrium/build-windows.ps1"
+      - "scripts/actrium/check-windows-layout.sh"
+      - "scripts/actrium/metro/**"
+      - "scripts/actrium/package-windows.ps1"
+      - "scripts/actrium/package-windows.sh"
+      - "scripts/actrium/run-windows.ps1"
+      - "scripts/actrium/run-windows.sh"
+      - "scripts/actrium/verify-windows.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -79,6 +95,10 @@ jobs:
       - name: Check Windows packaging layout contract
         shell: bash
         run: bash scripts/actrium/check-windows-layout.sh
+
+      - name: Check Windows packaging order and Rust failure handling
+        shell: powershell
+        run: ./windows/tests/packaging/Test-ParallelRust.ps1
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.99.0
@@ -135,6 +155,10 @@ jobs:
       - name: Verify WebView2 tab switching
         timeout-minutes: 5
         run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --web-tabs
+
+      - name: Verify ACTR tab lifecycle
+        timeout-minutes: 5
+        run: dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj -p:NuGetAudit=false -- --tab-lifecycle
 
       - name: Build app (Release)
         run: dotnet build windows/Actrium.Windows.csproj --configuration Release -p:NuGetAudit=false

@@ -1,5 +1,5 @@
 //! Exclusive single-accelerator assignments. The ordinary placement reservation
-//! is independent of this renewable, per-instance fencing generation.
+//! is independent of this per-instance fencing generation.
 use actr_protocol::{app_profile::jcs, verifier::hash_bytes};
 use anyhow::{Result, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-pub const MAX_LEASE_MS: u64 = 1_800_000;
 pub const MAX_OBSERVATION_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -66,17 +65,13 @@ pub struct Lease {
     pub owner: Owner,
     pub generation: u64,
     pub issued_at_ms: u64,
-    pub expires_at_ms: u64,
 }
 
 impl Lease {
     pub fn validate(&self) -> Result<()> {
         self.owner.validate()?;
         ensure!(
-            self.generation > 0
-                && self.issued_at_ms > 0
-                && self.expires_at_ms > self.issued_at_ms
-                && self.expires_at_ms - self.issued_at_ms <= MAX_LEASE_MS,
+            self.generation > 0 && self.issued_at_ms > 0,
             "invalid accelerator generation or validity"
         );
         Ok(())
@@ -112,11 +107,10 @@ impl Observation {
             "missing accelerator commitment"
         );
         Ok(jcs(&json!([
-            "actrium/asp-accelerator-observation/1",
+            "actrium/asp-accelerator-observation/2",
             hex::encode(l.owner.digest()?),
             l.generation.to_string(),
             l.issued_at_ms.to_string(),
-            l.expires_at_ms.to_string(),
             self.observed_at_ms.to_string(),
             hex::encode(self.device_digest),
             hex::encode(self.deployment_digest),
@@ -148,6 +142,29 @@ impl Observation {
         self.verify(signer, signature, owner, expected_challenge, now_ms)
     }
 
+    /// Validate an observation already authenticated by the ASP mTLS channel.
+    pub fn verify_authenticated(
+        &self,
+        owner: &Owner,
+        expected_device_digest: [u8; 32],
+        expected_deployment_digest: [u8; 32],
+        expected_challenge: [u8; 32],
+        now_ms: u64,
+    ) -> Result<()> {
+        self.signing_input()?;
+        ensure!(
+            &self.lease.owner == owner
+                && self.device_digest == expected_device_digest
+                && self.deployment_digest == expected_deployment_digest
+                && self.challenge == expected_challenge
+                && now_ms
+                    .checked_sub(self.observed_at_ms)
+                    .is_some_and(|age| age < MAX_OBSERVATION_MS),
+            "stale or unrelated accelerator observation"
+        );
+        Ok(())
+    }
+
     /// Verify the independently selected slot and a single-use lookup challenge.
     /// A revoked observation is suitable only for fencing and cleanup.
     pub fn verify(
@@ -164,13 +181,40 @@ impl Observation {
                 && self.challenge == expected_challenge
                 && now_ms
                     .checked_sub(self.observed_at_ms)
-                    .is_some_and(|age| age < MAX_OBSERVATION_MS)
-                && (self.revoked || now_ms < self.lease.expires_at_ms),
+                    .is_some_and(|age| age < MAX_OBSERVATION_MS),
             "stale or unrelated accelerator observation"
         );
         signer.verify_strict(&self.signing_input()?, &Signature::from_slice(signature)?)?;
         Ok(())
     }
+}
+
+/// Cleanup attestations supplied by the Launcher when releasing an ASP slot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotCleanup {
+    pub cgroup_drained: bool,
+    pub nodes_removed: bool,
+    pub engine_idle: bool,
+}
+
+/// Slot allocation and reclamation request sent directly to ASP over mTLS.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotRequest {
+    pub owner: Owner,
+    pub lease: Option<Lease>,
+    pub device_digest: [u8; 32],
+    pub deployment_digest: [u8; 32],
+    pub challenge: [u8; 32],
+    pub cleanup: Option<AgentSlotCleanup>,
+}
+
+/// Response from ASP's mTLS slot authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSlotResponse {
+    pub observation: Observation,
 }
 
 #[cfg(test)]
@@ -192,7 +236,6 @@ mod tests {
             owner,
             generation: 1,
             issued_at_ms: 5,
-            expires_at_ms: 100,
         };
         let o = Observation {
             lease,
@@ -207,6 +250,8 @@ mod tests {
         let verify =
             |x: &Observation, t| x.verify(&key.verifying_key(), &sig, &owner, o.challenge, t);
         verify(&o, 5).unwrap();
+        verify(&o, 5 + MAX_OBSERVATION_MS - 1).unwrap();
+        assert!(verify(&o, 5 + MAX_OBSERVATION_MS).is_err());
         o.verify_active(
             &key.verifying_key(),
             &sig,
@@ -215,6 +260,14 @@ mod tests {
             o.deployment_digest,
             o.challenge,
             5,
+        )
+        .unwrap();
+        o.verify_authenticated(
+            &owner,
+            o.device_digest,
+            o.deployment_digest,
+            o.challenge,
+            5 + MAX_OBSERVATION_MS - 1,
         )
         .unwrap();
         assert!(
@@ -242,7 +295,6 @@ mod tests {
             .is_err()
         );
         assert!(verify(&o, 4).is_err());
-        assert!(verify(&o, 100).is_err());
         let revoked = Observation {
             revoked: true,
             observed_at_ms: 200,

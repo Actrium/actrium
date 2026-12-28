@@ -442,8 +442,8 @@ private struct HistoryDayGroup: Identifiable {
 
 // MARK: - History row
 
-/// One visit: the site's icon on a light plate, then its address in a single
-/// line, with the shared long-press menu.
+/// One visit: the site's icon on a light plate, then its title and address in
+/// two lines, with the shared long-press menu.
 private struct PhoneHistoryRow: View {
     let item: HistoryItem
     let onOpen: (URL) -> Void
@@ -459,6 +459,18 @@ private struct PhoneHistoryRow: View {
             return url.absoluteString
         }
         return item.title
+    }
+    private var displayTitle: String {
+        let trimmed = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return pageURL?.host ?? address
+    }
+    private var titleColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .label
+                : UIColor(red: 0x3A / 255.0, green: 0x3A / 255.0, blue: 0x3C / 255.0, alpha: 1)
+        })
     }
 
     var body: some View {
@@ -485,12 +497,20 @@ private struct PhoneHistoryRow: View {
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 10))
 
-            Text(address)
-                .font(.system(size: 14))
-                .foregroundStyle(ActriumTheme.label)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayTitle)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(address)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ActriumTheme.secondaryLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         // A taller row and a larger icon give the finger an easier target,
         // which matters most on the history list.

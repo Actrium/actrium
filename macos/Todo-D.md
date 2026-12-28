@@ -12,7 +12,9 @@
 3. UI: "Clear Browsing Data" button with checkboxes for each type
 4. Optional date range: last hour / last day / all time
 
-## D2. User-Agent Switching
+## D2. User-Agent Switching (Won't Do)
+
+> Dropped: no feature depends on a switchable UA, and mainstream browsers only expose it as a developer tool. Web Inspector is already enabled (`isInspectable`). The web view sends a Safari-compatible UA whose `Version/` follows the running macOS (`WebViewHolder.safariVersion`). The original plan is kept below for reference.
 
 **Files:**
 - `Actrium/Settings/PrivacySettingsView.swift`

@@ -3,11 +3,14 @@ using System.Text.Json;
 namespace Actrium.Windows;
 
 internal sealed record ActrDiscoveryDependency(string Alias, string TargetPackage);
-internal sealed record ActrDiscoveryPackage(string Reference, string ActrType, ActrDiscoveryDependency[] Dependencies);
+internal sealed record ActrDiscoveryPackage(
+    string Reference, string ActrType, ActrDiscoveryDependency[] Dependencies, string? DisplayName = null);
 internal sealed record ActrDiscoveryConnection(string FrontId, string ServiceId, string Kind);
 internal sealed record ActrDiscoveryInstances(
     string ActrType, string[] ActrIds, bool LimitReached = false, string? ErrorMessage = null, bool ManagedBinding = false);
-internal sealed record ActrDiscoveryApp(string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl);
+internal sealed record ActrDiscoveryApp(
+    string DisplayName, string ProviderId, string ProfileSequence, string? VerifierUrl,
+    string? ApplicationTemplateId = null);
 internal sealed record ActrDiscoverySnapshot(
     string Realm, string FrontPackage, string PrimaryPackage, ActrDiscoveryPackage[] Packages,
     ActrDiscoveryInstances[] Instances, ActrDiscoveryConnection? Connection = null, Guid? DiscoveryId = null,
@@ -19,10 +22,12 @@ internal static class ActrDiscoveryGraph
     public static ActrDiscoverySnapshot FromProfile(uniffi.actrium_core.AppProfileInfo profile)
     {
         var packages = profile.packages.Select(package => new ActrDiscoveryPackage(package.reference, package.actrType,
-            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray()))
+            package.dependencies.Select(dependency => new ActrDiscoveryDependency(dependency.alias, dependency.targetPackage)).ToArray(),
+            package.displayName))
             .ToArray();
         var app = new ActrDiscoveryApp(profile.displayName, profile.providerId,
-            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url);
+            profile.sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), profile.verifier?.url,
+            profile.applicationTemplateId);
         return new ActrDiscoverySnapshot(profile.realmName, profile.frontPackage, profile.primaryPackage, packages, [], App: app);
     }
 #endif
@@ -46,7 +51,11 @@ internal static class ActrDiscoveryGraph
 }
 
 internal sealed record ActrDiscoverySourceTab(Guid TabId, string Title, IActrDiscoverySource Source);
-internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode);
+internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? UnavailableCode)
+{
+    internal string[] BadgeDependencies { get; init; } = [];
+    internal bool Complete { get; init; } = true;
+}
 
 internal interface IActrDiscoverySource
 {
@@ -67,7 +76,7 @@ internal sealed class ActrDiscoveryException(string code, string message, Except
 }
 
 internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui,
-    Func<bool> isOpen, Func<IReadOnlyList<ActrDiscoverySourceTab>> openTabs)
+    Func<bool> isOpen, Func<IReadOnlyList<ActrDiscoverySourceTab>> openTabs, Guid? initialSourceId)
 {
     private sealed record Scope(Guid TabId, Guid SourceTabId, Guid SourceBindingId, Guid DiscoveryId);
     private sealed record Review(Guid Id, JsonElement Rows);
@@ -83,10 +92,27 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
     private CancellationTokenRegistration sourceClosed;
     private IDisposable? peerSubscription;
 
+    private Func<string, object, Task>? publishToPicker;
+
     public Guid TabId => tabId;
+
+    public Task SourceAvailableAsync(Guid bindingId) =>
+        publishToPicker is { } publish && isOpen()
+            ? PublishChangeAsync(publish, new { topologyChanged = bindingId })
+            : Task.CompletedTask;
+
+    private static async Task PublishChangeAsync(Func<string, object, Task> publish, object change)
+    {
+        try { await publish("realmDiscoveryProgress", change); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
+        }
+    }
 
     public void StopWatching()
     {
+        publishToPicker = null;
         discoveryId = Guid.Empty;
         selection = null;
         stopWatching?.Invoke();
@@ -137,7 +163,7 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
             throw Changed();
         return request.GetProperty("method").GetString() switch
         {
-            "discovery.list" => ListTabs(),
+            "discovery.list" => ListTabs(publish),
             "discovery.graph" => await DiscoverAsync(payload, publish, cancellation),
             "discovery.assurance" => await ReviewAsync(payload, cancellation),
             "discovery.detail" => await DetailAsync(payload, cancellation),
@@ -145,12 +171,14 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         };
     }
 
-    private object ListTabs()
+    private object ListTabs(Func<string, object, Task> publish)
     {
         StopWatching();
+        publishToPicker = publish;
         return openTabs().Select(tab => new
         {
             tab.TabId, tab.Source.BindingId, tab.Title, realm = tab.Source.RealmName,
+            initialSource = tab.TabId == initialSourceId,
         }).ToArray();
     }
 
@@ -169,16 +197,9 @@ internal sealed class ActrDiscoverySession(Guid tabId, SynchronizationContext ui
         {
             if (!isOpen() || discoveryId != scope.DiscoveryId) return;
             if (serviceChanged) StopWatching();
-            try
-            {
-                await publish("realmDiscoveryProgress", serviceChanged
-                    ? new { sourceChanged = scope.SourceTabId }
-                    : new { topologyChanged = scope.SourceBindingId });
-            }
-            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
-            {
-                System.Diagnostics.Trace.TraceWarning("Could not deliver the Discovery update ({0}).", error.GetType().Name);
-            }
+            await PublishChangeAsync(publish, serviceChanged
+                ? new { sourceChanged = scope.SourceTabId }
+                : new { topologyChanged = scope.SourceBindingId });
         }, null);
         source.TopologyChanged += TopologyChanged;
         stopWatching = () => source.TopologyChanged -= TopologyChanged;

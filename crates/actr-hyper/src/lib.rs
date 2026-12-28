@@ -263,15 +263,23 @@ pub use verify::{ChainTrust, PublisherCertCache, RegistryTrust, StaticTrust, Tru
 ))]
 pub mod oci;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod discovery;
+
 // Observability
 #[cfg(not(target_arch = "wasm32"))]
 pub use observability::{ObservabilityGuard, init_observability};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use actr_ref::ActrRef;
+#[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+pub use actr_ref::VerifierState;
 // Runtime core structures
 #[cfg(not(target_arch = "wasm32"))]
-pub use lifecycle::{CredentialState, NetworkEventHandle};
+pub use lifecycle::{
+    CredentialState, DEFAULT_REACHABILITY_DISCONNECT_GRACE, NetworkEventHandle, ReachabilityHealth,
+    ReachabilityUnhealthyReason,
+};
 
 // Layer 1: Transport layer
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-utils"))]
@@ -290,6 +298,12 @@ pub use wire::{
     AuthConfig, AuthType, DisconnectReason, InboundQueueConfig, ReconnectConfig, SignalingClient,
     SignalingConfig, SignalingEvent, SignalingStats, WebRtcConfig,
 };
+
+/// Bind a dedicated measured Hyper process before any network enrollment.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bind_runtime_instance_id(id: uuid::Uuid) -> actr_protocol::ActrResult<()> {
+    wire::relay::bind_runtime_instance_id(id)
+}
 
 /// Process-wide relay runtime instance identifier, generated on first use.
 ///
@@ -480,6 +494,9 @@ struct HyperInner {
     /// Private runtime gate for on-demand membership recovery. Keeping it out
     /// of public `HyperConfig` preserves existing external struct literals.
     membership_controller_enabled: bool,
+    /// Grace window before an ordinary signaling disconnect flips reachability
+    /// health to `Unhealthy`.
+    reachability_disconnect_grace: std::time::Duration,
     oci_runtime: Option<actr_config::OciRuntimeConfig>,
     /// Locally unique ID generated and persisted on first startup
     instance_id: String,
@@ -541,6 +558,9 @@ pub struct Node<S: NodeState = Attached> {
     /// [`Node::with_conflict_keys`], consumed by attach / link into the dispatch
     /// scheduler. `None` = no declarations = fully serial dispatch.
     pending_conflict_keys: Option<crate::dispatch::ConflictKeySpec>,
+    /// Optional per-node dispatch concurrency override declared on `Node<Init>`
+    /// via [`Node::with_dispatch_concurrency`].
+    pending_dispatch_concurrency: Option<crate::config::DispatchConcurrency>,
     /// Test-only directed fault registries declared on `Node<Init>` via
     /// [`Node::with_test_faults`], consumed by attach / link into the node
     /// inner so `start()` wraps the v0.20 RTC runtime and signaling transport.
@@ -760,7 +780,8 @@ impl Hyper {
         Ok(Self {
             inner: Arc::new(HyperInner {
                 config,
-                membership_controller_enabled: false,
+                membership_controller_enabled: true,
+                reachability_disconnect_grace: std::time::Duration::from_secs(60),
                 oci_runtime: None,
                 instance_id,
                 platform,
@@ -769,7 +790,7 @@ impl Hyper {
         })
     }
 
-    /// Enable or disable on-demand membership recovery.
+    /// Enable or disable on-demand membership recovery (enabled by default).
     ///
     /// This builder lives on `Hyper` instead of adding a required field to the
     /// public [`HyperConfig`] struct.
@@ -777,6 +798,19 @@ impl Hyper {
         Arc::get_mut(&mut self.inner)
             .expect("Hyper is uniquely owned before Node construction")
             .membership_controller_enabled = enabled;
+        self
+    }
+
+    /// Configure how long an ordinary signaling disconnect stays `Healthy`
+    /// before reachability health reports `Unhealthy` (default: 60s).
+    ///
+    /// Authentication parks, terminal realm denials, and access credentials
+    /// that have already expired while disconnected report `Unhealthy`
+    /// immediately without waiting for this grace window.
+    pub fn with_reachability_disconnect_grace(mut self, grace: std::time::Duration) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("Hyper is uniquely owned before Node construction")
+            .reachability_disconnect_grace = grace;
         self
     }
 
@@ -925,6 +959,7 @@ impl Node {
             pending_runtime_config: Some(runtime_config),
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1095,6 +1130,13 @@ impl Node<Init> {
         self
     }
 
+    /// Override dispatch concurrency settings (such as budget and queue cap)
+    /// for this node before attaching or linking a workload.
+    pub fn with_dispatch_concurrency(mut self, cfg: crate::config::DispatchConcurrency) -> Self {
+        self.pending_dispatch_concurrency = Some(cfg);
+        self
+    }
+
     /// Install test-only directed fault registries (`test-utils` builds only).
     ///
     /// When set, `Node::start` wraps the v0.20 `PeerConnectionFactory` runtime
@@ -1262,6 +1304,7 @@ impl Node<Init> {
             verifier::Snapshot::package(manifest, archive_digest(), None, loaded.scoped_egress)
         });
         let conflict_keys = self.pending_conflict_keys;
+        let dispatch_concurrency_override = self.pending_dispatch_concurrency;
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
@@ -1271,7 +1314,9 @@ impl Node<Init> {
         let mailbox_backpressure_threshold =
             hyper_inner.config.resolved_mailbox_backpressure_threshold();
         let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
-        let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
+        let dispatch_concurrency = hyper_inner
+            .config
+            .resolved_dispatch_concurrency_with(dispatch_concurrency_override);
         let membership_controller_enabled = hyper_inner.membership_controller_enabled;
         let mut node_inner = crate::lifecycle::node::Inner::build(
             runtime_config,
@@ -1292,6 +1337,7 @@ impl Node<Init> {
                 workload_dispatch: node_inner.workload_dispatch.clone(),
             });
         node_inner.hook_observer = Some(observer);
+        node_inner.reachability_disconnect_grace = hyper_inner.reachability_disconnect_grace;
         #[cfg(feature = "test-utils")]
         {
             node_inner.test_faults = test_faults;
@@ -1307,6 +1353,7 @@ impl Node<Init> {
             pending_runtime_config: None,
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1336,13 +1383,16 @@ impl Node<Init> {
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
         let conflict_keys = self.pending_conflict_keys;
+        let dispatch_concurrency_override = self.pending_dispatch_concurrency;
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
         let mailbox_backpressure_threshold =
             hyper_inner.config.resolved_mailbox_backpressure_threshold();
         let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
-        let dispatch_concurrency = hyper_inner.config.resolved_dispatch_concurrency();
+        let dispatch_concurrency = hyper_inner
+            .config
+            .resolved_dispatch_concurrency_with(dispatch_concurrency_override);
         let membership_controller_enabled = hyper_inner.membership_controller_enabled;
         let mut node_inner = crate::lifecycle::node::Inner::build(
             runtime_config,
@@ -1361,6 +1411,7 @@ impl Node<Init> {
         let observer: Arc<dyn crate::lifecycle::hooks::WorkloadHookObserver> =
             Arc::new(crate::workload::LinkedHandleObserver { handle });
         node_inner.hook_observer = Some(observer);
+        node_inner.reachability_disconnect_grace = hyper_inner.reachability_disconnect_grace;
         #[cfg(feature = "test-utils")]
         {
             node_inner.test_faults = test_faults;
@@ -1376,6 +1427,7 @@ impl Node<Init> {
             pending_runtime_config: None,
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,
@@ -1720,6 +1772,113 @@ impl Node<Attached> {
             .await
     }
 
+    /// Register a linked transport for a Service run by a separate OCI host.
+    /// Authenticate the exact metadata against Hyper's trust provider. The
+    /// external launcher must also check the archive and authorize its devices.
+    /// This API never loads code or changes the trust policy.
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub async fn with_detached_oci_runtime(
+        mut self,
+        raw: Vec<u8>,
+        signature: Vec<u8>,
+        publisher: [u8; 32],
+        rpc: Vec<u8>,
+        archive: [u8; 32],
+        guest_log: bool,
+    ) -> HyperResult<Self> {
+        use actr_service_compat::{ProtoFile, build_self_contained_service_spec};
+        use sha2::{Digest, Sha256};
+        let bad = || HyperError::InvalidManifest("invalid external OCI runtime metadata".into());
+        if archive == [0; 32] || raw.len() > 1024 * 1024 || rpc.len() > 1024 * 1024 {
+            return Err(bad());
+        }
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&publisher).map_err(|_| bad())?;
+        let sig = ed25519_dalek::Signature::from_slice(&signature).map_err(|_| bad())?;
+        key.verify_strict(&raw, &sig).map_err(|_| bad())?;
+        let manifest = actr_pack::ActrPackageManifest::from_toml(
+            std::str::from_utf8(&raw).map_err(|_| bad())?,
+        )
+        .map_err(|_| bad())?;
+        manifest.validate().map_err(|_| bad())?;
+        let metadata = actr_pack::InspectedActrPackage {
+            manifest,
+            manifest_raw: raw,
+            signature_raw: signature,
+        };
+        let verified = self
+            .hyper
+            .config
+            .trust_provider
+            .verify_oci_metadata(&metadata)
+            .await?;
+        if verified.as_bytes() != &publisher {
+            return Err(bad());
+        }
+        let actr_pack::InspectedActrPackage {
+            manifest,
+            manifest_raw: raw,
+            signature_raw: signature,
+        } = metadata;
+        let entry = manifest
+            .rpc_contract()
+            .map_err(|_| bad())?
+            .ok_or_else(bad)?;
+        let a = self.attachment.as_mut().ok_or_else(bad)?;
+        let mut grants = manifest.host.required_capabilities.clone();
+        let request = grants
+            .iter()
+            .position(|cap| cap == actr_pack::oci::OCI_GUEST_LOG_CAPABILITY);
+        if request.is_some() != guest_log {
+            return Err(bad());
+        }
+        if let Some(index) = request {
+            grants.remove(index);
+        }
+        grants.sort();
+        let allowed_grants = grants == ["actr.receive", "fs.data.read-only", "gpu.cuda"]
+            || (!manifest.dependencies.is_empty()
+                && grants == ["actr.call", "actr.receive", "fs.data.read-only", "gpu.cuda"]);
+        if a.verified.is_some()
+            || manifest.actr_type() != a.node.config.actr_type().to_string_repr()
+            || !manifest.host.optional_capabilities.is_empty()
+            || key.is_weak()
+            || manifest.workload.profile != "actr.container/1"
+            || manifest.signature.key_id != actr_pack::compute_key_id(&publisher)
+            || !allowed_grants
+            || !manifest.files.iter().any(|e| {
+                e.path == entry
+                    && e.role == "contract"
+                    && e.size == rpc.len() as u64
+                    && e.sha256 == hex::encode(Sha256::digest(&rpc))
+            })
+        {
+            return Err(bad());
+        }
+        let content = String::from_utf8(rpc).map_err(|_| bad())?;
+        actr_service_compat::spec_builder::validate_oci_rpc_routes(&content).map_err(|_| bad())?;
+        a.v2_service_spec = Some(
+            build_self_contained_service_spec(
+                &manifest.actr.name,
+                ProtoFile {
+                    name: entry.rsplit('/').next().unwrap_or(entry).into(),
+                    content,
+                    path: None,
+                },
+            )
+            .map_err(|_| bad())?,
+        );
+        if a.node.config.verifier.is_some() {
+            a.precheck = Some(verifier::Snapshot::package(&manifest, archive, None, true));
+        }
+        a.verified = Some(VerifiedRuntimePackage {
+            manifest: RuntimePackageManifest::V2(Box::new(manifest)),
+            manifest_raw: raw,
+            sig_raw: signature,
+            signing_public_key: publisher,
+        });
+        Ok(self)
+    }
+
     /// Register a packaged workload and reuse its Actr ID after a transport
     /// failure or restart with the same Actr and Realm client keys.
     pub async fn register_managed(
@@ -1840,6 +1999,7 @@ impl Node<Attached> {
             pending_runtime_config: None,
             pending_linked_manifest: None,
             pending_conflict_keys: None,
+            pending_dispatch_concurrency: None,
             #[cfg(feature = "test-utils")]
             pending_test_faults: None,
             _state: std::marker::PhantomData,

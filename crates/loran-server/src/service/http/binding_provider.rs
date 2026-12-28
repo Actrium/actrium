@@ -2,21 +2,14 @@
 use actr_protocol::{ActrId, app_profile::AppPackageSelection};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-#[async_trait::async_trait]
-pub(crate) trait BindingProvider: Send + Sync {
-    /// Exact package reference -> live Actr ID for this primary and Profile.
-    async fn resolve(
-        &self,
-        primary: &ActrId,
-        sequence: u64,
-        selection: &AppPackageSelection,
-    ) -> anyhow::Result<BTreeMap<String, String>>;
-}
+use platform::{config::LoranConfig, realm::profile::BindingProvider};
 
+#[derive(Debug)]
 struct AspBindingProvider(PathBuf);
 
-pub(crate) fn asp_provider(path: PathBuf) -> Arc<dyn BindingProvider> {
-    Arc::new(AspBindingProvider(path))
+pub(super) fn asp_provider(config: &LoranConfig) -> Option<Arc<dyn BindingProvider>> {
+    let asp = config.services.asp.as_ref()?;
+    Some(Arc::new(AspBindingProvider(asp.database.clone())))
 }
 
 #[async_trait::async_trait]

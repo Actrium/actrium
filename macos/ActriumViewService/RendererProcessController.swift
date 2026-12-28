@@ -206,6 +206,19 @@ final class RendererProcessController {
     nonisolated static let ipcStdinArgument = "--ipc-stdin"
     nonisolated static let hostPidArgument = "--host-pid"
     nonisolated static let attachmentCacheArgument = "--attachment-cache-directory"
+    nonisolated static let appearanceArgument = "--appearance"
+    nonisolated static let hostAppearanceChangedEvent = "com.actrium.hostAppearanceChanged"
+
+    nonisolated static func nsAppearance(forScheme scheme: String) -> NSAppearance? {
+        switch scheme {
+        case "dark":
+            return NSAppearance(named: .darkAqua)
+        case "light":
+            return NSAppearance(named: .aqua)
+        default:
+            return nil
+        }
+    }
 
     nonisolated static var isRendererProcess: Bool {
         ProcessInfo.processInfo.arguments.contains(rendererIdArgument)
@@ -279,6 +292,7 @@ final class RendererProcessController {
         let fingerprint: String
         let hostPid: Int32
         let attachmentDirectory: URL?
+        let appearance: String?
 
         static func parse(_ values: [String]) -> Arguments? {
             func value(after key: String) -> String? {
@@ -303,7 +317,8 @@ final class RendererProcessController {
                 rendererId: rendererId,
                 fingerprint: fingerprint,
                 hostPid: hostPid,
-                attachmentDirectory: attachmentPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                attachmentDirectory: attachmentPath.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                appearance: value(after: appearanceArgument)
             )
         }
     }
@@ -556,6 +571,7 @@ final class RendererProcessController {
 
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
+    private var hostAppearance: NSAppearance?
     /// Last size applied through the viewport channel, per tab. Once a
     /// viewport update has been applied, the viewport channel owns the
     /// surface size: a config (loadContent) that raced with a newer viewport
@@ -569,6 +585,7 @@ final class RendererProcessController {
 
     private init(arguments: Arguments) {
         self.arguments = arguments
+        self.hostAppearance = arguments.appearance.flatMap(Self.nsAppearance(forScheme:))
         attachmentStorage = arguments.attachmentDirectory.flatMap { directory in
             do {
                 let lock = try RendererAttachmentDirectory.acquireRendererLock(for: directory)
@@ -594,6 +611,10 @@ final class RendererProcessController {
 
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
+        if let scheme = arguments.appearance,
+           let appearance = Self.nsAppearance(forScheme: scheme) {
+            application.appearance = appearance
+        }
         application.finishLaunching()
 
         let controller = RendererProcessController(arguments: arguments)
@@ -668,6 +689,12 @@ final class RendererProcessController {
             }
             if name == GuestMenuCall.responseEvent {
                 receiveGuestMenu(json, tabId: tabId)
+                return
+            }
+            if name == Self.hostAppearanceChangedEvent {
+                DispatchQueue.main.async {
+                    self.applyHostAppearance(scheme: json)
+                }
                 return
             }
             if name == "com.actrium.rendererKeyboardFocus" {
@@ -906,6 +933,7 @@ final class RendererProcessController {
                 reply(false, "Failed to create remote CoreAnimation context")
                 return
             }
+            created.applyAppearance(hostAppearance)
             surfaces[tabId] = created
             surface = created
         }
@@ -945,6 +973,25 @@ final class RendererProcessController {
                 )
             }
             reply(success, error)
+        }
+    }
+
+    private func applyHostAppearance(scheme: String) {
+        guard let appearance = Self.nsAppearance(forScheme: scheme) else { return }
+        hostAppearance = appearance
+        NSApplication.shared.appearance = appearance
+        for surface in surfaces.values {
+            surface.applyAppearance(appearance)
+        }
+        // Background helper processes have no visible key window, so RN macOS's
+        // RCTAppearance never sees viewDidChangeEffectiveAppearance on its own.
+        NotificationCenter.default.post(
+            name: Notification.Name("RCTUserInterfaceStyleDidChangeNotification"),
+            object: nil,
+            userInfo: ["appearance": appearance]
+        )
+        for surface in surfaces.values {
+            surface.commit()
         }
     }
 
@@ -1263,6 +1310,7 @@ private final class RendererTabSurface {
     private var accessibilityPublishWork: DispatchWorkItem?
     private let mouseTracking = RendererMouseTracking()
     private let scrollerTracking = RendererScrollerTracking()
+    private lazy var scrollFrames = RendererScrollFrames { [weak self] in self?.applyScrollFrame($0) }
     private let hoverTracking = RendererHoverTracking(tracksHover: ActriumRendererTracksHover)
     private var mousePressEventNumbers: [UInt32: Int] = [:]
     private var textInputPresses: Set<UInt32> = []
@@ -1406,6 +1454,10 @@ private final class RendererTabSurface {
         container.layer?.frame = CGRect(origin: .zero, size: size)
     }
 
+    func applyAppearance(_ appearance: NSAppearance?) {
+        window.appearance = appearance
+    }
+
     func commit() {
         // The first commit happens on an empty view tree, so lay it out once.
         // Later commits rely on AppKit/RN marking the container dirty
@@ -1438,6 +1490,7 @@ private final class RendererTabSurface {
     }
 
     func close() {
+        scrollFrames.cancel()
         mouseTracking.cancel()
         scrollerTracking.cancel()
         mousePressEventNumbers.removeAll()
@@ -1540,7 +1593,26 @@ private final class RendererTabSurface {
         controller.publishAccessibilityTree(tabId: tabId)
     }
 
+    private func applyScrollFrame(_ events: [RendererScrollFrames.Event]) {
+        var moved = false
+        var pending = events[...]
+        while let first = pending.popFirst() {
+            window.hostMouseLocation = first.location
+            guard let hit = hitTest(at: first.location) else { continue }
+            let delta = RendererScrollFrames.mergedDelta(first, pending: &pending) {
+                ActriumRendererCanExtendScroll(hit, first.location, $0)
+            }
+            if ActriumScrollRendererContent(hit, delta) { moved = true }
+        }
+        guard moved, let location = events.last?.location else { return }
+        // The existing remote layer tree participates in the run loop's CA transaction.
+        let target = hitTest(at: location)
+        hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
+        updateCursor(for: target)
+    }
+
     func dispatch(_ input: Actrium_Ipc_InputEvent) {
+        if input.type != .scroll { scrollFrames.drain() }
         let modifiers = modifierFlags(from: input.modifiers)
         // IPC coordinates are top-left based, while AppKit window events use
         // bottom-left based window coordinates.
@@ -1680,15 +1752,8 @@ private final class RendererTabSurface {
             window.sendEvent(event)
 
         case .scroll:
-            guard let hitView = hitTest(at: location) else { return }
-            window.hostMouseLocation = location
             let delta = NSPoint(x: input.scrollDeltaX, y: input.scrollDeltaY)
-            if ActriumScrollRendererContent(hitView, delta) {
-                commit()
-                let target = hitTest(at: location)
-                hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
-                updateCursor(for: target)
-            }
+            scrollFrames.enqueue(at: location, delta: delta)
 
         case .keyDown, .keyUp:
             guard window.hasHostKeyboardFocus,

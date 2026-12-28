@@ -1018,9 +1018,9 @@ struct TabOutlineView: NSViewRepresentable {
 
             menu.addItem(NSMenuItem.separator())
 
-            let bookmarkAllItem = NSMenuItem(title: "Bookmark All Tabs...", action: #selector(bookmarkAllTabs(_:)), keyEquivalent: "")
+            let bookmarkAllItem = NSMenuItem(title: "Add All Tabs to Favorites...", action: #selector(bookmarkAllTabs(_:)), keyEquivalent: "")
             bookmarkAllItem.target = self
-            bookmarkAllItem.image = NSImage(systemSymbolName: "bookmark", accessibilityDescription: nil)
+            bookmarkAllItem.image = NSImage(systemSymbolName: "star", accessibilityDescription: nil)
             bookmarkAllItem.isEnabled = !viewModel.tabs.isEmpty
             menu.addItem(bookmarkAllItem)
 

@@ -11,6 +11,10 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("keeps tab badges readable in both themes", TabSecurityTests.BadgeContrast),
+    ("rates connected ACTR endpoints and active dependencies", TabSecurityTests.Endpoints),
+    ("uses the four badge colors and verified web state", TabSecurityTests.Web),
+    ("refreshes the Discovery picker when a restored app becomes available", ActrDiscoverySessionTests.RefreshesPickerWhenSourceOpensAsync),
     ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
     ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
@@ -41,12 +45,12 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertEqual(1204, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
         AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 310, 150]));
         var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
         AssertEqual(410 - 2 * BrowserToolbarLayoutPolicy.TabGap(96), compact.Sum());
         AssertTrue(compact[0] == compact[2] || Math.Abs(compact[0] - compact[2]) == 1);
-        AssertTrue(compact[1] >= 220);
-        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 330, 102]));
+        AssertTrue(compact[1] >= 230);
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 345, 102]));
         return Task.CompletedTask;
     }),
     ("reveals the selected tab and resolves horizontal drag insertion by midpoint", () =>
@@ -359,6 +363,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
+    ("reload preserves an invite only until Realm admission", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        const string link = address + "&%61rgs=%7B%22invite%22%3A%22ri_test%22%7D#details";
+        var pending = new PendingRealmInput(link, recordVisit: false);
+        AssertEqual(address + "#details", pending.DisplayAddress);
+        AssertEqual(link, pending.ReloadInput);
+        AssertFalse(pending.RecordVisit);
+        var other = new PendingRealmInput("ri_other", recordVisit: true);
+        AssertEqual("", other.DisplayAddress);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.DisplayAddress = "actr://realm.example/other";
+        AssertEqual("ri_other", other.ReloadInput);
+        pending.MarkAdmitted();
+        AssertEqual(address + "#details", pending.ReloadInput);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.MarkAdmitted();
+        AssertEqual("actr://realm.example/other", other.ReloadInput);
+        return Task.CompletedTask;
+    }),
     ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
         AssertEqual("about:history", NavigationPolicy.HistoryAddress);
@@ -382,6 +406,15 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(NavigationPolicy.TryGetSystemPageAddress(" ABOUT:ACTR-DISCOVERY ", out var canonical));
         AssertEqual(url, canonical);
         AssertTrue(NavigationPolicy.IsInternalAddress(url));
+        var id = Guid.NewGuid();
+        var detail = $"{url}/{id:D}";
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(detail, out canonical));
+        AssertEqual(detail, canonical);
+        AssertTrue(NavigationPolicy.TryGetDiscoveryAddress(detail, out var source));
+        AssertEqual(id, source!.Value);
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(url + "/invalid", out canonical));
+        AssertEqual(url, canonical);
+        AssertFalse(NavigationPolicy.TryGetSystemPageAddress(url + "-other", out _));
         AssertFalse(NavigationPolicy.TryGetLibraryAddress(url, out _));
         AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;
@@ -817,6 +850,36 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
         return Task.CompletedTask;
     }),
+    ("reload remains available for failed initialization with a blank display address", () =>
+    {
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: true));
+        AssertTrue(BrowserPageActionPolicy.CanReload("", canRetryInitialization: true));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: false));
+        return Task.CompletedTask;
+    }),
+    ("restarts only a pending web target that differs from the current document", () =>
+    {
+        const string current = "https://example.com/A";
+        const string target = "https://example.com/a";
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, current));
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(false, target, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, current, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, NavigationPolicy.HistoryAddress, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, "file:///C:/test.actr", current));
+        return Task.CompletedTask;
+    }),
+    ("reload follows the navigation target even while leaving the start page", () =>
+    {
+        AssertFalse(BrowserPageActionPolicy.CanReload(" "));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("https://example.com/", string.Empty));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, "actr://example.com"));
+        return Task.CompletedTask;
+    }),
     ("normalizes copyable page addresses", () =>
     {
         AssertTrue(BrowserPageActionPolicy.TryGetCopyableAddress(NavigationPolicy.HomeAddress, out var homeAddress));
@@ -880,28 +943,62 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("describes browser permissions", () =>
     {
-        AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
-        AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
-        AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
-        AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
+            AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
+            AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
+            AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("describes browser permission origins", () =>
     {
-        AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
-        AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
-        AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
-        AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
+            AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
+            AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
+            AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("builds browser permission prompt", () =>
     {
-        var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            var enPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertEqual("Allow \"https://example.com\" to use camera?", enPrompt.Title);
+            AssertEqual("https://example.com wants to access camera.", enPrompt.Message);
+            AssertEqual("camera", enPrompt.PermissionLabel);
+            AssertEqual("https://example.com", enPrompt.Origin);
 
-        AssertEqual("Allow camera?", prompt.Title);
-        AssertEqual("https://example.com wants to use camera.", prompt.Message);
-        AssertEqual("camera", prompt.PermissionLabel);
-        AssertEqual("https://example.com", prompt.Origin);
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
+            var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow");
+            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard");
+            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("parses startup url", () =>
@@ -1215,6 +1312,75 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1, restoredBookmarks.Items.Count);
         AssertEqual("https://example.com/private", restoredBookmarks.Items[0].Address);
         DeleteBrowserStoreFiles(bookmarkPath);
+        return Task.CompletedTask;
+    }),
+    ("keeps web bookmark paths, queries and fragments case-sensitive across upgrades", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserBookmarkStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            const string original = "https://example.com/Doc?q=abc#part";
+            AssertTrue(store.AddOrUpdate("Original", original, now));
+            AssertTrue(store.ContainsAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+
+            var path = BrowserStorageDatabase.GetDatabasePathForLegacyFile(filePath);
+            var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(original.ToLowerInvariant()));
+            var legacyId = $"bookmark-{Convert.ToHexString(hash).ToLowerInvariant()}";
+            using (var connection = OpenSqlite(path))
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "UPDATE browser_bookmarks SET id = $id WHERE address = $address";
+                command.Parameters.AddWithValue("$id", legacyId);
+                command.Parameters.AddWithValue("$address", original);
+                AssertEqual(1, command.ExecuteNonQuery());
+            }
+
+            string[] variants = ["https://example.com/doc?q=abc#part",
+                "https://example.com/Doc?q=ABC#part", "https://example.com/Doc?q=abc#Part"];
+            foreach (var variant in variants)
+            {
+                AssertFalse(store.ContainsAddress(variant));
+                AssertFalse(store.RemoveAddress(variant));
+                AssertTrue(store.AddOrUpdate("Variant", variant, now));
+            }
+            AssertEqual(4, store.Load().Items.Count);
+            foreach (var variant in variants)
+                AssertTrue(store.RemoveAddress(variant));
+            AssertEqual(original, store.Load().Items.Single().Address);
+            AssertEqual(legacyId, QueryScalarString(path, "SELECT id FROM browser_bookmarks WHERE is_deleted = 0"));
+            AssertTrue(store.RemoveAddress("HTTPS://EXAMPLE.COM:443/Doc?q=abc#part"));
+            AssertFalse(store.ContainsAddress(original));
+            AssertTrue(store.AddOrUpdate("Local", "file:///C:/Doc", now));
+            AssertTrue(store.RemoveAddress("file:///C:/doc"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
+    ("deleting one web history address preserves case-distinct visits", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserHistoryStore(filePath);
+            var now = DateTimeOffset.FromUnixTimeSeconds(100);
+            AssertTrue(store.AddVisit("First", "http://example.com/Doc", now));
+            AssertTrue(store.AddVisit("Second", "http://example.com/Doc", now.AddSeconds(1)));
+            AssertTrue(store.AddVisit("Other", "http://example.com/doc", now.AddSeconds(2)));
+            AssertEqual(2, store.Load().Items.Count);
+            AssertTrue(store.RemoveAddress("HTTP://EXAMPLE.COM:80/doc"));
+            var visits = store.LoadVisits();
+            AssertEqual(2, visits.Count);
+            AssertTrue(visits.All(visit => visit.Id != null && visit.Address == "http://example.com/Doc"));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
         return Task.CompletedTask;
     }),
     ("records browser bookmarks", () =>
@@ -4187,6 +4353,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(new BrowserLibraryPage(0, 1), BrowserLibrarySnapshot.History([], 9).Page);
         return Task.CompletedTask;
     }),
+    ("searches all visits before paging and matches only visible titles and addresses", () =>
+    {
+        var history = Enumerable.Range(1, 201).Select(i =>
+            new BrowserHistoryVisit($"v{i}", $"https://user:secret@example.com/{i}", $"\u6587\u6863 {i}", i)).ToArray();
+        var result = BrowserLibrarySnapshot.History(history, 1, "\u6863 201");
+        AssertEqual(new BrowserLibraryPage(0, 1), result.Page);
+        AssertEqual("v201", result.Items.Single().VisitId);
+        AssertEqual("v201", BrowserLibrarySnapshot.History(history, 1, "EXAMPLE.com").Items.Single().VisitId);
+        AssertEqual(0, BrowserLibrarySnapshot.History(history, 0, "secret").Items.Count);
+        return Task.CompletedTask;
+    }),
+    ("searches bookmarks by title or URL while preserving order and identity", () =>
+    {
+        BrowserBookmarkItemSnapshot[] bookmarks = [
+            new("My Docs", "https://example.com/", 1),
+            new("Reference", "https://example.com/docs", 2),
+            new("Other", "https://other.example/", 3),
+        ];
+        var result = BrowserLibrarySnapshot.Bookmarks(bookmarks, "DOCS");
+        AssertEqual(2, result.Items.Count);
+        AssertEqual(bookmarks[1].Address, result.Items[0].Id);
+        AssertEqual(bookmarks[0].Address, result.Items[1].Id);
+        AssertEqual(3, BrowserLibrarySnapshot.Bookmarks(bookmarks, "").Items.Count);
+        return Task.CompletedTask;
+    }),
     ("builds RN bookmark snapshots with stable identities and newest first", () =>
     {
         var older = new BrowserBookmarkItemSnapshot("Older", "https://example.com/older", 1);
@@ -4219,6 +4410,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(today.ToLocalTime().ToString("t"), snapshot.Items[0].VisitTimeLabel);
         return Task.CompletedTask;
     }),
+    ("centers the first window at 75% by 80% of the monitor work area", () =>
+    {
+        var filePath = CreateTempPath();
+        var store = new BrowserWindowStateStore(filePath);
+        var snapshot = store.LoadOrCreate(new Rectangle(-1920, 40, 1920, 1040));
+
+        AssertEqual(-1680, snapshot.X);
+        AssertEqual(144, snapshot.Y);
+        AssertEqual(1440, snapshot.Width);
+        AssertEqual(832, snapshot.Height);
+        AssertFalse(snapshot.IsMaximized);
+        AssertFalse(File.Exists(filePath));
+        return Task.CompletedTask;
+    }),
+    ("centers the first window after applying the minimum size", () =>
+    {
+        var store = new BrowserWindowStateStore(CreateTempPath());
+        var snapshot = store.LoadOrCreate(new Rectangle(0, 0, 1024, 728));
+
+        AssertEqual(32, snapshot.X);
+        AssertEqual(44, snapshot.Y);
+        AssertEqual(960, snapshot.Width);
+        AssertEqual(640, snapshot.Height);
+        return Task.CompletedTask;
+    }),
     ("round trips browser window state snapshots", () =>
     {
         var filePath = CreateTempPath();
@@ -4234,6 +4450,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1440, restored?.Width);
         AssertEqual(900, restored?.Height);
         AssertEqual(true, restored?.IsMaximized);
+        AssertEqual(snapshot, store.LoadOrCreate(new Rectangle(0, 0, 2560, 1400)));
         File.Delete(filePath);
         return Task.CompletedTask;
     }),

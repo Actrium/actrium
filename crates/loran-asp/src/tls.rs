@@ -28,6 +28,17 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct PeerCertificate(pub Option<String>);
 
+/// SPKI digest from the leaf authenticated by the listener. Unlike the
+/// certificate fingerprint, it remains stable during same-key renewal.
+#[derive(Clone, Copy)]
+pub struct PeerSpkiSha256(pub [u8; 32]);
+
+fn peer_spki(certificate: &[u8]) -> Option<PeerSpkiSha256> {
+    let (rest, parsed) = x509_parser::parse_x509_certificate(certificate).ok()?;
+    rest.is_empty()
+        .then(|| PeerSpkiSha256(Sha256::digest(parsed.public_key().raw).into()))
+}
+
 pub fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -201,12 +212,13 @@ impl Listener {
                 let Ok(Ok(stream)) = accepted else {
                     return;
                 };
-                let fingerprint = stream
+                let certificate = stream
                     .get_ref()
                     .1
                     .peer_certificates()
-                    .and_then(|chain| chain.first())
-                    .map(|cert| digest(cert.as_ref()));
+                    .and_then(|chain| chain.first());
+                let fingerprint = certificate.map(|cert| digest(cert.as_ref()));
+                let spki = certificate.and_then(|cert| peer_spki(cert.as_ref()));
                 let _unauth_permit = if fingerprint.is_none() {
                     let Ok(permit) = unauthenticated_permits.try_acquire_owned() else {
                         return;
@@ -227,6 +239,9 @@ impl Listener {
                         request
                             .extensions_mut()
                             .insert(PeerCertificate(fingerprint.clone()));
+                        if let Some(spki) = spki {
+                            request.extensions_mut().insert(spki);
+                        }
                         if request.method() == Method::GET
                             && let Some(progress) = &request_progress
                         {
@@ -296,6 +311,24 @@ mod tests {
     use super::*;
     use axum::{Extension, routing::get};
     use tokio::io::{AsyncWriteExt, DuplexStream};
+
+    #[test]
+    fn peer_identity_tracks_the_public_key_across_certificate_renewal() -> Result<()> {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::default();
+        params.serial_number = Some(vec![1].into());
+        let first = params.self_signed(&key)?;
+        params.serial_number = Some(vec![2].into());
+        let renewed = params.self_signed(&key)?;
+        let unrelated = params.self_signed(&KeyPair::generate()?)?;
+        assert_ne!(digest(first.der()), digest(renewed.der()));
+        let identity = |certificate: &CertificateDer<'_>| peer_spki(certificate).map(|peer| peer.0);
+        assert!(identity(first.der()).is_some());
+        assert_eq!(identity(first.der()), identity(renewed.der()));
+        assert_ne!(identity(first.der()), identity(unrelated.der()));
+        assert!(peer_spki(b"invalid certificate").is_none());
+        Ok(())
+    }
 
     // Advance server deadlines without making loopback I/O race Tokio's
     // automatic clock advancement while the test is waiting for a packet.

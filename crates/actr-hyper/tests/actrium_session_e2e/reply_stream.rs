@@ -196,21 +196,29 @@ async fn start_ordinary_service(
     reply_ready: Arc<Notify>,
 ) -> ActrRef {
     let params = attach_params();
-    register_node(server, dir, service_type(), EchoWorkload { reply_ready })
-        .await
-        .with_ordinary_service_authorization(FrontSessionMetadata {
-            service_type: service_type(),
-            front_actr_type: front_type(),
-            package_digest: params.package_digest,
-            guest_digest: params.guest_digest,
-            protocol_fingerprint: params.protocol_fingerprint,
-            runtime: params.runtime,
-            program_capabilities: BTreeSet::from([READ.to_owned()]),
-            routes: BTreeMap::from([(ROUTE.to_owned(), BTreeSet::from([READ.to_owned()]))]),
-        })
-        .start()
-        .await
-        .unwrap()
+    register_node(
+        server,
+        dir,
+        service_type(),
+        EchoWorkload {
+            reply_ready,
+            ..Default::default()
+        },
+    )
+    .await
+    .with_ordinary_service_authorization(FrontSessionMetadata {
+        service_type: service_type(),
+        front_actr_type: front_type(),
+        package_digest: params.package_digest,
+        guest_digest: params.guest_digest,
+        protocol_fingerprint: params.protocol_fingerprint,
+        runtime: params.runtime,
+        program_capabilities: BTreeSet::from([READ.to_owned()]),
+        routes: BTreeMap::from([(ROUTE.to_owned(), BTreeSet::from([READ.to_owned()]))]),
+    })
+    .start()
+    .await
+    .unwrap()
 }
 
 const UPLOAD_TOTAL_BYTES: usize = 7 * 1024 * 1024;
@@ -325,7 +333,7 @@ impl actr_framework::MessageDispatcher for UploadDispatcher {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relay_seven_mib_upload_survives_stalled_service_receiver_and_preserves_second_peer() {
-    run_relay_upload_e2e(UPLOAD_TOTAL_BYTES, UPLOAD_CHUNK_BYTES, 32).await;
+    run_relay_upload_e2e(UPLOAD_TOTAL_BYTES, UPLOAD_CHUNK_BYTES, 32, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -337,11 +345,22 @@ async fn relay_sixteen_kib_upload_beyond_256_frames_survives_default_relay_limit
         SMALL_CHUNK_UPLOAD_TOTAL_BYTES,
         SMALL_CHUNK_UPLOAD_BYTES,
         280,
+        false,
     )
     .await;
 }
 
-async fn run_relay_upload_e2e(total_bytes: usize, chunk_bytes: usize, stall_until_sent: usize) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_rotation_preserves_ordered_stream_and_second_peer() {
+    run_relay_upload_e2e(96 * 16_384, 16_384, 4, true).await;
+}
+
+async fn run_relay_upload_e2e(
+    total_bytes: usize,
+    chunk_bytes: usize,
+    stall_until_sent: usize,
+    rotate: bool,
+) {
     assert_eq!(total_bytes % chunk_bytes, 0);
     let total_chunks = total_bytes / chunk_bytes;
     let _ = tracing_subscriber::fmt()
@@ -350,6 +369,9 @@ async fn run_relay_upload_e2e(total_bytes: usize, chunk_bytes: usize, stall_unti
     let mut server = TestSignalingServer::start_with_relay().await.unwrap();
     server.pause_forwarding();
 
+    if rotate {
+        server.set_actr_channel_certificate_ttl(10);
+    }
     let payload: Vec<u8> = (0..total_bytes)
         .map(|i| ((i.wrapping_mul(31) ^ (i >> 8)) & 0xff) as u8)
         .collect();
@@ -471,6 +493,10 @@ async fn run_relay_upload_e2e(total_bytes: usize, chunk_bytes: usize, stall_unti
     let send_payload = expected.clone();
     let sender = tokio::spawn(async move {
         for index in 0..total_chunks {
+            if rotate {
+                // Keep the same reliable stream active past two renewal windows.
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
             let start = index * chunk_bytes;
             let end = start + chunk_bytes;
             send_ctx
@@ -553,6 +579,10 @@ async fn run_relay_upload_e2e(total_bytes: usize, chunk_bytes: usize, stall_unti
         Bytes::from_static(b"second-peer-after-upload")
     );
 
+    if rotate {
+        assert_eq!(server.relay_sockets_opened(), 3);
+        assert_eq!(server.relay_identity_requests(), 9);
+    }
     for node in [uploader, second_peer, service] {
         node.shutdown();
         node.wait_for_shutdown().await;

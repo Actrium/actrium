@@ -10,6 +10,18 @@
 
 @interface RCT_EXTERN_MODULE(RealmService, RCTEventEmitter)
 
+RCT_EXTERN_METHOD(setActiveTopology:(NSString *)tabId
+                  edges:(NSString *)edges
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_REMAP_METHOD(setActiveTopologyInWindow,
+                 setActiveTopology:(NSString *)tabId
+                 windowId:(NSString *)windowId
+                 edges:(NSString *)edges
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(call:(NSString *)tabId
                   route:(NSString *)route
                   payloadBase64:(NSString *)payloadBase64

@@ -752,7 +752,7 @@ private struct AddressBarContainer: View {
     var toggleLeftPanel: () -> Void
     var refreshAction: () -> Void
 
-    private let placeholder = "Search from bookmark or enter app id"
+    private let placeholder = "Search favorites or enter an app id"
     @State private var focusRingScale: CGFloat = 1.0
     @State private var focusRingOpacity: Double = 0.0
 

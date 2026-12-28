@@ -33,7 +33,10 @@ public struct RealmDiscoveryTab: Codable, Sendable {
     public let title: String
     public let realm: String
 
-    public init(tabId: UUID, bindingId: UUID, title: String, realm: String) {
+    public let initialSource: Bool
+
+    public init(tabId: UUID, bindingId: UUID, title: String, realm: String, initialSource: Bool = false) {
+        self.initialSource = initialSource
         self.tabId = tabId
         self.bindingId = bindingId
         self.title = title
@@ -43,12 +46,17 @@ public struct RealmDiscoveryTab: Codable, Sendable {
 
 public struct RealmDiscoveryApp: Codable, Equatable, Sendable {
     public let displayName: String
+    public let applicationTemplateId: String?
     public let providerId: String
     public let profileSequence: String
     public let verifierUrl: String?
 
-    public init(displayName: String, providerId: String, profileSequence: String, verifierUrl: String?) {
+    public init(
+        displayName: String, providerId: String, profileSequence: String, verifierUrl: String?,
+        applicationTemplateId: String? = nil
+    ) {
         self.displayName = displayName
+        self.applicationTemplateId = applicationTemplateId
         self.providerId = providerId
         self.profileSequence = profileSequence
         self.verifierUrl = verifierUrl
@@ -86,11 +94,15 @@ public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
 public struct RealmDiscoveryPackage: Codable, Equatable, Sendable {
     public let reference: String
     public let actrType: String
+    public let displayName: String?
     public let dependencies: [RealmDiscoveryDependency]
 
-    public init(reference: String, actrType: String, dependencies: [RealmDiscoveryDependency]) {
+    public init(
+        reference: String, actrType: String, dependencies: [RealmDiscoveryDependency], displayName: String? = nil
+    ) {
         self.reference = reference
         self.actrType = actrType
+        self.displayName = displayName
         self.dependencies = dependencies
     }
 }

@@ -1,9 +1,11 @@
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace Actrium.Windows;
 
 internal sealed class BrowserApplicationContext : ApplicationContext
 {
+    private readonly Icon? applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     private int openWindowCount;
 
     public BrowserApplicationContext(WindowsStartupOptions startupOptions)
@@ -39,13 +41,23 @@ internal sealed class BrowserApplicationContext : ApplicationContext
             persistSession,
             restoreWindowState,
             persistWindowState,
-            isPrivateWindow);
+            isPrivateWindow)
+        {
+            Icon = applicationIcon
+        };
         window.NewWindowRequested += OnNewWindowRequested;
         window.NewPrivateWindowRequested += OnNewPrivateWindowRequested;
         window.FormClosed += OnWindowClosed;
 
         openWindowCount++;
         window.Show();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            applicationIcon?.Dispose();
+        base.Dispose(disposing);
     }
 
     private void OnNewWindowRequested(object? sender, BrowserNewWindowRequestedEventArgs args)

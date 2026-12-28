@@ -86,6 +86,10 @@ pub struct RawPackageConfig {
     #[serde(default)]
     pub version: String,
 
+    /// Optional human-readable display name for this Actr package.
+    #[serde(default, alias = "display-name")]
+    pub display_name: Option<String>,
+
     #[serde(default)]
     pub description: Option<String>,
 

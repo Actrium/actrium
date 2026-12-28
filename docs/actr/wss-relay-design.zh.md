@@ -29,6 +29,15 @@ Loran 保留通用标准 UDP TURN/STUN，TCP/TLS TURN 可以暂缺。新增的 W
 
 重复 endpoint 登录替换旧连接；旧连接的清理操作通过 session 比较，不能移除新连接。数据发送者必须是 channel 的两端之一。离线端点不缓存待投递业务数据。
 
+## v2 原生连接续期
+
+原生 SDK 按顺序提供 `loran-relay.v2`、`loran-relay.v1`。旧 relay 仍可选择 v1。浏览器继续使用 v1。发现接口版本和数据帧格式保持不变。只有两端都协商了 v2，服务端才会在 `connected` 后向两端发送 `rotatable(channel)`，允许该通道原位轮换。
+
+1. 原生端在临近到期时优先复用 WebRTC 已刷新的同代凭据。缓存仍匹配完整的当前凭据，且两张证书都必须晚于原截止时间。没有可用缓存时，每条物理连接统一申请一次，所有对端共享。即使没有业务流量，接受入站连接的 relay 仍需有效授权。
+2. 客户端发送 `renew(token)`。服务端沿用首次接入认证，要求原 session 仍有效，namespace、endpoint、公开元数据及授权上下文不变，截止时间严格递增。复查各通道原方向的访问权限，关闭失去权限的通道。成功后返回 `renewed(session)`。每个连接同时最多有一次续期，认证期间沿用旧截止时间，继续转发已授权的数据。
+3. 端点在旧 Noise 加密记录内交换单字节 `0xf0` 表示已准备好。双方就绪后，由原发起方开始新握手。`0xf1` 后跟一条完整的 Actr 握手记录，双方使用原物理 channel 编号和新握手密钥完成证书验证、双方证明和密钥确认。发起方发送最后一轮证明后暂缓写入，对端在旧通道发出 `0xf2` 确认，随后双方按序切换。新逻辑通道 ID 由原编号和新握手的 transcript digest 组成。
+4. 只有同一物理通道上连续通过验证的轮换才能延续在途请求。签发暂时失败时可在到期前重试。过期、身份绑定变化、硬重绑定或认证失败均不能延长原授权。过期租约须重新 Attach。
+
 ## 选路与交付
 
 SDK 并发尝试 relay 会话与 WebRTC。首个真正可用的通道开始通信；WSS OPEN 或 ICE connected 单独都不构成业务就绪。直连 WebRTC DataChannel 就绪后优先直连。WebRTC 的直连与 TURN 中继需要分别观测，避免把后者报告成直连。
@@ -51,7 +60,7 @@ relay 仍可见 namespace、endpoint、连接关系、时序和帧大小，并�
 2. The domain-separated `ACTR-RELAY-IDENTITY-V2` certificate binds the endpoint, Actr type, Realm client key, public key, admission commitment and expiry. The SDK sends the certificate and its private admission secret to the relay over the authenticated WebSocket; peers receive only the certificate. The relay verifies the commitment before registering or replacing an endpoint. The signaling bearer, renewal token and Noise private key are never sent to the relay.
 3. Noise XX verifies each peer certificate against its endpoint, actual Noise public key and the Realm-scoped Issuer key. Unknown keys are fetched through `GET /issuer/relay-key/{realm}/{key_id}`; keys supplied by the relay are never trusted.
 4. 双方完成额外的加密密钥确认后，SDK 才注册业务通道、报告 relay 就绪并允许 RPC/流发送。仅仅打开 WSS、接受 channel 或完成部分握手都不能提前发送业务明文。
-5. SDK 在证书临近过期时更新本地密钥和证书，重新建立 relay 会话。每次重连使用新 Noise 临时密钥。握手超时、证书过期、签名错误、篡改、乱序或重放均关闭受影响会话；没有旧明文协议回退。
+5. SDK 在证书临近过期时更新本地密钥和证书。v1 重新建立 relay 会话，v2 按上述步骤续期。每次重连使用新 Noise 临时密钥。握手超时、证书过期、签名错误、篡改、乱序或重放均关闭受影响会话；没有旧明文协议回退。
 
 外层 `loran-relay.v1` 转发格式不变。SDK 在八字节 channel 之后使用带 `ACTRE2E1` 标识的加密记录；每条记录的 Noise 部分至多 65,535 字节，大业务消息拆为多条有序认证加密记录，在接收端完整重组后交给既有 API。业务消息上限保留 8 MiB，收发队列和分片缓存有界。浏览器密钥与续期证明由 Service Worker/WASM 持有，不经过 DOM 消息桥。
 

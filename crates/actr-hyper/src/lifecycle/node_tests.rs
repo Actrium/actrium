@@ -1491,12 +1491,45 @@ async fn session_response_cannot_fall_back_to_a_different_verified_channel() {
         "session-response",
         "test.Response",
         Some(&retired),
+        None,
     )
     .await;
     assert!(matches!(
         sent.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
+}
+
+#[tokio::test]
+async fn measured_response_never_falls_back_to_an_unpinned_sink() {
+    let original = crate::transport::secure_channel::test_context(1);
+    let peer = original.peer_actr_id.clone();
+    let (gate, mut sent) = response_route_test_gate(&peer).await;
+
+    // The test sink is not an authenticated relay writer, even when its
+    // context matches. A retired generation is rejected for the same reason.
+    for generation in [1, 2] {
+        let channel = Arc::new(crate::transport::secure_channel::test_context(generation));
+        let pin = crate::transport::secure_channel::RpcPin {
+            channel: channel.clone(),
+            not_after_ms: u64::MAX,
+        };
+        send_envelope_to_caller(
+            &gate,
+            &None,
+            &peer,
+            RpcEnvelope::default(),
+            "protected-reply",
+            "test.Response",
+            Some(channel.as_ref()),
+            Some(&pin),
+        )
+        .await;
+        assert!(matches!(
+            sent.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1754,6 +1787,7 @@ async fn response_send_timeout_submits_recovery_hint_to_current_peer() {
             },
             "response-timeout-hint",
             "test.Response",
+            None,
             None,
         )
         .await;
@@ -3599,7 +3633,13 @@ fn verified_peer(
         peer_member: "member".to_string(),
         peer_client_key: "client-key".to_string(),
         peer_role: "owner".to_string(),
+        local_actr_public_key: binding("local-actr-public-key"),
         peer_actr_public_key: binding("actr-public-key"),
+        local_noise_public_key: binding("local-noise-public-key"),
+        peer_noise_public_key: binding("peer-noise-public-key"),
+        handshake_hash: binding(&format!("handshake-{channel_generation}")),
+        transport_binding: binding("transport"),
+        transport_kind: "relay".to_string(),
         channel_id: format!("channel-{channel_generation}"),
         channel_generation,
         transcript_digest: binding(&format!("transcript-{channel_generation}")),
