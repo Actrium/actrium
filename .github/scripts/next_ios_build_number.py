@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Resolve the next sequential iOS CFBundleVersion from App Store Connect.
+"""Resolve and confirm sequential iOS CFBundleVersion values via App Store Connect.
 
 Computes a strictly increasing integer build number that continues across
 marketing versions (e.g. 122 -> 123 -> 124), ignoring legacy 10+-digit
 GITHUB_RUN_ID build numbers on other versions while still staying strictly
-above any build already uploaded under the current target `app_version`.
+above any build already recorded in either `/v1/builds` or
+`/v1/apps/{id}/buildUploads` under the current target `app_version`.
 """
 
 from __future__ import annotations
@@ -132,6 +133,8 @@ def fetch_builds(
         raise RuntimeError(f"App Store Connect app not found for bundle ID {bundle_id!r}")
     app_id = app_entry["id"]
 
+    results: list[tuple[str | None, str]] = []
+
     next_url: str | None = (
         f"{API_BASE}/v1/builds?filter[app]={urllib.parse.quote(app_id, safe='')}"
         "&include=preReleaseVersion"
@@ -139,7 +142,6 @@ def fetch_builds(
         "&fields[preReleaseVersions]=version"
         "&limit=200"
     )
-    results: list[tuple[str | None, str]] = []
     seen_urls: set[str] = set()
     while next_url:
         if next_url in seen_urls:
@@ -161,7 +163,54 @@ def fetch_builds(
             pv_id = pv_data.get("id") if isinstance(pv_data, dict) else None
             results.append((pre_versions.get(pv_id), raw_version))
         next_url = page.get("links", {}).get("next")
+
+    # Also query /buildUploads so uploads that have been accepted by App Store Connect
+    # but have not yet appeared in /v1/builds are included in the high-water mark.
+    uploads_url: str | None = (
+        f"{API_BASE}/v1/apps/{urllib.parse.quote(app_id, safe='')}/buildUploads"
+        "?fields[buildUploads]=cfBundleShortVersionString,cfBundleVersion"
+        "&limit=200"
+    )
+    seen_upload_urls: set[str] = set()
+    while uploads_url:
+        if uploads_url in seen_upload_urls:
+            break
+        seen_upload_urls.add(uploads_url)
+        page = api_get(uploads_url)
+        for upload in page.get("data", []):
+            attrs = upload.get("attributes", {})
+            short_version = attrs.get("cfBundleShortVersionString")
+            raw_version = str(attrs.get("cfBundleVersion", "")).strip()
+            if raw_version:
+                results.append((str(short_version).strip() if short_version else None, raw_version))
+        uploads_url = page.get("links", {}).get("next")
+
     return results
+
+
+def wait_for_build(
+    bundle_id: str,
+    app_version: str,
+    build_number: str,
+    api_get: Callable[[str], dict[str, Any]],
+    timeout_seconds: float = 300.0,
+    poll_interval: float = 15.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> None:
+    """Wait until `(app_version, build_number)` is visible in App Store Connect."""
+    target = (app_version.strip(), str(build_number).strip())
+    deadline = monotonic_fn() + max(timeout_seconds, 0.0)
+    while True:
+        builds = fetch_builds(bundle_id, api_get)
+        if target in builds:
+            return
+        remaining = deadline - monotonic_fn()
+        if remaining <= 0:
+            raise RuntimeError(
+                f"Timed out waiting for App Store Connect to register build {target[0]} ({target[1]})"
+            )
+        sleep_fn(min(poll_interval, remaining))
 
 
 def _http_get_json(url: str, token: str) -> dict[str, Any]:
@@ -176,10 +225,13 @@ def _http_get_json(url: str, token: str) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Resolve next sequential iOS build number from App Store Connect.")
+    parser = argparse.ArgumentParser(description="Resolve or confirm sequential iOS build numbers via App Store Connect.")
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--app-version", required=True)
     parser.add_argument("--pbxproj", type=Path, default=None)
+    parser.add_argument("--wait-for-build", default=None)
+    parser.add_argument("--wait-timeout", type=float, default=300.0)
+    parser.add_argument("--wait-interval", type=float, default=15.0)
     args = parser.parse_args()
 
     key_b64 = os.environ.get("APP_STORE_CONNECT_API_KEY_BASE64", "").strip()
@@ -190,7 +242,21 @@ def main() -> int:
 
     key_pem = base64.b64decode(key_b64)
     token = make_jwt(key_id=key_id, issuer_id=issuer_id, key_pem=key_pem)
-    builds = fetch_builds(args.bundle_id, lambda url: _http_get_json(url, token))
+    api_get = lambda url: _http_get_json(url, token)
+
+    if args.wait_for_build is not None:
+        wait_for_build(
+            bundle_id=args.bundle_id,
+            app_version=args.app_version,
+            build_number=args.wait_for_build,
+            api_get=api_get,
+            timeout_seconds=args.wait_timeout,
+            poll_interval=args.wait_interval,
+        )
+        print(f"Confirmed build {args.app_version} ({args.wait_for_build}) in App Store Connect")
+        return 0
+
+    builds = fetch_builds(args.bundle_id, api_get)
     floor = read_pbxproj_build_floor(args.pbxproj)
     next_build = compute_next_build_number(builds, app_version=args.app_version, floor=floor)
     print(next_build)

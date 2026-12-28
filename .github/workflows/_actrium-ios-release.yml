@@ -24,6 +24,9 @@ jobs:
     name: Build and publish Actrium iOS IPA
     runs-on: xcode-27
     timeout-minutes: 180
+    concurrency:
+      group: ${{ inputs.publish && !inputs.internal_test && 'actrium-ios-testflight-publish' || format('actrium-ios-build-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
     permissions:
       contents: write
     defaults:
@@ -536,6 +539,10 @@ jobs:
               --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
               --apiIssuer "$APP_STORE_CONNECT_API_ISSUER_ID"
           )
+          python3 ../automation/.github/scripts/next_ios_build_number.py \
+            --bundle-id io.actrium.ios \
+            --app-version "$APP_VERSION" \
+            --wait-for-build "$BUILD_NUMBER"
 
       - name: Attach IPA to the official Release
         if: inputs.publish && inputs.tag != ''

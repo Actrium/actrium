@@ -1771,9 +1771,78 @@ def test_ios_next_build_number_continues_sequentially() -> None:
     assert mod.compute_next_build_number(builds, app_version="0.16.0", floor=119) == 5196524772003
     # When no builds exist yet, starts at floor + 1.
     assert mod.compute_next_build_number([], app_version="0.17.0", floor=119) == 120
-    # Workflow wires the helper for publish builds.
+
+    # fetch_builds merges /v1/builds and /v1/apps/{id}/buildUploads so recently uploaded
+    # builds not yet visible in /v1/builds still advance the high-water mark.
+    def fake_api_get(url: str) -> dict:
+        if "/v1/apps?" in url:
+            return {"data": [{"id": "app-1", "attributes": {"bundleId": "io.actrium.ios"}}]}
+        if "/v1/builds?" in url:
+            return {
+                "data": [
+                    {
+                        "id": "b-1",
+                        "attributes": {"version": "122"},
+                        "relationships": {"preReleaseVersion": {"data": {"id": "pv-1"}}},
+                    }
+                ],
+                "included": [
+                    {"id": "pv-1", "type": "preReleaseVersions", "attributes": {"version": "0.15.0"}}
+                ],
+                "links": {},
+            }
+        if "/v1/apps/app-1/buildUploads" in url:
+            return {
+                "data": [
+                    {
+                        "id": "u-1",
+                        "attributes": {
+                            "cfBundleShortVersionString": "0.17.0",
+                            "cfBundleVersion": "123",
+                        },
+                    }
+                ],
+                "links": {},
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    merged = mod.fetch_builds("io.actrium.ios", fake_api_get)
+    assert ("0.15.0", "122") in merged
+    assert ("0.17.0", "123") in merged
+    assert mod.compute_next_build_number(merged, app_version="0.17.0", floor=119) == 124
+
+    # wait_for_build polls until the uploaded build appears in buildUploads.
+    polls = {"count": 0}
+    clock = {"now": 0.0}
+
+    def polling_api_get(url: str) -> dict:
+        if "/v1/apps/app-1/buildUploads" in url:
+            polls["count"] += 1
+            if polls["count"] < 2:
+                return {"data": [], "links": {}}
+        return fake_api_get(url)
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    mod.wait_for_build(
+        bundle_id="io.actrium.ios",
+        app_version="0.17.0",
+        build_number="123",
+        api_get=polling_api_get,
+        timeout_seconds=60.0,
+        poll_interval=15.0,
+        sleep_fn=fake_sleep,
+        monotonic_fn=lambda: clock["now"],
+    )
+    assert polls["count"] == 2
+
+    # Workflow serializes TestFlight publishes across entry points and waits for upload visibility.
     reusable = (RELEASE_TRAIN_WORKFLOW.parent / "_actrium-ios-release.yml").read_text(encoding="utf-8")
     assert "next_ios_build_number.py" in reusable
+    assert "actrium-ios-testflight-publish" in reusable
+    assert "cancel-in-progress: false" in reusable
+    assert '--wait-for-build "$BUILD_NUMBER"' in reusable
 
 
 if __name__ == "__main__":
