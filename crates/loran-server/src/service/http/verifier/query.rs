@@ -582,6 +582,7 @@ pub(super) async fn application(
                     &registration.kind,
                 ) || !profile::topology_instance(
                     &context.profile,
+                    &caller.id,
                     primary.as_ref(),
                     &bindings,
                     &registration.kind,

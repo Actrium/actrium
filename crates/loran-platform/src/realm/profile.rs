@@ -268,10 +268,12 @@ pub async fn topology_bindings(
         .unwrap_or_default()
 }
 
-/// The ASP map contains downstream packages only. Keep all Fronts and
-/// the connected primary, never a different replica of the primary.
+/// The ASP map contains downstream packages only. Keep only the calling
+/// Front and its connected primary, never another session's Front or a
+/// different replica of the primary.
 pub fn topology_instance(
     profile: &AppProfile,
+    front: &ActrId,
     primary: Option<&ActrId>,
     bindings: &BTreeMap<String, String>,
     kind: &ActrType,
@@ -281,12 +283,13 @@ pub fn topology_instance(
         return false;
     };
     let kind = kind.to_program_identity();
+    let is_front_type = selection.packages[&selection.front_package].r#type == kind;
+    if is_front_type || id == front {
+        return is_front_type && id == front;
+    }
     let is_primary_type = selection.packages[&selection.primary_package].r#type == kind;
     if is_primary_type || primary == Some(id) {
         return is_primary_type && primary == Some(id);
-    }
-    if selection.packages[&selection.front_package].r#type == kind {
-        return true;
     }
     let id = id.to_string_repr();
     bindings.iter().any(|(reference, bound)| {
