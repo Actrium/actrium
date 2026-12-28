@@ -19,7 +19,7 @@ fn text_changes_keep_identity_and_survive_reopen() {
     let meta = call(
         &db,
         "a",
-        json!({"action":"writeText","name":"notes.md","content":"é\r\nabc abc"}),
+        json!({"action":"writeText","name":"notes.md","content":"\u{e9}\r\nabc abc"}),
     )
     .unwrap();
     let id = &meta["fileId"];
@@ -31,15 +31,18 @@ fn text_changes_keep_identity_and_survive_reopen() {
     let result = call(&db, "a", edit).unwrap();
     assert_eq!(result["replacements"], 2);
     assert_eq!(result["fileId"], *id);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "é\r\n$1🐈 $1🐈");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "\u{e9}\r\n$1🐈 $1🐈"
+    );
     drop(db);
     let db = store(&dir);
     let updated = call(&db, "a", json!({"action":"get","fileId":id})).unwrap();
-    assert_eq!(updated["size"], "é\r\n$1🐈 $1🐈".len());
+    assert_eq!(updated["size"], "\u{e9}\r\n$1🐈 $1🐈".len());
     call(
         &db,
         "a",
-        json!({"action":"editText","fileId":id,"oldString":"é","newString":""}),
+        json!({"action":"editText","fileId":id,"oldString":"\u{e9}","newString":""}),
     )
     .unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "\r\n$1🐈 $1🐈");
