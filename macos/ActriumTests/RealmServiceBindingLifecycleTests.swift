@@ -1537,4 +1537,37 @@ struct RealmServiceBindingLifecycleTests {
         #expect(dispatchedTargets == [targetA, targetB])
         #expect(rediscoverCount == 1)
     }
+
+    @Test func targetCacheGenerationBlocksStaleDiscoveryWriteBack() {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+
+        let emptyGeneration = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        #expect(cache.generation != emptyGeneration)
+        let wroteStaleEmpty = cache.recordVerified(targetA, expectedGeneration: emptyGeneration, at: start)
+        #expect(!wroteStaleEmpty)
+        #expect(cache.target == nil)
+
+        let currentGeneration = cache.generation
+        let wroteCurrent = cache.recordVerified(targetA, expectedGeneration: currentGeneration, at: start)
+        #expect(wroteCurrent)
+        #expect(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        let inFlightGeneration = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        let wroteStaleInFlight = cache.recordVerified(targetA, expectedGeneration: inFlightGeneration, at: start.advanced(by: .seconds(2)))
+        #expect(!wroteStaleInFlight)
+        #expect(cache.target == nil)
+
+        let freshGeneration = cache.generation
+        let wroteTargetB = cache.recordVerified(targetB, expectedGeneration: freshGeneration, at: start.advanced(by: .seconds(3)))
+        #expect(wroteTargetB)
+        let generationBeforeNoop = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        #expect(cache.generation == generationBeforeNoop)
+        #expect(cache.target == targetB)
+    }
 }

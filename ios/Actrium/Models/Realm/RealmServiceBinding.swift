@@ -247,6 +247,14 @@ final class RealmServiceBindings: ObservableObject {
         for monitor in monitors.values { monitor.resume() }
     }
 
+    func serviceChanged(bindingId: UUID) {
+        for (page, source) in assuranceSources where source.scope.sourceBindingId == bindingId {
+            discoveryRequests.removeValue(forKey: page)
+            assuranceSources.removeValue(forKey: page)
+            topologyHandler?(page, bindingId)
+        }
+    }
+
     func remove(_ tabId: UUID, windowId: UUID? = nil) {
         discoveryRequests.removeValue(forKey: tabId)
         assuranceSources = assuranceSources.filter {
@@ -864,18 +872,25 @@ nonisolated struct RealmServiceTargetCache: Sendable {
 
     private(set) var target: ActrBindings.ActrId?
     private var verifiedAt: ContinuousClock.Instant?
+    private(set) var generation: UInt64 = 0
     let ttl: Duration
 
     init(ttl: Duration = Self.defaultTTL) {
         self.ttl = ttl
     }
 
+    @discardableResult
     mutating func recordVerified(
         _ target: ActrBindings.ActrId,
+        expectedGeneration: UInt64? = nil,
         at now: ContinuousClock.Instant = .now
-    ) {
+    ) -> Bool {
+        if let expectedGeneration, expectedGeneration != generation {
+            return false
+        }
         self.target = target
         self.verifiedAt = now
+        return true
     }
 
     func isFresh(
@@ -887,7 +902,8 @@ nonisolated struct RealmServiceTargetCache: Sendable {
     }
 
     mutating func invalidate(ifTarget target: ActrBindings.ActrId? = nil) {
-        if let target, self.target != target { return }
+        if let target, let current = self.target, current != target { return }
+        generation &+= 1
         self.target = nil
         self.verifiedAt = nil
     }
@@ -1080,6 +1096,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         return topology.activeEdges() != previous
     }
     nonisolated let runtimeChanges = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    /// Synchronous record of every `runtimeChanges` emission for deterministic
+    /// unit tests without altering production `.bufferingNewest(1)` semantics.
+    private(set) var runtimeChangeEmissionsForTesting: [Bool] = []
+
+    private func emitRuntimeChange(_ connected: Bool) {
+        runtimeChangeEmissionsForTesting.append(connected)
+        runtimeChanges.continuation.yield(connected)
+    }
     private var badgePeer: (id: UUID, subscription: ActrBindings.RtcPeerStateSubscription?)?
     private let profile: AppProfileInfo
     private let front: Data
@@ -1366,12 +1390,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
     }
 
     private func uploadRPC(_ request: RealmServiceCall, peer: RuntimeConnection) async throws -> Data {
-        try await peer.call(
-            route: request.route,
-            capability: routeCapabilities[request.route] ?? "service",
-            payload: request.payload,
-            timeoutMs: UInt64(request.timeoutMs)
-        )
+        do {
+            return try await peer.call(
+                route: request.route,
+                capability: routeCapabilities[request.route] ?? "service",
+                payload: request.payload,
+                timeoutMs: UInt64(request.timeoutMs)
+            )
+        } catch {
+            if Self.shouldInvalidateDiscoveredTarget(error) {
+                targetCache.invalidate(ifTarget: peer.target)
+            }
+            throw error
+        }
     }
 
     private func writeUpload(
@@ -1415,15 +1446,22 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 streamId: streamId, sequence: sequence, payload: payload,
                 metadata: [], timestampMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
-            if let session = pin.peer.session {
-                try await session.sendDataChunk(
-                    route: pin.route, capability: "host:service-stream.send", chunk: chunk,
-                    payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
-                )
-            } else {
-                try await pin.peer.reference.sendDataChunk(
-                    target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
-                )
+            do {
+                if let session = pin.peer.session {
+                    try await session.sendDataChunk(
+                        route: pin.route, capability: "host:service-stream.send", chunk: chunk,
+                        payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
+                    )
+                } else {
+                    try await pin.peer.reference.sendDataChunk(
+                        target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
+                    )
+                }
+            } catch {
+                if Self.shouldInvalidateDiscoveredTarget(error) {
+                    targetCache.invalidate(ifTarget: pin.peer.target)
+                }
+                throw error
             }
         }
         try Task.checkCancellation()
@@ -1475,8 +1513,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             throw RealmServiceError(message: "The Service DataStream cannot be registered.")
         }
         replyStreams[subscriptionId] = ReplyStream(streamId: streamId, fail: fail)
+        var selectedConnection: RuntimeConnection?
         do {
             let connection = try await selectReplyConnection().connection
+            selectedConnection = connection
             try Task.checkCancellation()
             if replyStreams.values.contains(where: { $0.connection?.target == connection.target && $0.peerLost }) {
                 throw RealmServiceError(message: "The previous Service reply stream is closing. Retry the registration.")
@@ -1499,6 +1539,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 throw CancellationError()
             }
         } catch {
+            if let selectedConnection, Self.shouldInvalidateDiscoveredTarget(error) {
+                targetCache.invalidate(ifTarget: selectedConnection.target)
+            }
             if replyStreams[subscriptionId]?.registered != true {
                 replyStreams.removeValue(forKey: subscriptionId)
             }
@@ -1621,8 +1664,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         targetCache
     }
 
-    private func recordVerifiedTarget(_ target: ActrBindings.ActrId) {
-        targetCache.recordVerified(target)
+    private func recordVerifiedTarget(
+        _ target: ActrBindings.ActrId,
+        expectedGeneration: UInt64? = nil
+    ) {
+        targetCache.recordVerified(target, expectedGeneration: expectedGeneration)
     }
 
     private func isCachedTargetFresh() -> Bool {
@@ -1690,6 +1736,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                         // Discover before touching the old session. If A is offline and
                         // B is now the unique Service, resuming A first would surface a
                         // transport error and hide the available replacement.
+                        let cacheGeneration = await self.currentTargetCache().generation
                         let discovery = try await self.eventPeers.resolve(
                             ifGeneration: eventGeneration,
                             reference: connection.reference,
@@ -1706,7 +1753,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                                 )
                             }
                         )
-                        await self.recordVerifiedTarget(recovered.target)
+                        await self.recordVerifiedTarget(recovered.target, expectedGeneration: cacheGeneration)
                         return recovered
                     }
                 )
@@ -1760,6 +1807,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 forceRediscover: forceRediscover,
                 reuse: { connection },
                 rediscover: {
+                    let cacheGeneration = await self.currentTargetCache().generation
                     let discovery = try await self.eventPeers.resolve(
                         ifGeneration: eventGeneration,
                         reference: connection.reference,
@@ -1776,7 +1824,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                             )
                         }
                     )
-                    await self.recordVerifiedTarget(recovered.target)
+                    await self.recordVerifiedTarget(recovered.target, expectedGeneration: cacheGeneration)
                     return recovered
                 }
             )
@@ -1812,8 +1860,28 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
 
     private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
         startup = (id, Task { connection })
-        publishedRuntimeID.withLock { $0 = connection.id }
-        runtimeChanges.continuation.yield(true)
+        publishRuntimeConnectionID(connection.id)
+    }
+
+    /// Atomically updates `publishedRuntimeID` and emits `runtimeChanges` only
+    /// when the active runtime connection actually changes, mirroring macOS so
+    /// cached per-RPC recovery does not flood badge assurance / RouteCandidates.
+    func publishRuntimeConnectionID(_ connectionID: UUID) {
+        let previous = publishedRuntimeID.withLock { current in
+            let previous = current
+            current = connectionID
+            return previous
+        }
+        if previous != connectionID {
+            badgePeer = nil
+            emitRuntimeChange(true)
+        }
+        if let previous, previous != connectionID {
+            uploads.invalidate { $0.id == previous }
+            Task { @MainActor [bindingId = self.id] in
+                RealmServiceBindings.shared.serviceChanged(bindingId: bindingId)
+            }
+        }
     }
 
     /// Internal for shared-recovery tests. The recovery closure must enter the
@@ -2043,7 +2111,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
                 if self.startup?.id == id && !self.stopped {
                     self.targetCache.recordVerified(connection.target)
                     self.publishedRuntimeID.withLock { $0 = connection.id }
-                    self.runtimeChanges.continuation.yield(true)
+                    self.emitRuntimeChange(true)
                 }
                 return connection
             } catch {
@@ -2463,7 +2531,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         targetCache.invalidate()
         publishedRuntimeID.withLock { $0 = nil }
         badgePeer = nil
-        runtimeChanges.continuation.yield(false)
+        emitRuntimeChange(false)
         runtimeChanges.continuation.finish()
         uploads.removeAll()
         uploadScope.invalidate()
