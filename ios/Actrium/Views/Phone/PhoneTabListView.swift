@@ -768,20 +768,14 @@ struct PhoneTabCardView: View {
                 if tab.status == .dead {
                     Image("service_stop")
                 } else if let icon = tab.icon, let url = URL(string: icon) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFit()
-                        } else {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color(hslString: tab.backgroundColor))
-                                .overlay(
-                                    Image(systemName: "globe")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.white.opacity(0.9))
-                                )
-                        }
+                    CachedAsyncImage(url: url) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color(hslString: tab.backgroundColor))
+                            .overlay(
+                                Image(systemName: "globe")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            )
                     }
                 } else {
                     RoundedRectangle(cornerRadius: 3)
@@ -817,20 +811,14 @@ private struct BookmarkRow: View {
             HStack(spacing: 12) {
                 ZStack(alignment: .topTrailing) {
                     if let icon = bookmark.favicon, let url = URL(string: icon) {
-                        AsyncImage(url: url) { phase in
-                            if let image = phase.image {
-                                image
-                                    .resizable()
-                                    .scaledToFit()
-                            } else {
-                                RoundedRectangle(cornerRadius: 7)
-                                    .fill(ActriumTheme.tabContentBackground)
-                                    .overlay(
-                                        Image(systemName: "globe")
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(ActriumTheme.secondaryLabel)
-                                    )
-                            }
+                        CachedAsyncImage(url: url) {
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(ActriumTheme.tabContentBackground)
+                                .overlay(
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(ActriumTheme.secondaryLabel)
+                                )
                         }
                         .frame(width: 32, height: 32)
                         .clipShape(RoundedRectangle(cornerRadius: 7))

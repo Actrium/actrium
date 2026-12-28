@@ -60,12 +60,4 @@ extension Color {
                 : Color(hex: light, opacity: opacity)
         }
     }
-
-    static var divider: Color {
-        themed(light: "#DFDFDF", dark: "#3D3D3D")
-    }
-
-    static var cardBackground: Color {
-        themed(light: "#FBF9F7", dark: "#2C2C2E")
-    }
 }
