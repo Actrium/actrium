@@ -1135,7 +1135,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             self.logsEnabled = logsEnabled
         }
 
-        init(from decoder: Swift.Decoder) throws {
+        // SwiftProtobuf.Decoder shadows Swift.Decoder; keep the qualification.
+        init(from decoder: any Swift.Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             endpoint = try container.decode(String.self, forKey: .endpoint)
             logsEnabled = try container.decodeIfPresent(Bool.self, forKey: .logsEnabled) ?? false
