@@ -22,8 +22,11 @@ permissions:
 jobs:
   package:
     name: Build and publish Actrium iOS IPA
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 180
+    concurrency:
+      group: ${{ inputs.publish && !inputs.internal_test && 'actrium-ios-testflight-publish' || format('actrium-ios-build-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
     permissions:
       contents: write
     defaults:
@@ -124,6 +127,24 @@ jobs:
             echo '::error::Configure the App Store Connect API key credentials.'
             exit 1
           fi
+
+      - name: Resolve next sequential build number from App Store Connect
+        if: inputs.publish && !inputs.internal_test
+        env:
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          next_build=$(python3 ../automation/.github/scripts/next_ios_build_number.py \
+            --bundle-id io.actrium.ios \
+            --app-version "$APP_VERSION" \
+            --pbxproj ios/Actrium.xcodeproj/project.pbxproj)
+          [[ "$next_build" =~ ^[1-9][0-9]*$ ]]
+          if (( ${#next_build} > 18 )); then
+            echo "::error::Generated CFBundleVersion exceeds Apple's 18-character limit: $next_build"
+            exit 1
+          fi
+          printf 'BUILD_NUMBER=%s\n' "$next_build" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4
         with:
@@ -518,6 +539,10 @@ jobs:
               --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
               --apiIssuer "$APP_STORE_CONNECT_API_ISSUER_ID"
           )
+          python3 ../automation/.github/scripts/next_ios_build_number.py \
+            --bundle-id io.actrium.ios \
+            --app-version "$APP_VERSION" \
+            --wait-for-build "$BUILD_NUMBER"
 
       - name: Attach IPA to the official Release
         if: inputs.publish && inputs.tag != ''
