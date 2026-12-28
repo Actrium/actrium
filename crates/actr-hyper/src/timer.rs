@@ -860,6 +860,12 @@ timer_inventory! {
         duration: "WasmRuntimeLimits.epoch_tick", arm: "EpochTicker thread starts",
         success: "ticker thread wake", interrupt: "EpochTicker drop/unpark",
         expiry: "increment Wasmtime engine epoch", reset: "fixed configured schedule", external: true
+    },
+    OTLP_HTTP_EXPORT_DEADLINE => {
+        id: "observability.otlp_http_export", owner: "observability", category: FailureDeadline,
+        duration: "PROFILE_OTLP_HTTP_REQUEST_TIMEOUT (4s)", arm: "Profile OTLP HTTP export starts on background runtime",
+        success: "collector headers and bounded response body complete", interrupt: "OTel session shutdown cancellation",
+        expiry: "abort the in-flight HTTP request and fail the export", reset: "each OTLP HTTP request", external: false
     }
 }
 

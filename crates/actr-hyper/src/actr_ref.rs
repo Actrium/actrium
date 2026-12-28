@@ -502,10 +502,13 @@ impl ActrRef {
 
                     if let Some(session) = otel_session {
                         let session_fallback = session.clone();
-                        if tokio::task::spawn_blocking(move || session.shutdown())
-                            .await
-                            .is_err()
+                        if let Err(join_err) =
+                            tokio::task::spawn_blocking(move || session.shutdown()).await
                         {
+                            tracing::warn!(
+                                error = ?join_err,
+                                "OpenTelemetry session shutdown blocking task failed; retrying synchronously"
+                            );
                             session_fallback.shutdown();
                         }
                     }

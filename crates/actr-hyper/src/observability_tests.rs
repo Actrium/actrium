@@ -454,8 +454,7 @@ async fn profile_exporter_enforces_https_public_dns_and_no_redirects_while_prese
                 effective_port,
             )])
         })),
-        allowed_fixture: None,
-        extra_root_pem: None,
+        ..Default::default()
     };
 
     let profile_http_cfg = ObservabilityConfig {
@@ -494,8 +493,7 @@ async fn profile_exporter_enforces_https_public_dns_and_no_redirects_while_prese
                 port,
             )])
         })),
-        allowed_fixture: None,
-        extra_root_pem: None,
+        ..Default::default()
     };
     let channel = build_public_tonic_channel(
         &format!("https://rebind-grpc.otel.example.test:{}", trap_addr.port()),
@@ -607,6 +605,7 @@ async fn profile_exporter_enforces_https_public_dns_and_no_redirects_while_prese
         })),
         allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
         extra_root_pem: Some(cert_pem),
+        ..Default::default()
     };
     let redirect_cfg = ObservabilityConfig {
         tracing_enabled: true,
@@ -1124,8 +1123,7 @@ async fn profile_http_exporter_rejects_hosts_normalizing_to_non_public_ip_before
                 effective_port,
             )])
         })),
-        allowed_fixture: None,
-        extra_root_pem: None,
+        ..Default::default()
     };
 
     // `0x7f000001` is treated as an RFC 3986 reg-name by the initial URI check,
@@ -1803,6 +1801,7 @@ async fn profile_http_exporter_accepts_max_length_base_endpoint_across_logs_trac
         })),
         allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
         extra_root_pem: Some(cert_pem),
+        ..Default::default()
     };
 
     // Case A: 509-byte `otlp+https://...` -> 504-byte `https://...` base URL ->
@@ -3104,6 +3103,7 @@ fn profile_exporters_strip_host_otlp_headers_across_http_and_grpc_while_preservi
             })),
             allowed_fixture: Some(("collector.otel.example.test".to_string(), profile_http_addr)),
             extra_root_pem: Some(cert_pem.clone()),
+            ..Default::default()
         };
         let profile_http_cfg = ObservabilityConfig {
             tracing_enabled: true,
@@ -3180,6 +3180,7 @@ fn profile_exporters_strip_host_otlp_headers_across_http_and_grpc_while_preservi
             })),
             allowed_fixture: Some(("collector.otel.example.test".to_string(), profile_grpc_addr)),
             extra_root_pem: Some(cert_pem),
+            ..Default::default()
         };
         let profile_grpc_cfg = ObservabilityConfig {
             tracing_enabled: true,
@@ -3332,4 +3333,768 @@ fn profile_exporters_strip_host_otlp_headers_across_http_and_grpc_while_preservi
             );
         }
     });
+}
+
+#[cfg(feature = "opentelemetry")]
+struct SharedLogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[cfg(feature = "opentelemetry")]
+struct SharedLogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[cfg(feature = "opentelemetry")]
+impl std::io::Write for SharedLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
+    type Writer = SharedLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        SharedLogWriter(Arc::clone(&self.0))
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+struct TestBatchHttpSession {
+    guard: OtelSessionGuard,
+    tracer_provider: SdkTracerProvider,
+    logger_provider: SdkLoggerProvider,
+    meter_provider: SdkMeterProvider,
+    weak_runtimes: [std::sync::Weak<BackgroundTokioRuntime>; 3],
+    inflight_counters: [Arc<std::sync::atomic::AtomicUsize>; 3],
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_test_batch_http_session(
+    config: &ObservabilityConfig,
+    test_options: &TestPublicClientOptions,
+) -> TestBatchHttpSession {
+    let cancel_signal = tokio_util::sync::CancellationToken::new();
+    let base_url =
+        resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some()).base_url;
+    let long_delay = std::time::Duration::from_secs(60);
+
+    let trace_client =
+        build_http_client_with_cancel(config, Some(cancel_signal.clone()), Some(test_options))
+            .expect("build trace HTTP client");
+    let trace_weak_rt = trace_client.weak_runtime();
+    let trace_inflight = trace_client.inflight_exports();
+    let span_exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_http_client(trace_client)
+        .with_endpoint(http_signal_endpoint(&base_url, "/v1/traces"))
+        .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+        .build()
+        .expect("build HTTP span exporter");
+    let span_processor = opentelemetry_sdk::trace::BatchSpanProcessor::builder(span_exporter)
+        .with_batch_config(
+            opentelemetry_sdk::trace::BatchConfigBuilder::default()
+                .with_scheduled_delay(long_delay)
+                .build(),
+        )
+        .build();
+    let tracer_provider = SdkTracerProvider::builder()
+        .with_span_processor(span_processor)
+        .build();
+
+    let log_client =
+        build_http_client_with_cancel(config, Some(cancel_signal.clone()), Some(test_options))
+            .expect("build log HTTP client");
+    let log_weak_rt = log_client.weak_runtime();
+    let log_inflight = log_client.inflight_exports();
+    let log_exporter = opentelemetry_otlp::LogExporter::builder()
+        .with_http()
+        .with_http_client(log_client)
+        .with_endpoint(http_signal_endpoint(&base_url, "/v1/logs"))
+        .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+        .build()
+        .expect("build HTTP log exporter");
+    let log_processor = opentelemetry_sdk::logs::BatchLogProcessor::builder(log_exporter)
+        .with_batch_config(
+            opentelemetry_sdk::logs::BatchConfigBuilder::default()
+                .with_scheduled_delay(long_delay)
+                .build(),
+        )
+        .build();
+    let logger_provider = SdkLoggerProvider::builder()
+        .with_log_processor(log_processor)
+        .build();
+
+    let metric_client =
+        build_http_client_with_cancel(config, Some(cancel_signal.clone()), Some(test_options))
+            .expect("build metric HTTP client");
+    let metric_weak_rt = metric_client.weak_runtime();
+    let metric_inflight = metric_client.inflight_exports();
+    let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
+        .with_http()
+        .with_http_client(metric_client)
+        .with_endpoint(http_signal_endpoint(&base_url, "/v1/metrics"))
+        .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+        .build()
+        .expect("build HTTP metric exporter");
+    let metric_reader = opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter)
+        .with_interval(long_delay)
+        .build();
+    let meter_provider = SdkMeterProvider::builder()
+        .with_reader(metric_reader)
+        .build();
+
+    let guard = register_otel_session_with_providers_and_cancel(
+        config,
+        Some(tracer_provider.clone()),
+        Some(logger_provider.clone()),
+        Some(meter_provider.clone()),
+        cancel_signal,
+    );
+
+    TestBatchHttpSession {
+        guard,
+        tracer_provider,
+        logger_provider,
+        meter_provider,
+        weak_runtimes: [trace_weak_rt, log_weak_rt, metric_weak_rt],
+        inflight_counters: [trace_inflight, log_inflight, metric_inflight],
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+async fn wait_for_exporter_workers_cleaned_up(
+    weak_runtimes: &[std::sync::Weak<BackgroundTokioRuntime>],
+    inflight_counters: &[Arc<std::sync::atomic::AtomicUsize>],
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let all_inflight_zero = inflight_counters
+            .iter()
+            .all(|c| c.load(std::sync::atomic::Ordering::SeqCst) == 0);
+        let all_runtimes_dropped = weak_runtimes.iter().all(|w| w.upgrade().is_none());
+        if all_inflight_zero && all_runtimes_dropped {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "export workers or background runtimes still alive after shutdown (inflight={:?}, alive_runtimes={})",
+            inflight_counters
+                .iter()
+                .map(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+                .collect::<Vec<_>>(),
+            weak_runtimes
+                .iter()
+                .filter(|w| w.upgrade().is_some())
+                .count()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_http_exporter_aborts_stalled_response_reports_shutdown_failure_and_cleans_up_workers()
+ {
+    use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _, Severity};
+    use opentelemetry::metrics::MeterProvider as _;
+    use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+    use opentelemetry_http::HttpClient as _;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const STALL_MID_CHUNKED_BODY: u8 = 0;
+    const STALL_BEFORE_HEADERS: u8 = 1;
+
+    crate::wire::ensure_tls_provider();
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["collector.otel.example.test".to_string()])
+            .expect("generate self-signed test cert");
+    let cert_pem = certified.cert.pem().into_bytes();
+    let cert_der = rustls_pki_types::CertificateDer::from(certified.cert.der().to_vec());
+    let key_der =
+        rustls_pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+    let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls_cfg));
+    let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+
+    let stall_mode = Arc::new(AtomicU8::new(STALL_MID_CHUNKED_BODY));
+    let accepted_requests = Arc::new(AtomicUsize::new(0));
+    let client_disconnects = Arc::new(AtomicUsize::new(0));
+    let stall_mode_srv = Arc::clone(&stall_mode);
+    let accepted_requests_srv = Arc::clone(&accepted_requests);
+    let client_disconnects_srv = Arc::clone(&client_disconnects);
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = tls_listener.accept().await else {
+                break;
+            };
+            let acceptor = tls_acceptor.clone();
+            let mode = stall_mode_srv.load(Ordering::SeqCst);
+            let accepted = Arc::clone(&accepted_requests_srv);
+            let disconnects = Arc::clone(&client_disconnects_srv);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut raw = Vec::with_capacity(4096);
+                let mut chunk = [0u8; 2048];
+                let header_end = loop {
+                    let Ok(n) = tls.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..header_end]);
+                let mut content_len = 0usize;
+                for line in head.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                while raw.len() < header_end + content_len {
+                    let Ok(n) = tls.read(&mut chunk).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                }
+                accepted.fetch_add(1, Ordering::SeqCst);
+                if mode == STALL_MID_CHUNKED_BODY {
+                    // Send `200 OK` headers + first chunk, then stall forever
+                    // without sending the terminating `0\r\n\r\n` chunk.
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+                        )
+                        .await;
+                    let _ = tls.flush().await;
+                }
+                // Hold the stream open until the client aborts the connection.
+                let mut probe = [0u8; 64];
+                loop {
+                    match tls.read(&mut probe).await {
+                        Ok(0) | Err(_) => {
+                            disconnects.fetch_add(1, Ordering::SeqCst);
+                            break;
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            });
+        }
+    });
+
+    let profile_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        logs_enabled: true,
+        tracing_endpoint: format!(
+            "otlp+https://collector.otel.example.test:{}",
+            tls_addr.port()
+        ),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    let fast_deadline_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, _port| {
+            assert_eq!(host, "collector.otel.example.test");
+            Ok(vec![tls_addr])
+        })),
+        allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
+        extra_root_pem: Some(cert_pem.clone()),
+        request_timeout: Some(std::time::Duration::from_millis(200)),
+        ..Default::default()
+    };
+
+    // 1. Mid-chunked-body stall across all 3 signals (traces, logs, metrics):
+    // total deadline covers connection through body completion, reports shutdown
+    // failures via `tracing::warn!` and `try_shutdown()`, and cleans up workers.
+    let TestBatchHttpSession {
+        guard: otel_guard,
+        tracer_provider,
+        logger_provider,
+        meter_provider,
+        weak_runtimes,
+        inflight_counters,
+    } = build_test_batch_http_session(&profile_cfg, &fast_deadline_opts);
+
+    {
+        let tracer = tracer_provider.tracer("stalled-test");
+        let mut span = tracer.start("stalled-span");
+        opentelemetry::trace::Span::end(&mut span);
+
+        let logger = logger_provider.logger("stalled-test");
+        let mut record = logger.create_log_record();
+        record.set_severity_number(Severity::Info);
+        record.set_body("stalled-log".into());
+        logger.emit(record);
+
+        let counter = meter_provider
+            .meter("stalled-test")
+            .u64_counter("stalled_counter")
+            .build();
+        counter.add(1, &[]);
+    }
+    // Drop local provider clones so only `otel_guard` owns the providers and exporters.
+    drop(tracer_provider);
+    drop(logger_provider);
+    drop(meter_provider);
+
+    let warn_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let warn_buf_for_shutdown = Arc::clone(&warn_buf);
+    let guard_for_shutdown = otel_guard.clone();
+    let started = tokio::time::Instant::now();
+    let shutdown_res = tokio::task::spawn_blocking(move || {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(SharedLogBuffer(warn_buf_for_shutdown))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || guard_for_shutdown.try_shutdown())
+    })
+    .await
+    .expect("join session shutdown");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "200ms total request deadline should abort stalled chunked responses well before SDK 5s timeout (took {elapsed:?})"
+    );
+    let err_msg = shutdown_res
+        .expect_err("stalled collector during session shutdown must return an error")
+        .to_string();
+    assert!(
+        err_msg.contains("tracer_provider")
+            && err_msg.contains("logger_provider")
+            && err_msg.contains("meter_provider"),
+        "expected all three signal failures in shutdown error, got: {err_msg}"
+    );
+    let warn_output = String::from_utf8_lossy(&warn_buf.lock().unwrap()).into_owned();
+    for expected_warn in [
+        "Failed to flush OpenTelemetry tracer provider during shutdown",
+        "Failed to flush OpenTelemetry logger provider during shutdown",
+        "Failed to shutdown OpenTelemetry meter provider",
+    ] {
+        assert!(
+            warn_output.contains(expected_warn),
+            "missing expected warning '{expected_warn}' in logs:\n{warn_output}"
+        );
+    }
+
+    drop(otel_guard);
+    wait_for_exporter_workers_cleaned_up(&weak_runtimes, &inflight_counters).await;
+    assert!(
+        accepted_requests.load(Ordering::SeqCst) >= 3,
+        "collector should have observed all 3 signal export attempts"
+    );
+    let disconnect_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while client_disconnects.load(Ordering::SeqCst) < 3 {
+        assert!(
+            tokio::time::Instant::now() < disconnect_deadline,
+            "stalled collector sockets were not closed after worker cleanup"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // 2. Session shutdown cancellation (`export_cancel`): even if an in-flight
+    // export has a long remaining deadline when shutdown cancels exports, the
+    // blocked worker aborts immediately and drops its runtime.
+    stall_mode.store(STALL_BEFORE_HEADERS, Ordering::SeqCst);
+    let cancel_signal = tokio_util::sync::CancellationToken::new();
+    let long_deadline_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, _port| {
+            assert_eq!(host, "collector.otel.example.test");
+            Ok(vec![tls_addr])
+        })),
+        allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
+        extra_root_pem: Some(cert_pem),
+        request_timeout: Some(std::time::Duration::from_secs(30)),
+        ..Default::default()
+    };
+    let stalled_client = build_http_client_with_cancel(
+        &profile_cfg,
+        Some(cancel_signal.clone()),
+        Some(&long_deadline_opts),
+    )
+    .expect("build cancellable HTTP client");
+    let cancel_weak_rt = stalled_client.weak_runtime();
+    let cancel_inflight = stalled_client.inflight_exports();
+    let req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://collector.otel.example.test:{}/v1/traces",
+            tls_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"stalled-otlp"))
+        .unwrap();
+    let export_join = tokio::spawn(async move { stalled_client.send_bytes(req).await });
+    let inflight_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while cancel_inflight.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < inflight_deadline,
+            "export never entered in-flight state"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let cancel_started = tokio::time::Instant::now();
+    cancel_signal.cancel();
+    let cancelled_res = export_join.await.expect("join cancelled export");
+    assert!(
+        cancelled_res.is_err(),
+        "cancelled in-flight export must return Err"
+    );
+    assert!(
+        cancel_started.elapsed() < std::time::Duration::from_secs(1),
+        "cancellation should abort blocked HTTP export immediately"
+    );
+    wait_for_exporter_workers_cleaned_up(&[cancel_weak_rt], &[cancel_inflight]).await;
+
+    server_task.abort();
+}
+
+#[cfg(feature = "opentelemetry")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_http_exporter_rejects_oversized_chunked_response_while_preserving_operator_config()
+{
+    use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _, Severity};
+    use opentelemetry::metrics::MeterProvider as _;
+    use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+    use opentelemetry_http::HttpClient as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn write_chunked_body<W: tokio::io::AsyncWrite + Unpin>(
+        writer: &mut W,
+        total_bytes: usize,
+        chunk_size: usize,
+    ) {
+        let _ = writer
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        let payload = vec![b'x'; chunk_size];
+        let mut remaining = total_bytes;
+        while remaining > 0 {
+            let n = remaining.min(chunk_size);
+            let header = format!("{n:X}\r\n");
+            if writer.write_all(header.as_bytes()).await.is_err() {
+                return;
+            }
+            if writer.write_all(&payload[..n]).await.is_err() {
+                return;
+            }
+            if writer.write_all(b"\r\n").await.is_err() {
+                return;
+            }
+            remaining -= n;
+        }
+        let _ = writer.write_all(b"0\r\n\r\n").await;
+        let _ = writer.flush().await;
+    }
+
+    crate::wire::ensure_tls_provider();
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["collector.otel.example.test".to_string()])
+            .expect("generate self-signed test cert");
+    let cert_pem = certified.cert.pem().into_bytes();
+    let cert_der = rustls_pki_types::CertificateDer::from(certified.cert.der().to_vec());
+    let key_der =
+        rustls_pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+    let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls_cfg));
+    let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+
+    let oversized_len = PROFILE_OTLP_HTTP_MAX_RESPONSE_BYTES * 2; // 128 KiB > 64 KiB cap
+    let response_len = Arc::new(AtomicUsize::new(oversized_len));
+    let response_len_srv = Arc::clone(&response_len);
+    let tls_server_task = tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = tls_listener.accept().await else {
+                break;
+            };
+            let acceptor = tls_acceptor.clone();
+            let total_bytes = response_len_srv.load(Ordering::SeqCst);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut raw = Vec::with_capacity(4096);
+                let mut buf = [0u8; 2048];
+                let header_end = loop {
+                    let Ok(n) = tls.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..header_end]);
+                let mut content_len = 0usize;
+                for line in head.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                while raw.len() < header_end + content_len {
+                    let Ok(n) = tls.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                write_chunked_body(&mut tls, total_bytes, 8 * 1024).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+
+    let profile_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        logs_enabled: true,
+        tracing_endpoint: format!(
+            "otlp+https://collector.otel.example.test:{}",
+            tls_addr.port()
+        ),
+        enforce_public_destination: true,
+        ..cfg()
+    };
+    let profile_opts = TestPublicClientOptions {
+        dns_override: Some(Arc::new(move |host, _port| {
+            assert_eq!(host, "collector.otel.example.test");
+            Ok(vec![tls_addr])
+        })),
+        allowed_fixture: Some(("collector.otel.example.test".to_string(), tls_addr)),
+        extra_root_pem: Some(cert_pem),
+        ..Default::default()
+    };
+
+    // 1. Oversized chunked `200 OK` response (128 KiB > 64 KiB cap, no Content-Length):
+    // rejected across all 3 batch signal exporters, reported on shutdown, and
+    // export workers + runtimes are cleaned up after shutdown.
+    let TestBatchHttpSession {
+        guard: otel_guard,
+        tracer_provider,
+        logger_provider,
+        meter_provider,
+        weak_runtimes,
+        inflight_counters,
+    } = build_test_batch_http_session(&profile_cfg, &profile_opts);
+
+    {
+        let tracer = tracer_provider.tracer("oversized-test");
+        let mut span = tracer.start("oversized-span");
+        opentelemetry::trace::Span::end(&mut span);
+
+        let logger = logger_provider.logger("oversized-test");
+        let mut record = logger.create_log_record();
+        record.set_severity_number(Severity::Info);
+        record.set_body("oversized-log".into());
+        logger.emit(record);
+
+        let counter = meter_provider
+            .meter("oversized-test")
+            .u64_counter("oversized_counter")
+            .build();
+        counter.add(1, &[]);
+    }
+    drop(tracer_provider);
+    drop(logger_provider);
+    drop(meter_provider);
+
+    let warn_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let warn_buf_for_shutdown = Arc::clone(&warn_buf);
+    let guard_for_shutdown = otel_guard.clone();
+    let shutdown_res = tokio::task::spawn_blocking(move || {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(SharedLogBuffer(warn_buf_for_shutdown))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || guard_for_shutdown.try_shutdown())
+    })
+    .await
+    .expect("join oversized session shutdown");
+
+    let err_msg = shutdown_res
+        .expect_err("oversized chunked collector response must fail session shutdown")
+        .to_string();
+    assert!(
+        err_msg.contains("tracer_provider")
+            && err_msg.contains("logger_provider")
+            && err_msg.contains("meter_provider"),
+        "expected all three signal providers to report shutdown failure, got: {err_msg}"
+    );
+    let warn_output = String::from_utf8_lossy(&warn_buf.lock().unwrap()).into_owned();
+    assert!(
+        warn_output.contains("Failed to flush OpenTelemetry tracer provider during shutdown")
+            && warn_output
+                .contains("Failed to flush OpenTelemetry logger provider during shutdown")
+            && warn_output.contains("Failed to shutdown OpenTelemetry meter provider"),
+        "expected warnings for all three failed signal providers, got:\n{warn_output}"
+    );
+
+    drop(otel_guard);
+    wait_for_exporter_workers_cleaned_up(&weak_runtimes, &inflight_counters).await;
+
+    // Verify the direct `OtlpHttpClient::send_bytes` error explicitly reports the 64 KiB cap
+    // (`opentelemetry-otlp` collapses `HttpError` messages into `"network error"` at the SDK boundary).
+    let profile_client =
+        build_http_client_inner(&profile_cfg, Some(&profile_opts)).expect("build Profile client");
+    let oversized_req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://collector.otel.example.test:{}/v1/traces",
+            tls_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+        .unwrap();
+    let direct_err = profile_client
+        .send_bytes(oversized_req)
+        .await
+        .expect_err("oversized chunked response must be rejected by OtlpHttpClient");
+    assert!(
+        direct_err.to_string().contains("exceeds 65536-byte limit"),
+        "expected 64 KiB cap error from OtlpHttpClient, got: {direct_err}"
+    );
+
+    // 2. Bounded chunked response within the 64 KiB cap (4 KiB) still succeeds on Profile HTTP.
+    response_len.store(4 * 1024, Ordering::SeqCst);
+    let bounded_req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://collector.otel.example.test:{}/v1/traces",
+            tls_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"otlp"))
+        .unwrap();
+    let bounded_resp = profile_client
+        .send_bytes(bounded_req)
+        .await
+        .expect("chunked response within 64 KiB limit must succeed");
+    assert_eq!(bounded_resp.body().len(), 4 * 1024);
+
+    tls_server_task.abort();
+
+    // 3. Standalone operator mode (`enforce_public_destination = false`) remains unchanged:
+    // no Profile 64 KiB response cap or Profile deadline override is imposed.
+    let operator_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let operator_addr = operator_listener.local_addr().unwrap();
+    let operator_srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut tcp, _)) = operator_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut raw = Vec::with_capacity(4096);
+                let mut buf = [0u8; 2048];
+                let header_end = loop {
+                    let Ok(n) = tcp.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..header_end]);
+                let mut content_len = 0usize;
+                for line in head.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                while raw.len() < header_end + content_len {
+                    let Ok(n) = tcp.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                write_chunked_body(&mut tcp, oversized_len, 8 * 1024).await;
+                let _ = tcp.shutdown().await;
+            });
+        }
+    });
+
+    let operator_cfg = ObservabilityConfig {
+        tracing_enabled: true,
+        logs_enabled: true,
+        tracing_endpoint: format!("otlp+http://127.0.0.1:{}", operator_addr.port()),
+        enforce_public_destination: false,
+        ..cfg()
+    };
+    let operator_client =
+        build_http_client_inner(&operator_cfg, None).expect("build operator HTTP client");
+    assert!(
+        operator_client.request_timeout.is_none() && operator_client.max_response_bytes.is_none(),
+        "standalone operator HTTP client must not enable Profile deadline or body cap"
+    );
+    let operator_req = opentelemetry_http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "http://127.0.0.1:{}/v1/traces",
+            operator_addr.port()
+        ))
+        .header("content-type", "application/x-protobuf")
+        .body(opentelemetry_http::Bytes::from_static(b"operator-otlp"))
+        .unwrap();
+    let operator_resp = operator_client
+        .send_bytes(operator_req)
+        .await
+        .expect("standalone operator HTTP client must accept 128 KiB chunked response");
+    assert_eq!(operator_resp.body().len(), oversized_len);
+
+    operator_srv.abort();
 }

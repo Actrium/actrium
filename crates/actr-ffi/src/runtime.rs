@@ -1017,8 +1017,13 @@ impl ActrRefWrapper {
         let session = self.current_otel_session();
         scope_otel_session(session.as_ref(), self.inner.wait_for_shutdown()).await;
         let taken = self.otel_session.lock().take();
-        if let Some(session) = taken.or(session) {
-            let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
+        if let Some(session) = taken.or(session)
+            && let Err(join_err) = tokio::task::spawn_blocking(move || session.shutdown()).await
+        {
+            tracing::warn!(
+                error = ?join_err,
+                "OpenTelemetry session shutdown blocking task failed"
+            );
         }
     }
 

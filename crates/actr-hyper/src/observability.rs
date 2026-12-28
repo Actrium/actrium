@@ -318,11 +318,13 @@ struct OtelSessionProviders {
 struct OtelSessionInner {
     id: u64,
     providers: std::sync::Mutex<Option<OtelSessionProviders>>,
+    export_cancel: tokio_util::sync::CancellationToken,
+    shutdown_error: std::sync::OnceLock<Option<String>>,
 }
 
 #[cfg(feature = "opentelemetry")]
 impl OtelSessionInner {
-    fn shutdown(&self) {
+    fn shutdown(&self) -> ActrResult<()> {
         // Hold `providers` lock across provider flush/shutdown so concurrent
         // callers of `OtelSessionGuard::shutdown()` also wait until flush completes.
         let mut providers_guard = self
@@ -341,15 +343,84 @@ impl OtelSessionInner {
         }
         drop(removed);
         if let Some(mut providers) = providers {
-            if let Some(provider) = providers.tracer_provider.take() {
-                let _ = provider.shutdown();
+            let mut errors = Vec::new();
+            let mut flush_timed_out = false;
+            // `BatchSpanProcessor::shutdown` and `BatchLogProcessor::shutdown` in
+            // `opentelemetry_sdk` discard the final export `Result` and only report
+            // channel/timeout errors, whereas `force_flush()` returns the actual
+            // export `Result` and drains the queue so `shutdown()` performs no
+            // duplicate export.
+            if let Some(ref provider) = providers.tracer_provider
+                && let Err(err) = provider.force_flush()
+            {
+                flush_timed_out |=
+                    matches!(err, opentelemetry_sdk::error::OTelSdkError::Timeout(_));
+                tracing::warn!(
+                    otel_scope = self.id,
+                    error = ?err,
+                    "Failed to flush OpenTelemetry tracer provider during shutdown"
+                );
+                errors.push(format!("tracer_provider flush: {err:?}"));
             }
-            if let Some(provider) = providers.logger_provider.take() {
-                let _ = provider.shutdown();
+            if let Some(ref provider) = providers.logger_provider
+                && let Err(err) = provider.force_flush()
+            {
+                flush_timed_out |=
+                    matches!(err, opentelemetry_sdk::error::OTelSdkError::Timeout(_));
+                tracing::warn!(
+                    otel_scope = self.id,
+                    error = ?err,
+                    "Failed to flush OpenTelemetry logger provider during shutdown"
+                );
+                errors.push(format!("logger_provider flush: {err:?}"));
             }
-            if let Some(provider) = providers.meter_provider.take() {
-                let _ = provider.shutdown();
+            if flush_timed_out {
+                // Unblock any stalled in-flight HTTP export workers immediately so
+                // subsequent `provider.shutdown()` calls can join worker threads cleanly.
+                self.export_cancel.cancel();
             }
+            if let Some(provider) = providers.tracer_provider.take()
+                && let Err(err) = provider.shutdown()
+            {
+                tracing::warn!(
+                    otel_scope = self.id,
+                    error = ?err,
+                    "Failed to shutdown OpenTelemetry tracer provider"
+                );
+                errors.push(format!("tracer_provider: {err:?}"));
+            }
+            if let Some(provider) = providers.logger_provider.take()
+                && let Err(err) = provider.shutdown()
+            {
+                tracing::warn!(
+                    otel_scope = self.id,
+                    error = ?err,
+                    "Failed to shutdown OpenTelemetry logger provider"
+                );
+                errors.push(format!("logger_provider: {err:?}"));
+            }
+            if let Some(provider) = providers.meter_provider.take()
+                && let Err(err) = provider.shutdown()
+            {
+                tracing::warn!(
+                    otel_scope = self.id,
+                    error = ?err,
+                    "Failed to shutdown OpenTelemetry meter provider"
+                );
+                errors.push(format!("meter_provider: {err:?}"));
+            }
+            // Cancel any remaining in-flight HTTP export workers in case an SDK
+            // shutdown wait timed out while multiple batches were queued against
+            // an unresponsive collector.
+            self.export_cancel.cancel();
+            let combined = (!errors.is_empty()).then(|| errors.join("; "));
+            let _ = self.shutdown_error.set(combined);
+        }
+        match self.shutdown_error.get().and_then(Option::as_deref) {
+            Some(msg) => Err(actr_protocol::ActrError::Internal(format!(
+                "OpenTelemetry session shutdown failed: {msg}"
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -364,7 +435,7 @@ impl OtelSessionInner {
 #[cfg(feature = "opentelemetry")]
 impl Drop for OtelSessionInner {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }
 
@@ -395,18 +466,29 @@ impl OtelSessionGuard {
         }
     }
 
-    /// Explicitly unregister this session and flush/shut down its OTLP providers.
+    /// Explicitly unregister this session, flush/shut down its OTLP providers,
+    /// log any provider shutdown failures, and return an error if any failed.
     ///
-    /// Idempotent: subsequent calls and later drops of remaining clones are no-ops.
-    pub fn shutdown(&self) {
+    /// Idempotent: subsequent calls return the recorded outcome from the first
+    /// shutdown without re-running provider shutdown.
+    pub fn try_shutdown(&self) -> ActrResult<()> {
         #[cfg(feature = "opentelemetry")]
         if let Some(ref inner) = self.inner {
-            inner.shutdown();
+            return inner.shutdown();
         }
         #[cfg(not(feature = "opentelemetry"))]
         if let Some(ref active) = self.active {
             active.store(false, std::sync::atomic::Ordering::Release);
         }
+        Ok(())
+    }
+
+    /// Explicitly unregister this session and flush/shut down its OTLP providers,
+    /// reporting any provider shutdown failures via `tracing::warn!`.
+    ///
+    /// Idempotent: subsequent calls and later drops of remaining clones are no-ops.
+    pub fn shutdown(&self) {
+        let _ = self.try_shutdown();
     }
 
     /// Run an async future inside this node's OpenTelemetry session scope.
@@ -515,6 +597,7 @@ pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<Ote
     #[cfg(feature = "opentelemetry")]
     {
         ensure_text_map_propagator();
+        let export_cancel = tokio_util::sync::CancellationToken::new();
         let mut tracer_provider = None;
         let mut tracer = None;
         let mut meter_provider = None;
@@ -522,13 +605,17 @@ pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<Ote
         let mut logs_bridge = None;
 
         if cfg.tracing_enabled {
-            let provider = build_otel_provider_isolated(cfg)?;
+            let provider =
+                build_otel_provider_isolated_with_cancel(cfg, Some(export_cancel.clone()))?;
             tracer = Some(provider.tracer("actr-runtime"));
             tracer_provider = Some(provider);
-            meter_provider = Some(build_meter_provider(cfg)?);
+            meter_provider = Some(build_meter_provider_with_cancel(
+                cfg,
+                Some(export_cancel.clone()),
+            )?);
         }
         if cfg.logs_enabled {
-            let provider = build_logs_provider(cfg)?;
+            let provider = build_logs_provider_with_cancel(cfg, Some(export_cancel.clone()))?;
             logs_bridge = Some(OpenTelemetryTracingBridge::new(&provider));
             logger_provider = Some(provider);
         }
@@ -556,6 +643,8 @@ pub fn register_otel_session(cfg: &ObservabilityConfig) -> ActrResult<Option<Ote
                     logger_provider,
                     meter_provider,
                 })),
+                export_cancel,
+                shutdown_error: std::sync::OnceLock::new(),
             })),
         }))
     }
@@ -568,6 +657,23 @@ pub fn register_otel_session_with_providers(
     tracer_provider: Option<SdkTracerProvider>,
     logger_provider: Option<SdkLoggerProvider>,
     meter_provider: Option<SdkMeterProvider>,
+) -> OtelSessionGuard {
+    register_otel_session_with_providers_and_cancel(
+        cfg,
+        tracer_provider,
+        logger_provider,
+        meter_provider,
+        tokio_util::sync::CancellationToken::new(),
+    )
+}
+
+#[cfg(feature = "opentelemetry")]
+fn register_otel_session_with_providers_and_cancel(
+    cfg: &ObservabilityConfig,
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
+    meter_provider: Option<SdkMeterProvider>,
+    export_cancel: tokio_util::sync::CancellationToken,
 ) -> OtelSessionGuard {
     ensure_text_map_propagator();
     let tracer = tracer_provider
@@ -598,6 +704,8 @@ pub fn register_otel_session_with_providers(
                 logger_provider,
                 meter_provider,
             })),
+            export_cancel,
+            shutdown_error: std::sync::OnceLock::new(),
         })),
     }
 }
@@ -1103,6 +1211,9 @@ struct TestPublicClientOptions {
     dns_override: Option<DnsLookupOverride>,
     allowed_fixture: Option<(String, std::net::SocketAddr)>,
     extra_root_pem: Option<Vec<u8>>,
+    request_timeout: Option<std::time::Duration>,
+    max_response_bytes: Option<usize>,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -1311,12 +1422,71 @@ fn validate_public_reqwest_url(url: &reqwest::Url) -> std::io::Result<()> {
     Ok(())
 }
 
+/// End-to-end deadline for a single Profile-selected OTLP HTTP export (covering
+/// DNS, TCP, TLS handshake, response headers, and bounded response body read).
+/// Kept below `opentelemetry_sdk`'s 5-second `shutdown()` wait so a stalled
+/// collector fails cleanly before SDK shutdown gives up.
+#[cfg(feature = "opentelemetry")]
+const PROFILE_OTLP_HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Maximum response body size buffered from a Profile-selected OTLP HTTP
+/// collector (64 KiB, enforced even for `Transfer-Encoding: chunked`).
+#[cfg(feature = "opentelemetry")]
+const PROFILE_OTLP_HTTP_MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[cfg(feature = "opentelemetry")]
 #[derive(Debug, Clone)]
 struct OtlpHttpClient {
     client: reqwest::Client,
     runtime: std::sync::Arc<BackgroundTokioRuntime>,
     enforce_public_destination: bool,
+    request_timeout: Option<std::time::Duration>,
+    max_response_bytes: Option<usize>,
+    export_cancel: tokio_util::sync::CancellationToken,
+    #[cfg(test)]
+    inflight_exports: std::sync::Arc<AtomicUsize>,
+}
+
+#[cfg(all(feature = "opentelemetry", test))]
+impl OtlpHttpClient {
+    fn weak_runtime(&self) -> std::sync::Weak<BackgroundTokioRuntime> {
+        std::sync::Arc::downgrade(&self.runtime)
+    }
+
+    fn inflight_exports(&self) -> std::sync::Arc<AtomicUsize> {
+        std::sync::Arc::clone(&self.inflight_exports)
+    }
+}
+
+#[cfg(feature = "opentelemetry")]
+async fn read_otlp_http_response_body(
+    mut response: reqwest::Response,
+    max_response_bytes: Option<usize>,
+) -> std::result::Result<Bytes, HttpError> {
+    let Some(limit) = max_response_bytes else {
+        return Ok(response.bytes().await?);
+    };
+    if let Some(content_len) = response.content_length()
+        && content_len > limit as u64
+    {
+        return Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Profile-provided OTLP HTTP response Content-Length ({content_len}) exceeds {limit}-byte limit"
+            ),
+        )) as HttpError);
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Profile-provided OTLP HTTP response body exceeds {limit}-byte limit"),
+            )) as HttpError);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
 }
 
 /// Strip all host/environment headers from Profile-selected OTLP HTTP exports.
@@ -1385,34 +1555,80 @@ impl HttpClient for OtlpHttpClient {
         }
         let client = self.client.clone();
         let enforce_public_destination = self.enforce_public_destination;
+        let request_timeout = self.request_timeout;
+        let max_response_bytes = self.max_response_bytes;
+        let export_cancel = self.export_cancel.clone();
+        #[cfg(test)]
+        let inflight_exports = std::sync::Arc::clone(&self.inflight_exports);
         // `opentelemetry_sdk`'s BatchProcessor polls exporters on a dedicated std::thread
         // without a Tokio reactor; run reqwest on our background Tokio runtime so DNS/TLS
         // I/O always has a reactor regardless of caller context.
         self.runtime
             .handle()
             .spawn(async move {
-                let mut request: reqwest::Request = request.try_into()?;
-                if enforce_public_destination {
-                    validate_public_reqwest_url(request.url())?;
-                    sanitize_profile_http_headers(request.headers_mut());
+                #[cfg(test)]
+                struct InflightGuard(std::sync::Arc<AtomicUsize>);
+                #[cfg(test)]
+                impl Drop for InflightGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
-                let response = client.execute(request).await?;
-                if enforce_public_destination && response.status().is_redirection() {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "OTLP HTTP redirect ({}) is not permitted for Profile-provided exporters",
-                            response.status()
-                        ),
-                    )) as HttpError);
+                #[cfg(test)]
+                let _inflight = {
+                    inflight_exports.fetch_add(1, Ordering::SeqCst);
+                    InflightGuard(inflight_exports)
+                };
+
+                let execute_fut = async move {
+                    let mut request: reqwest::Request = request.try_into()?;
+                    if enforce_public_destination {
+                        validate_public_reqwest_url(request.url())?;
+                        sanitize_profile_http_headers(request.headers_mut());
+                    }
+                    let response = client.execute(request).await?;
+                    if enforce_public_destination && response.status().is_redirection() {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "OTLP HTTP redirect ({}) is not permitted for Profile-provided exporters",
+                                response.status()
+                            ),
+                        )) as HttpError);
+                    }
+                    let mut response = response.error_for_status()?;
+                    let status = response.status();
+                    let headers = std::mem::take(response.headers_mut());
+                    let body = read_otlp_http_response_body(response, max_response_bytes).await?;
+                    let mut response = Response::builder().status(status).body(body)?;
+                    *response.headers_mut() = headers;
+                    Ok::<_, HttpError>(response)
+                };
+
+                if let Some(timeout_dur) = request_timeout {
+                    tokio::select! {
+                        biased;
+                        () = export_cancel.cancelled() => Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            "Profile-provided OTLP HTTP export cancelled by session shutdown",
+                        )) as HttpError),
+                        timed = crate::timer::timeout(
+                            crate::timer::ids::OTLP_HTTP_EXPORT_DEADLINE,
+                            timeout_dur,
+                            execute_fut,
+                        ) => match timed {
+                            Ok(res) => res,
+                            Err(_) => Err(Box::new(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                format!(
+                                    "Profile-provided OTLP HTTP export exceeded {timeout_dur:?} total deadline"
+                                ),
+                            )) as HttpError),
+                        },
+                    }
+                } else {
+                    execute_fut.await
                 }
-                let mut response = response.error_for_status()?;
-                let headers = std::mem::take(response.headers_mut());
-                let mut response = Response::builder()
-                    .status(response.status())
-                    .body(response.bytes().await?)?;
-                *response.headers_mut() = headers;
-                Ok::<_, HttpError>(response)
             })
             .await
             .map_err(|e| Box::new(e) as HttpError)?
@@ -1421,26 +1637,54 @@ impl HttpClient for OtlpHttpClient {
 
 /// Build an OTLP HTTP client using `actr-hyper`'s `reqwest::Client` (which ships
 /// with both native and webpki roots) plus an optional custom CA certificate.
-#[cfg(feature = "opentelemetry")]
+#[cfg(all(feature = "opentelemetry", test))]
 fn build_http_client_inner(
     config: &ObservabilityConfig,
+    test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<OtlpHttpClient> {
+    build_http_client_with_cancel(config, None, test_options)
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_http_client_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<OtlpHttpClient> {
     crate::wire::ensure_tls_provider();
     validate_exporter_config(config)?;
     let mut builder = reqwest::Client::builder();
-    if config.enforce_public_destination {
+    let (request_timeout, max_response_bytes) = if config.enforce_public_destination {
+        #[cfg(test)]
+        let timeout = test_options
+            .and_then(|o| o.request_timeout)
+            .unwrap_or(PROFILE_OTLP_HTTP_REQUEST_TIMEOUT);
+        #[cfg(not(test))]
+        let timeout = PROFILE_OTLP_HTTP_REQUEST_TIMEOUT;
+
+        #[cfg(test)]
+        let max_bytes = test_options
+            .and_then(|o| o.max_response_bytes)
+            .unwrap_or(PROFILE_OTLP_HTTP_MAX_RESPONSE_BYTES);
+        #[cfg(not(test))]
+        let max_bytes = PROFILE_OTLP_HTTP_MAX_RESPONSE_BYTES;
+
         builder = builder
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(timeout)
+            .timeout(timeout)
             .dns_resolver(Arc::new(PublicOtlpDnsResolver {
                 #[cfg(test)]
                 dns_override: test_options.and_then(|o| o.dns_override.clone()),
                 #[cfg(test)]
                 allowed_fixture: test_options.and_then(|o| o.allowed_fixture.clone()),
             }));
-    }
+        (Some(timeout), Some(max_bytes))
+    } else {
+        (None, None)
+    };
     if let Some(path) = &config.ca_cert_path {
         let pem = std::fs::read(path).map_err(|e| {
             actr_protocol::ActrError::Internal(format!(
@@ -1467,10 +1711,21 @@ fn build_http_client_inner(
         actr_protocol::ActrError::Internal(format!("OTLP HTTP client build failed: {e}"))
     })?;
     let runtime = std::sync::Arc::new(BackgroundTokioRuntime::new("actr-otlp-http")?);
+    #[cfg(test)]
+    let export_cancel = export_cancel
+        .or_else(|| test_options.and_then(|o| o.export_cancel.clone()))
+        .unwrap_or_default();
+    #[cfg(not(test))]
+    let export_cancel = export_cancel.unwrap_or_default();
     Ok(OtlpHttpClient {
         client,
         runtime,
         enforce_public_destination: config.enforce_public_destination,
+        request_timeout,
+        max_response_bytes,
+        export_cancel,
+        #[cfg(test)]
+        inflight_exports: std::sync::Arc::new(AtomicUsize::new(0)),
     })
 }
 
@@ -1588,9 +1843,18 @@ fn build_public_tonic_channel(
     Ok(channel)
 }
 
-#[cfg(feature = "opentelemetry")]
+#[cfg(all(feature = "opentelemetry", test))]
 fn build_span_exporter_inner(
     config: &ObservabilityConfig,
+    test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::SpanExporter> {
+    build_span_exporter_with_cancel(config, None, test_options)
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_span_exporter_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<opentelemetry_otlp::SpanExporter> {
     validate_exporter_config(config)?;
@@ -1620,8 +1884,9 @@ fn build_span_exporter_inner(
             builder.build()
         }
         OtlpTransport::Http => {
-            let client = build_http_client_inner(
+            let client = build_http_client_with_cancel(
                 config,
+                export_cancel,
                 #[cfg(test)]
                 test_options,
             )?;
@@ -1631,9 +1896,12 @@ fn build_span_exporter_inner(
                 .with_http_client(client)
                 .with_endpoint(endpoint);
             let builder = if config.enforce_public_destination {
+                // Note: `opentelemetry-otlp` ignores `with_timeout` when a custom
+                // `HttpClient` is supplied; `OtlpHttpClient` enforces the actual
+                // connection-through-body deadline directly.
                 builder
                     .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
-                    .with_timeout(std::time::Duration::from_secs(10))
+                    .with_timeout(PROFILE_OTLP_HTTP_REQUEST_TIMEOUT)
             } else {
                 builder
             };
@@ -1643,9 +1911,18 @@ fn build_span_exporter_inner(
     .map_err(|e| actr_protocol::ActrError::Internal(format!("OTLP exporter build failed: {e}")))
 }
 
-#[cfg(feature = "opentelemetry")]
+#[cfg(all(feature = "opentelemetry", test))]
 fn build_log_exporter_inner(
     config: &ObservabilityConfig,
+    test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::LogExporter> {
+    build_log_exporter_with_cancel(config, None, test_options)
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_log_exporter_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<opentelemetry_otlp::LogExporter> {
     validate_exporter_config(config)?;
@@ -1675,8 +1952,9 @@ fn build_log_exporter_inner(
             builder.build()
         }
         OtlpTransport::Http => {
-            let client = build_http_client_inner(
+            let client = build_http_client_with_cancel(
                 config,
+                export_cancel,
                 #[cfg(test)]
                 test_options,
             )?;
@@ -1688,7 +1966,7 @@ fn build_log_exporter_inner(
             let builder = if config.enforce_public_destination {
                 builder
                     .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
-                    .with_timeout(std::time::Duration::from_secs(10))
+                    .with_timeout(PROFILE_OTLP_HTTP_REQUEST_TIMEOUT)
             } else {
                 builder
             };
@@ -1700,9 +1978,18 @@ fn build_log_exporter_inner(
     })
 }
 
-#[cfg(feature = "opentelemetry")]
+#[cfg(all(feature = "opentelemetry", test))]
 fn build_metric_exporter_inner(
     config: &ObservabilityConfig,
+    test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::MetricExporter> {
+    build_metric_exporter_with_cancel(config, None, test_options)
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_metric_exporter_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<opentelemetry_otlp::MetricExporter> {
     validate_exporter_config(config)?;
@@ -1732,8 +2019,9 @@ fn build_metric_exporter_inner(
             builder.build()
         }
         OtlpTransport::Http => {
-            let client = build_http_client_inner(
+            let client = build_http_client_with_cancel(
                 config,
+                export_cancel,
                 #[cfg(test)]
                 test_options,
             )?;
@@ -1745,7 +2033,7 @@ fn build_metric_exporter_inner(
             let builder = if config.enforce_public_destination {
                 builder
                     .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
-                    .with_timeout(std::time::Duration::from_secs(10))
+                    .with_timeout(PROFILE_OTLP_HTTP_REQUEST_TIMEOUT)
             } else {
                 builder
             };
@@ -1758,9 +2046,13 @@ fn build_metric_exporter_inner(
 }
 
 #[cfg(feature = "opentelemetry")]
-fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
-    let exporter = build_span_exporter_inner(
+fn build_otel_provider_isolated_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
+) -> ActrResult<SdkTracerProvider> {
+    let exporter = build_span_exporter_with_cancel(
         config,
+        export_cancel,
         #[cfg(test)]
         None,
     )?;
@@ -1777,6 +2069,11 @@ fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkT
 }
 
 #[cfg(feature = "opentelemetry")]
+fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+    build_otel_provider_isolated_with_cancel(config, None)
+}
+
+#[cfg(feature = "opentelemetry")]
 fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
     let tracer_provider = build_otel_provider_isolated(config)?;
     opentelemetry::global::set_tracer_provider(tracer_provider.clone());
@@ -1789,9 +2086,13 @@ fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProv
 /// log records carry the same resource (service.name) as traces, so the backend
 /// can correlate logs with spans.
 #[cfg(feature = "opentelemetry")]
-fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProvider> {
-    let exporter = build_log_exporter_inner(
+fn build_logs_provider_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
+) -> ActrResult<SdkLoggerProvider> {
+    let exporter = build_log_exporter_with_cancel(
         config,
+        export_cancel,
         #[cfg(test)]
         None,
     )?;
@@ -1809,12 +2110,21 @@ fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProv
     Ok(logger_provider)
 }
 
+#[cfg(feature = "opentelemetry")]
+fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProvider> {
+    build_logs_provider_with_cancel(config, None)
+}
+
 /// Build the OTLP metrics provider (`SdkMeterProvider`) exporting to the same
 /// OTLP endpoint (`/v1/metrics` for HTTP, or gRPC) with matching `service.name`.
 #[cfg(feature = "opentelemetry")]
-fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProvider> {
-    let exporter = build_metric_exporter_inner(
+fn build_meter_provider_with_cancel(
+    config: &ObservabilityConfig,
+    export_cancel: Option<tokio_util::sync::CancellationToken>,
+) -> ActrResult<SdkMeterProvider> {
+    let exporter = build_metric_exporter_with_cancel(
         config,
+        export_cancel,
         #[cfg(test)]
         None,
     )?;
@@ -1832,6 +2142,11 @@ fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProv
         .with_resource(resource)
         .with_reader(reader)
         .build())
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProvider> {
+    build_meter_provider_with_cancel(config, None)
 }
 
 /// Record workload attach latency and outcome.
