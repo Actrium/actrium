@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
@@ -114,15 +114,22 @@ fn valid_name(name: &str) -> bool {
         )
 }
 
-struct Files {
+pub(crate) struct Usage {
+    origin: PathBuf,
+    token: Uuid,
+    bytes: u64,
+}
+
+struct Files<'a> {
     tmp: PathBuf,
     files: PathBuf,
-    _lock: File,
+    lock: File,
+    usage: &'a std::sync::Mutex<Option<Usage>>,
 }
 
 impl GuestLocalStorage {
     // Only the verified profile location is shared with key-value storage.
-    fn files(&self, origin: &str) -> Result<Files> {
+    fn files(&self, origin: &str) -> Result<Files<'_>> {
         if origin.is_empty() || !self.profile_directory()?.is_absolute() {
             return Err(Error::Invalid);
         }
@@ -131,15 +138,16 @@ impl GuestLocalStorage {
         let root = base.join(digest(origin));
         directory(&root)?;
         let lock_path = root.join("lock");
-        if lock_path.try_exists()? {
-            regular(&lock_path)?;
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let lock = match options.create_new(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                regular(&lock_path)?;
+                options.create_new(false).open(&lock_path)?
+            }
+            Err(e) => return Err(e.into()),
+        };
         lock.lock()?;
         let tmp = root.join("tmp");
         let files = root.join("files");
@@ -148,7 +156,8 @@ impl GuestLocalStorage {
         Ok(Files {
             tmp,
             files,
-            _lock: lock,
+            lock,
+            usage: &self.file_usage,
         })
     }
 
@@ -177,9 +186,15 @@ impl GuestLocalStorage {
     }
 }
 
-impl Files {
+impl Files<'_> {
     fn apply(&self, op: Request, document: &str) -> Result<Value> {
         let pending = |transfer: u64| self.tmp.join(format!("{document}-{transfer}"));
+        if matches!(
+            op,
+            Request::Abort { .. } | Request::Remove { .. } | Request::Finish { .. }
+        ) {
+            self.lock.set_len(0)?;
+        }
         match op {
             Request::Write {
                 transfer,
@@ -242,10 +257,16 @@ impl Files {
     }
 
     fn used(&self, starting: bool) -> Result<u64> {
+        #[cfg(test)]
+        SCANS.with(|count| count.set(count.get() + 1));
         let mut total = 0;
         for item in fs::read_dir(&self.files)? {
             let entry = item?;
-            if !entry.file_type()?.is_dir() {
+            let kind = entry.file_type()?;
+            if kind.is_file() {
+                continue;
+            }
+            if !kind.is_dir() {
                 return Err(Error::Invalid);
             }
             let content = entry.path().join("content");
@@ -259,6 +280,9 @@ impl Files {
         for entry in fs::read_dir(&self.tmp)? {
             let dir = entry?.path();
             let info = dir.symlink_metadata()?;
+            if info.is_file() {
+                continue;
+            }
             if !info.is_dir() {
                 return Err(Error::Invalid);
             }
@@ -278,9 +302,44 @@ impl Files {
         Ok(total)
     }
 
+    // The lock file holds only a generation token. A new writer replaces it
+    // before changing the origin, so another process cannot reuse a stale sum.
+    fn usage_before_write(&self, starting: bool, previous: Option<Usage>) -> Result<Usage> {
+        let mut lock = &self.lock;
+        lock.rewind()?;
+        if !starting
+            && let Some(usage) = previous
+            && usage.origin == self.files
+        {
+            let mut token = [0; 16];
+            if lock.read(&mut token)? == token.len() && token == *usage.token.as_bytes() {
+                return Ok(usage);
+            }
+            lock.rewind()?;
+        }
+        lock.set_len(0)?;
+        let bytes = self.used(starting)?;
+        let token = Uuid::new_v4();
+        lock.write_all(token.as_bytes())?;
+        Ok(Usage {
+            origin: self.files.clone(),
+            token,
+            bytes,
+        })
+    }
+
     fn write(&self, dir: &Path, offset: u64, bytes: &[u8]) -> Result<()> {
         let len = bytes.len() as u64;
-        if offset > MAX_FILE - len || self.used(offset == 0)? > MAX_ORIGIN - len {
+        if offset > MAX_FILE - len {
+            return Err(Error::QuotaExceeded);
+        }
+        // Take the entry before writing so even a partial I/O failure forces a recount.
+        let mut cache = self
+            .usage
+            .lock()
+            .map_err(|_| io::Error::other("Guest file usage lock poisoned"))?;
+        let mut usage = self.usage_before_write(offset == 0, cache.take())?;
+        if usage.bytes > MAX_ORIGIN - len {
             return Err(Error::QuotaExceeded);
         }
         let part = dir.join("part");
@@ -297,6 +356,8 @@ impl Files {
                 .open(part)?
                 .write_all(bytes)?;
         }
+        usage.bytes += len;
+        *cache = Some(usage);
         Ok(())
     }
 
@@ -323,5 +384,118 @@ fn discard(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => Ok(result?),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_lock_symlink_cannot_redirect_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        let files = db.files("one").unwrap();
+        let lock = files.tmp.with_file_name("lock");
+        drop(files);
+        fs::remove_file(&lock).unwrap();
+        let outside = dir.path().join("outside");
+        std::os::unix::fs::symlink(&outside, lock).unwrap();
+        assert!(db.files("one").is_err());
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn continuation_chunks_reuse_the_origin_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        let files = db.files("one").unwrap();
+        for _ in 0..100 {
+            let path = files.files.join(Uuid::new_v4().to_string()).join("content");
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("data"), b"x").unwrap();
+        }
+        drop(files);
+        SCANS.set(0);
+        for offset in 0..16 {
+            let files = db.files("one").unwrap();
+            files
+                .write(&files.tmp.join("upload"), offset, b"x")
+                .unwrap();
+        }
+        assert_eq!(SCANS.get(), 1);
+    }
+
+    #[test]
+    fn another_writer_invalidates_the_last_byte_and_abort_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        let a = open();
+        let b = open();
+        let files = a.files("one").unwrap();
+        for i in 0..4 {
+            let path = files.files.join(i.to_string()).join("content");
+            fs::create_dir_all(&path).unwrap();
+            File::create(path.join("data"))
+                .unwrap()
+                .set_len(MAX_FILE - if i == 0 { 3 } else { 0 })
+                .unwrap();
+        }
+        drop(files);
+        let write = |db: &GuestLocalStorage, name: &str, offset| {
+            let files = db.files("one").unwrap();
+            files.write(&files.tmp.join(format!("{name}-1")), offset, b"x")
+        };
+        write(&a, "a", 0).unwrap();
+        write(&b, "b", 0).unwrap();
+        write(&a, "a", 1).unwrap();
+        assert!(matches!(write(&b, "b", 1), Err(Error::QuotaExceeded)));
+        b.files("one")
+            .unwrap()
+            .apply(Request::Abort { transfer: 1 }, "b")
+            .unwrap();
+        write(&a, "a", 2).unwrap();
+    }
+
+    #[test]
+    fn stray_files_are_ignored_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        let files = db.files("one").unwrap();
+        let source = files.tmp.join("upload");
+        files.write(&source, 0, b"abc").unwrap();
+        let id = Uuid::new_v4();
+        files
+            .finish(
+                &source,
+                Metadata {
+                    file_id: id,
+                    name: "test".into(),
+                    size: 3,
+                    r#type: String::new(),
+                },
+            )
+            .unwrap();
+        for root in [&files.files, &files.tmp] {
+            let path = root.join(".DS_Store");
+            fs::write(&path, b"metadata").unwrap();
+            files.write(&source, 0, b"x").unwrap();
+            discard(&source).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"metadata");
+            assert_eq!(fs::read(files.resolve(id).unwrap().1).unwrap(), b"abc");
+            #[cfg(unix)]
+            {
+                fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink(dir.path(), &path).unwrap();
+                assert!(matches!(files.write(&source, 0, b"x"), Err(Error::Invalid)));
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 }

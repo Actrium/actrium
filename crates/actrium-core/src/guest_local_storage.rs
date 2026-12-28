@@ -59,6 +59,7 @@ pub struct GuestLocalStorage {
     path: PathBuf,
     publisher: Option<Arc<GuestLocalStorage>>,
     connection: Mutex<Option<Connection>>,
+    pub(crate) file_usage: Mutex<Option<crate::guest_files::Usage>>,
 }
 
 #[derive(Clone)]
@@ -143,6 +144,7 @@ impl GuestLocalStorage {
             path: path.into(),
             publisher: None,
             connection: Mutex::new(None),
+            file_usage: Mutex::new(None),
         }
     }
 
