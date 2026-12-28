@@ -70,7 +70,7 @@ internal static partial class Program
         {
             if (target == session.Address)
                 form.GetType().GetMethod("ShowActrOpenFailure", PrivateInstance)!
-                    .Invoke(form, [tab, target, ActrOpenFailure.DownloadFailed, null]);
+                    .Invoke(form, [tab, target, ActrOpenFailure.DownloadFailed, null, null]);
             else
             {
                 tab.ActrContent = null;
