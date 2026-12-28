@@ -24,7 +24,7 @@ nonisolated final class RendererLocalFile: Sendable {
     private let modificationSeconds: Int
     private let modificationNanoseconds: Int
 
-    init(url: URL, type: UTType? = nil) throws {
+    init(url: URL, type: UTType? = nil, fileId: UUID = UUID()) throws {
         let scoped = url.startAccessingSecurityScopedResource()
         var opened = false
         defer { if scoped && !opened { url.stopAccessingSecurityScopedResource() } }
@@ -42,7 +42,7 @@ nonisolated final class RendererLocalFile: Sendable {
         modificationSeconds = info.st_mtimespec.tv_sec
         modificationNanoseconds = info.st_mtimespec.tv_nsec
         let mime = (type ?? UTType(filenameExtension: url.pathExtension))?.preferredMIMEType ?? ""
-        reference = .init(fileId: UUID(), name: url.lastPathComponent, size: Int(info.st_size), type: mime)
+        reference = .init(fileId: fileId, name: url.lastPathComponent, size: Int(info.st_size), type: mime)
         opened = true
     }
 

@@ -8,11 +8,16 @@ export type TextPreview = {
   text: string | null;
 };
 
+export type TextEditor = {
+  place: (session: number, top: number | null) => Promise<void>;
+  save: (session: number) => Promise<string>;
+};
+
 export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ saved: boolean }> } & (
   | { uri: string; name: string }
   | PdfSource
   | NativePreview
-  | (TextPreview & { openExternal: () => Promise<void> })
+  | (TextPreview & { editor?: TextEditor; openExternal: () => Promise<void> })
 );
 
 export function textPreview(value: unknown): TextPreview {
@@ -21,9 +26,9 @@ export function textPreview(value: unknown): TextPreview {
     throw new Error('Invalid native text preview.');
   }
   const { name, text } = value;
-  const ext = /\.(txt|md|markdown|json)$/i.exec(name)?.[1]?.toLowerCase();
+  const ext = /\.(txt|csv|tsv|xml|yaml|yml|log|jsonl|toml|ini|md|markdown|json)$/i.exec(name)?.[1]?.toLowerCase();
   if (!ext) throw new Error('Unsupported native text preview.');
-  const kind = ext === 'txt' ? 'text' : ext === 'json' ? 'json' : 'markdown';
+  const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'json' ? 'json' : 'text';
   return { name, kind, text: text === null ? null : text.replace(/^\uFEFF/, '') };
 }
 

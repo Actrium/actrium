@@ -5,7 +5,7 @@ import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
 import { Action, type PreviewControls } from './PreviewControls';
 import { PDFPreview } from './PDFPreview';
 import { CachedImagePreview } from './CachedImagePreview';
-import { formatJson, type AttachmentPreview as Preview } from './text-preview';
+import { formatJson, type AttachmentPreview as Preview, type TextEditor } from './text-preview';
 
 type Props = {
   preview: Preview;
@@ -72,17 +72,43 @@ function ExportAction({ save, color, message }: {
   return <Action id="preview-export" label="Export" color={color} disabled={saving} onPress={onPress} />;
 }
 
-export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
+export function AttachmentPreview({ preview: source, Markdown, copy, close }: Props) {
+  const [saved, setSaved] = React.useState<{ source: Preview; text: string }>();
+  const [editing, setEditing] = React.useState(false);
+  const preview = React.useMemo(() => saved?.source === source && 'text' in source
+    ? { ...source, text: saved.text } : source, [saved, source]);
   const dark = useColorScheme() === 'dark';
   const colors = dark ? night : light;
   const [message, setMessage] = React.useState('');
   const [failed, setFailed] = React.useState(false);
-  const [opening, setOpening] = React.useState(false);
   const fail = React.useCallback(() => setFailed(true), []);
   const controls = {
     accent: colors.key, foreground: colors.punctuation, border: colors.line,
     fail,
   };
+  const finish = React.useCallback((updated?: string, error?: string) => {
+    if (updated !== undefined) setSaved({ source, text: updated });
+    setMessage(error ?? '');
+    setEditing(false);
+  }, [source]);
+  if (editing && 'editor' in preview && preview.editor) {
+    return <EditorPane editor={preview.editor} name={preview.name} colors={colors} finish={finish} />;
+  }
+
+  return <View accessibilityViewIsModal style={{
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, backgroundColor: colors.background,
+  }}>
+    <PreviewHeader preview={preview} copy={copy} close={close} colors={colors}
+      message={setMessage} edit={() => setEditing(true)} />
+    {message ? <Text accessibilityLiveRegion="polite" style={{ color: colors.punctuation, margin: 12 }}>{message}</Text> : null}
+    <PreviewBody preview={preview} Markdown={Markdown} controls={controls} failed={failed} dark={dark} />
+  </View>;
+}
+
+function PreviewHeader({ preview, copy, close, colors, message: setMessage, edit }: Props & {
+  colors: typeof light; message: (value: string) => void; edit: () => void;
+}) {
+  const [opening, setOpening] = React.useState(false);
   const text = 'text' in preview ? preview.text : null;
   function copySource() {
     if (text === null) return;
@@ -105,21 +131,17 @@ export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
     }
   }
 
-  return <View accessibilityViewIsModal style={{
-    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, backgroundColor: colors.background,
-  }}>
-    <View testID="preview-header" style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16,
-      paddingRight: 7, minHeight: 52, borderBottomColor: colors.line, borderBottomWidth: 1 }}>
-      <Text testID="preview-title" numberOfLines={1} ellipsizeMode="middle"
-        style={{ flex: 1, color: colors.punctuation, fontWeight: '600', fontSize: 16 }}>{preview.name}</Text>
-      {text ? <Action id="preview-copy" label="Copy" title="Copy source" color={colors.key} onPress={copySource} /> : null}
-      {'openExternal' in preview && <Action id="preview-open-external" label="Open in…" disabled={opening}
-        onPress={openExternal} color={colors.key} />}
-      {preview.exportFile && <ExportAction save={preview.exportFile} color={colors.key} message={setMessage} />}
-      <Action id="preview-close" label="Close" color={colors.key} onPress={close} />
-    </View>
-    {message ? <Text accessibilityLiveRegion="polite" style={{ color: colors.punctuation, margin: 12 }}>{message}</Text> : null}
-    <PreviewBody preview={preview} Markdown={Markdown} controls={controls} failed={failed} dark={dark} />
+  return <View testID="preview-header" style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16,
+    paddingRight: 7, minHeight: 52, borderBottomColor: colors.line, borderBottomWidth: 1 }}>
+    <Text testID="preview-title" numberOfLines={1} ellipsizeMode="middle"
+      style={{ flex: 1, color: colors.punctuation, fontWeight: '600', fontSize: 16 }}>{preview.name}</Text>
+    {'editor' in preview && preview.editor && <Action id="preview-edit" label="Edit"
+      color={colors.key} onPress={edit} />}
+    {text ? <Action id="preview-copy" label="Copy" title="Copy source" color={colors.key} onPress={copySource} /> : null}
+    {'openExternal' in preview && <Action id="preview-open-external" label="Open in…" disabled={opening}
+      onPress={openExternal} color={colors.key} />}
+    {preview.exportFile && <ExportAction save={preview.exportFile} color={colors.key} message={setMessage} />}
+    <Action id="preview-close" label="Close" color={colors.key} onPress={close} />
   </View>;
 }
 
@@ -177,5 +199,56 @@ function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 
   return <View style={{ flex: 1, backgroundColor: dark ? '#101218' : '#eef1f5' }}>
     {'uri' in preview ? <CachedImagePreview uri={preview.uri} controls={controls} />
       : <PDFPreview source={preview} controls={controls} />}
+  </View>;
+}
+
+function EditorPane({ editor, name, colors, finish }: {
+  editor: TextEditor; name: string; colors: typeof light;
+  finish: (updated?: string, error?: string) => void;
+}) {
+  const [session] = React.useState(() => ++nextPreviewSession);
+  const [top, setTop] = React.useState<number>();
+  const [ready, setReady] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState('');
+  React.useLayoutEffect(() => {
+    if (top === undefined) return;
+    let active = true;
+    editor.place(session, top).then(() => {
+      if (active) setReady(true);
+    }, reason => {
+      if (active) finish(undefined, reason instanceof Error ? reason.message : 'Could not open the editor.');
+    });
+    return () => {
+      active = false;
+      editor.place(session, null).catch(() => console.warn('[Actrium] Could not detach the text editor.'));
+    };
+  }, [editor, session, top, finish]);
+
+  async function save() {
+    if (!ready || saving) return;
+    setSaving(true);
+    try {
+      finish(await editor.save(session));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save this file.');
+      setSaving(false);
+    }
+  }
+
+  return <View accessibilityViewIsModal style={{
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, backgroundColor: colors.background,
+  }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, height: 52,
+      borderBottomColor: colors.line, borderBottomWidth: 1 }}>
+      <Text numberOfLines={error ? 2 : 1} accessibilityLiveRegion="polite"
+        style={{ flex: 1, fontWeight: '600', color: error ? colors.literal : colors.punctuation }}>{error || name}</Text>
+      <Action id="preview-cancel" label="Cancel" color={colors.key} disabled={saving} onPress={() => finish()} />
+      <Action id="preview-save" label="Save" color={colors.key} disabled={!ready || saving} onPress={save} />
+    </View>
+    <View testID="preview-editor" style={{ flex: 1, justifyContent: 'center' }}
+      onLayout={({ nativeEvent: { layout } }) => { if (layout.width && layout.height) setTop(layout.y); }}>
+      {!ready && <ActivityIndicator />}
+    </View>
   </View>;
 }
