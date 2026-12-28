@@ -604,15 +604,15 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
     const UNCONFIGURED: &str = "unconfigured@localhost";
 
     let key = SigningKey::from_bytes(&[87; 32]);
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], &key);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let keel = host(KEEL_PROFILE, &[("host:service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
             catalog_digest: hex::encode(keel.catalog_digest()),
-            capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
+            capability_classes: [("host:service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
     };
     let mut harness = LoranHarness::start_configured(
@@ -867,7 +867,14 @@ host_manifest_files = ["keel.json"]"#,
     assert_eq!(config.url, endpoint);
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
     let assurance = front
-        .submit(&front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]))
+        .submit(&front.evidence(
+            1,
+            &front_archive,
+            &keel,
+            &rules,
+            &["host:service.call"],
+            &[],
+        ))
         .await;
     verify_actr_assurance(&config, &assurance, &front.id(), now_ms()).unwrap();
 
@@ -892,7 +899,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let key = SigningKey::from_bytes(&[86; 32]);
     let keel = host(
         KEEL_PROFILE,
-        &[("service.call", true), ("service.tell", false)],
+        &[("host:service.call", true), ("host:service.tell", false)],
     );
     let wasm = host(
         WASM_PROFILE,
@@ -941,9 +948,9 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             })
             .collect(),
     };
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], &key);
     let replacement_front_archive =
-        signed_front_archive(FRONT, SERVICE, &["service.call"], &["Text"], &key);
+        signed_front_archive(FRONT, SERVICE, &["host:service.call"], &["Text"], &key);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
     let unscoped_service_archive = signed_service_archive(UNSCOPED_SERVICE, &[], false, &key);
     let https_service_archive =
@@ -954,8 +961,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         hash_bytes(&https_service_archive),
         hash_bytes(&clean_same_type_https_service_archive)
     );
-    let ui_front_archive =
-        signed_front_archive(UI_FRONT, HTTPS_SERVICE, &["service.call"], &["Text"], &key);
+    let ui_front_archive = signed_front_archive(
+        UI_FRONT,
+        HTTPS_SERVICE,
+        &["host:service.call"],
+        &["Text"],
+        &key,
+    );
     let signer_link = SignerLink::new().await;
     let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, false, None, |dir, config, _| {
         fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
@@ -1085,7 +1097,14 @@ scope = "app_binding"
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
     check_rpc_authorization(&front, &service, profile.sequence, &config).await;
 
-    let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let front_evidence = front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     // Malicious scoped WASM omitting the effective `host:wasm.data-stream` capability
     // must be rejected with 400 EVIDENCE_INVALID before persistence.
     let omitting_data_stream =
@@ -1500,7 +1519,7 @@ scope = "app_binding"
         .as_mut()
         .unwrap()
         .requested_capabilities[0]
-        .capability_id = "service.call".into();
+        .capability_id = "host:service.call".into();
     refresh_digest(&mut substituted);
     rejected(
         service
@@ -1584,8 +1603,14 @@ scope = "app_binding"
     )
     .await;
     // Compromised Hyper trying to hide Text component on ui_front_archive => 400 EVIDENCE_INVALID
-    let lying_front =
-        red_front.evidence(1, &ui_front_archive, &keel, &rules, &["service.call"], &[]);
+    let lying_front = red_front.evidence(
+        1,
+        &ui_front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     rejected(
         red_front
             .post(STATE_PATH, red_front.wrap(STATE_PATH, lying_front))
@@ -1600,7 +1625,7 @@ scope = "app_binding"
             &ui_front_archive,
             &keel,
             &rules,
-            &["service.call"],
+            &["host:service.call"],
             &["Text"],
         ))
         .await;
@@ -1661,8 +1686,14 @@ scope = "app_binding"
     // The same verified archive that passed in REALM has no pin in RED_REALM.
     let unlisted_front =
         Reporter::register(&harness, RED_REALM, &front_archive, &key, red_label).await;
-    let unlisted_evidence =
-        unlisted_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let unlisted_evidence = unlisted_front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     assert_unverified_package(&unlisted_front.submit(&unlisted_evidence).await);
 
     // A second signed archive of the same ActrType & version with clean
@@ -1953,7 +1984,7 @@ scope = "app_binding"
     for (revision, capability, components, profile, expected, reason) in [
         (
             2,
-            "service.call",
+            "host:service.call",
             vec![],
             KEEL_PROFILE,
             AssuranceResult::Unknown,
@@ -1961,7 +1992,7 @@ scope = "app_binding"
         ),
         (
             3,
-            "service.tell",
+            "host:service.tell",
             vec![],
             KEEL_PROFILE,
             AssuranceResult::Uncontrolled,
@@ -1969,7 +2000,7 @@ scope = "app_binding"
         ),
         (
             4,
-            "service.call",
+            "host:service.call",
             vec!["Text".into()],
             KEEL_PROFILE,
             AssuranceResult::Unknown,
@@ -1985,7 +2016,7 @@ scope = "app_binding"
         ),
         (
             6,
-            "service.call",
+            "host:service.call",
             vec![],
             LINKED_PROFILE,
             AssuranceResult::Unknown,
@@ -2010,7 +2041,14 @@ scope = "app_binding"
     // Keep a live green result while the accepted Front moves through an
     // unpinned rebuild configuration to a different digest for the same type.
     let cached_front = Reporter::register(&harness, REALM, &front_archive, &key, label).await;
-    let unchanged = cached_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let unchanged = cached_front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     let cached = cached_front.submit(&unchanged).await;
     let lookup = GetActrAssuranceRequest {
         actr_id: cached_front.id(),
@@ -2055,7 +2093,14 @@ scope = "app_binding"
         local_front.clone(),
     )
     .await;
-    let rebuild_evidence = front.evidence(7, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let rebuild_evidence = front.evidence(
+        7,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     assert_unverified_package(&front.submit(&rebuild_evidence).await);
 
     let replacement = hex::encode(hash_bytes(&replacement_front_archive));

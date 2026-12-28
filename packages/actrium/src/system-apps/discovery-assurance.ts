@@ -88,7 +88,7 @@ const egressCapabilityDescriptions: Record<string, string> = {
   'wasi.data.read-write': 'Can save persistent files to storage',
   'host:local-storage.setItem': 'Can store data locally on this device',
   'host:local-storage.replaceItems': 'Can store or replace local data on this device',
-  'host:clipboard.write': 'Can copy content to your system clipboard',
+  'host:clipboard.writeText': 'Can copy content to your system clipboard',
   'host:file-export.save': 'Can export or save files to your device',
   'host:file-import.openPreview': 'Can open imported files in an external preview',
   'host:speech.recognize': 'Can send audio to speech recognition services',

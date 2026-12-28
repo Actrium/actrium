@@ -1458,7 +1458,7 @@ test('node details show friendly capability descriptions and move raw metadata a
             validUntilMs: assuranceDeadline,
             findings: [
               { code: 'POSSIBLE_EGRESS', capabilityId: 'net.https', result: 'UNCONTROLLED' },
-              { code: 'POSSIBLE_EGRESS', capabilityId: 'host:clipboard.write', result: 'UNCONTROLLED' },
+              { code: 'POSSIBLE_EGRESS', capabilityId: 'host:clipboard.writeText', result: 'UNCONTROLLED' },
             ],
           },
         ],

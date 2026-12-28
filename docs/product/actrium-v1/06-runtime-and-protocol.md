@@ -403,7 +403,7 @@ actrium.session.v1.GetStatus
     "displayName": "Team Notes",
     "mode": "read-write"
   },
-  "effectiveCapabilities": ["service", "host:clipboard.write"],
+  "effectiveCapabilities": ["host:service.call", "host:clipboard.writeText"],
   "privacy": {
     "actrStateDigest": "…",
     "applicationStateDigest": "…",

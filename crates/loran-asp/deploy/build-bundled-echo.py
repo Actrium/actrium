@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -87,6 +88,8 @@ def oci(args, staging):
 
 
 def front(args, staging, service_name, front_name):
+    with (FRONT / "manifest.toml").open("rb") as source:
+        required_capabilities = tomllib.load(source)["host"]["required-capabilities"]
     payload = staging / front_name
     (payload / "workload").mkdir(parents=True)
     (payload / "contracts").mkdir()
@@ -114,7 +117,7 @@ capabilities = "workload/capabilities.json"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["service.call", "ui.render"]
+required-capabilities = {json.dumps(required_capabilities)}
 [extensions.actrium]
 title = "Echo"
 description = "Echo Service hosted by ASP"

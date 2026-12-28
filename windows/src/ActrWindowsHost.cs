@@ -12,7 +12,7 @@ internal sealed class ActrWindowsHost(
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
-        ["host:clipboard.write"] = "permission.guest.clipboardWrite",
+        ["host:clipboard.writeText"] = "permission.guest.clipboardWrite",
         ["host:file-import.pick"] = "permission.guest.fileImportPick",
         ["host:file-export.save"] = "permission.guest.fileExportSave",
     };
@@ -68,7 +68,7 @@ internal sealed class ActrWindowsHost(
             case "permission.request": return RequestGrant(input, cancellation);
             case "menu.show": return ShowMenu(input, cancellation);
             case "clipboard.write":
-                RequireGrant("host:clipboard.write", cancellation);
+                RequireGrant("host:clipboard.writeText", cancellation);
                 var text = ReadString(input, "text", 64 * 1024, allowEmpty: true);
                 if (text.Length == 0) Clipboard.Clear();
                 else Clipboard.SetText(text);

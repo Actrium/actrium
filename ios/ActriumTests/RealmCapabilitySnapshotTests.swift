@@ -14,7 +14,7 @@ final class RealmCapabilitySnapshotTests: XCTestCase {
         let json = try XCTUnwrap(RealmCapabilitySnapshot.makeJSON(
             appId: "acme/console",
             version: "2.3.1",
-            declaredCapabilities: ["service.call", "service.on"],
+            declaredCapabilities: ["host:service.call", "host:service.on"],
             grants: [:],
             revision: 7
         ))
@@ -23,7 +23,7 @@ final class RealmCapabilitySnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot["schemaVersion"] as? Int, 1)
         XCTAssertEqual(snapshot["revision"] as? Int, 7)
         XCTAssertEqual(snapshot["audience"] as? String, "third_party")
-        XCTAssertEqual(snapshot["declaredCapabilities"] as? [String], ["service.call", "service.on"])
+        XCTAssertEqual(snapshot["declaredCapabilities"] as? [String], ["host:service.call", "host:service.on"])
         XCTAssertEqual((snapshot["grants"] as? [String: String])?.count, 0)
         XCTAssertEqual((snapshot["platform"] as? [String: String])?.count, 0)
 
@@ -36,7 +36,7 @@ final class RealmCapabilitySnapshotTests: XCTestCase {
         let session = try XCTUnwrap(snapshot["session"] as? [String: Any])
         XCTAssertEqual(session["generation"] as? Int, 1)
         XCTAssertEqual(session["state"] as? String, "active")
-        XCTAssertEqual(session["allowedCapabilities"] as? [String], ["service.call", "service.on"])
+        XCTAssertEqual(session["allowedCapabilities"] as? [String], ["host:service.call", "host:service.on"])
     }
 
     func testMissingAppIdFallsBackToTheRealmSubject() throws {
@@ -57,10 +57,10 @@ final class RealmCapabilitySnapshotTests: XCTestCase {
         let json = try XCTUnwrap(RealmCapabilitySnapshot.makeJSON(
             appId: "acme/files",
             version: "1.0.0",
-            declaredCapabilities: ["host:file-import", "host:clipboard.write"],
+            declaredCapabilities: ["host:file-import", "host:clipboard.writeText"],
             grants: [
                 "host:file-import.pick": "granted",
-                "host:clipboard.write": "denied"
+                "host:clipboard.writeText": "denied"
             ],
             revision: 12
         ))
@@ -69,7 +69,7 @@ final class RealmCapabilitySnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot["revision"] as? Int, 12)
         XCTAssertEqual(snapshot["grants"] as? [String: String], [
             "host:file-import.pick": "granted",
-            "host:clipboard.write": "denied"
+            "host:clipboard.writeText": "denied"
         ])
     }
 

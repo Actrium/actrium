@@ -24,7 +24,7 @@ const linkage: V1Linkage = {
 };
 const manifest = createV1CapabilityManifest(linkage, contract);
 const script = writeV1Bundle(linkage, 'module.exports = {};');
-const declarations = ['service.call', 'host:clipboard.write'];
+const declarations = ['host:service.call', 'host:clipboard.writeText'];
 
 test('checks a signed manifest against the linkage before loading a Guest', () => {
   expect(verifyV1RuntimeGuest(script, JSON.stringify(manifest), declarations).ok).toBe(true);
@@ -110,7 +110,7 @@ test('exposes only linked Host methods and pins the route on the Host', async ()
   });
   await dispatch['host:clipboard'].writeText({ text: 'Echo' });
   expect(calls).toEqual([route]);
-  expect(grants).toEqual(['service.call', 'host:clipboard.write']);
+  expect(grants).toEqual(['host:service.call', 'host:clipboard.writeText']);
   expect(clipboard).toEqual(['Echo']);
 });
 
@@ -124,7 +124,7 @@ test('verifies and binds a fixed event subscription', async () => {
   const verified = verifyV1RuntimeGuest(
     bundle,
     JSON.stringify(eventManifest),
-    ['service.on']
+    ['host:service.on']
   );
   expect(verified).toMatchObject({ ok: true });
   if (!verified.ok) throw new Error(verified.details.join(' '));
@@ -174,7 +174,7 @@ test('verifies and binds a call and on link with the same business name', () => 
   const verified = verifyV1RuntimeGuest(
     bundle,
     JSON.stringify(sharedManifest),
-    ['service.call', 'service.on']
+    ['host:service.call', 'host:service.on']
   );
   expect(verified).toMatchObject({ ok: true });
   if (!verified.ok) throw new Error(verified.details.join(' '));

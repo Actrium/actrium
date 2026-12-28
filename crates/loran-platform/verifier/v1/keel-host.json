@@ -4,17 +4,19 @@
     "capabilities": {
       "host:assets.read": false,
       "host:camera.capturePhoto": false,
-      "host:clipboard.write": true,
+      "host:clipboard.writeText": true,
       "host:external-link.open": false,
       "host:file-export.save": true,
-      "host:file-storage.get": true,
-      "host:file-storage.remove": true,
-      "host:file-storage.save": true,
       "host:file-import.openPreview": true,
       "host:file-import.pick": true,
       "host:file-import.read": true,
       "host:file-import.release": true,
       "host:file-import.thumbnail": true,
+      "host:file-storage.get": true,
+      "host:file-storage.remove": true,
+      "host:file-storage.save": true,
+      "host:fs.edit": false,
+      "host:fs.write": false,
       "host:local-storage.getItem": true,
       "host:local-storage.removeItem": true,
       "host:local-storage.replaceItems": true,
@@ -29,24 +31,21 @@
       "host:service-stream.register": true,
       "host:service-stream.send": true,
       "host:service-stream.unregister": true,
+      "host:service.call": true,
+      "host:service.on": true,
+      "host:service.tell": false,
       "host:share.share": false,
       "host:speech.onInterimResult": true,
       "host:speech.onStateChange": true,
       "host:speech.recognize": true,
       "host:speech.stop": true,
+      "host:system-diagnostics.view": false,
       "host:tab.setActiveTopology": true,
       "host:tab.setTitle": true,
       "host:tts.speak": true,
-      "host:tts.stop": true,
-      "service.call": true,
-      "service.on": true,
-      "service.tell": false,
-      "system:diagnostics.view": false
+      "host:tts.stop": true
     },
     "aliases": {
-      "actr.call": [
-        "service.call"
-      ],
       "host:assets": [
         "host:assets.read"
       ],
@@ -54,18 +53,10 @@
         "host:camera.capturePhoto"
       ],
       "host:clipboard": [
-        "host:clipboard.write"
-      ],
-      "host:clipboard.writeText": [
-        "host:clipboard.write"
+        "host:clipboard.writeText"
       ],
       "host:external-link": [
         "host:external-link.open"
-      ],
-      "host:file-storage": [
-        "host:file-storage.get",
-        "host:file-storage.remove",
-        "host:file-storage.save"
       ],
       "host:file-export": [
         "host:file-export.save"
@@ -76,6 +67,15 @@
         "host:file-import.read",
         "host:file-import.release",
         "host:file-import.thumbnail"
+      ],
+      "host:file-storage": [
+        "host:file-storage.get",
+        "host:file-storage.remove",
+        "host:file-storage.save"
+      ],
+      "host:fs": [
+        "host:fs.edit",
+        "host:fs.write"
       ],
       "host:local-storage": [
         "host:local-storage.getItem",
@@ -99,9 +99,9 @@
         "host:notifications.show"
       ],
       "host:service": [
-        "service.call",
-        "service.on",
-        "service.tell"
+        "host:service.call",
+        "host:service.on",
+        "host:service.tell"
       ],
       "host:service-stream": [
         "host:service-stream.closeUpload",
@@ -109,15 +109,6 @@
         "host:service-stream.register",
         "host:service-stream.send",
         "host:service-stream.unregister"
-      ],
-      "host:service.call": [
-        "service.call"
-      ],
-      "host:service.on": [
-        "service.on"
-      ],
-      "host:service.tell": [
-        "service.tell"
       ],
       "host:share": [
         "host:share.share"
@@ -129,10 +120,7 @@
         "host:speech.stop"
       ],
       "host:system-diagnostics": [
-        "system:diagnostics.view"
-      ],
-      "host:system-diagnostics.view": [
-        "system:diagnostics.view"
+        "host:system-diagnostics.view"
       ],
       "host:tab": [
         "host:tab.setActiveTopology",
@@ -141,14 +129,6 @@
       "host:tts": [
         "host:tts.speak",
         "host:tts.stop"
-      ],
-      "service": [
-        "service.call",
-        "service.on",
-        "service.tell"
-      ],
-      "system:diagnostics": [
-        "system:diagnostics.view"
       ]
     },
     "components": [

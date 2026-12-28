@@ -26,6 +26,7 @@ import { GuestFlatList } from './GuestFlatList';
 import { createReporter, serviceFailure, tabFailure } from './diagnostics';
 import { ActrErrorPage } from './ActrErrorPage';
 import { describeActrError } from './actr-error';
+import { supportedCapabilities, type HostPlatform } from './capability-model';
 import { hasDeclaredCapability } from './capabilities';
 import {
   capabilitiesFromSnapshotJSON,
@@ -317,6 +318,8 @@ const requestNativeCapabilityGrant = (
   return bridge.requestGrant(tabId, capability);
 };
 
+const platformCapabilities = supportedCapabilities(Platform.OS as HostPlatform);
+
 export const StandaloneGuestApp: React.FC<Props> = ({
   tab,
   isOverviewMode,
@@ -356,11 +359,11 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const declarations = [...(tab.permissions ?? []), ...(tab.optionalPermissions ?? [])];
   const hasServiceCapability = hasDeclaredCapability(
     declarations,
-    'service.call'
+    'host:service.call'
   );
   const hasServiceOnCapability = hasDeclaredCapability(
     declarations,
-    'service.on'
+    'host:service.on'
   );
   const permissionsKey = JSON.stringify([tab.permissions, tab.optionalPermissions]);
   const serviceBridge = nativeModules?.RealmService ?? NativeModules.RealmService;
@@ -375,14 +378,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
   const { request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
     isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
-      evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
+      evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot, { hostSupported: platformCapabilities }).allowed
   );
   const authorizerRef = React.useRef<CapabilityAuthorizer | null>(null);
   if (!authorizerRef.current && capabilitySnapshot) {
     authorizerRef.current = new CapabilityAuthorizer(
       capabilitySnapshot,
       (capability) => requestNativeCapabilityGrant(tab.id, tab.windowId, capability,
-        nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission)
+        nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission),
+      platformCapabilities
     );
   }
 

@@ -344,7 +344,7 @@ mod tests {
         let file = resources.join(CATALOG_FILE);
         fs::write(
             &file,
-            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#,
+            br#"{"capabilities":{"host:service.call":true},"aliases":{},"components":["View"]}"#,
         )
         .unwrap();
         let mac = keel_host_manifest(dir.path()).unwrap();
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn ios_flat_bundle_manifest_reads_root_catalog() {
         const CATALOG: &[u8] =
-            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+            br#"{"capabilities":{"host:service.call":true},"aliases":{},"components":["View"]}"#;
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("Actrium"), b"binary").unwrap();
         fs::write(dir.path().join("Info.plist"), b"plist").unwrap();
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn android_manifest_reads_the_apk_catalog_asset() {
         const CATALOG: &[u8] =
-            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#;
+            br#"{"capabilities":{"host:service.call":true},"aliases":{},"components":["View"]}"#;
         let dir = tempfile::tempdir().unwrap();
         let apk = dir.path().join("base.apk");
         write_apk(&apk, Some(CATALOG));

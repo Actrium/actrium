@@ -270,7 +270,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "set -e\nsource \"$SRCROOT/.xcode.env\"\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then source \"$SRCROOT/.xcode.env.local\"; fi\n\"$NODE_BINARY\" \"$SRCROOT/../packages/actrium/scripts/generate-host-capability-catalog.cjs\" > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+			shellScript = "set -e\nsource \"$SRCROOT/.xcode.env\"\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then source \"$SRCROOT/.xcode.env.local\"; fi\n\"$NODE_BINARY\" \"$SRCROOT/../packages/actrium/scripts/generate-host-capability-catalog.cjs\" --ios > \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 		AEF927766150842B7FDE0D19 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
