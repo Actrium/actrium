@@ -144,6 +144,7 @@ async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> 
             signaling: vec![],
             ice: vec![],
             apps_base: String::new(),
+            observability_defaults: Default::default(),
         },
         create_signer_client(&Default::default(), "").await?,
         60,

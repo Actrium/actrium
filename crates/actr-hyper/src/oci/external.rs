@@ -444,7 +444,7 @@ impl ExternalGuest {
         let closed_notify = CancellationToken::new();
         let shutdown = CancellationToken::new();
 
-        tokio::spawn(run_driver(DriverConfig {
+        crate::observability::spawn_otel_scoped(run_driver(DriverConfig {
             stream,
             token,
             next_sequence: sequence,
@@ -1000,7 +1000,7 @@ async fn run_driver(config: DriverConfig) {
 
     let (reader_tx, mut reader_rx) = mpsc::channel::<io::Result<Frame>>(reader_cap);
     let reader_stop = driver_stop.clone();
-    let reader_task = tokio::spawn(async move {
+    let reader_task = crate::observability::spawn_otel_scoped(async move {
         loop {
             let frame = tokio::select! {
                 biased;
@@ -1018,7 +1018,7 @@ async fn run_driver(config: DriverConfig) {
     let (write_err_tx, mut write_err_rx) = oneshot::channel::<()>();
     let writer_stop = driver_stop.clone();
     let writer_gate = Arc::clone(&gate);
-    let writer_task = tokio::spawn(async move {
+    let writer_task = crate::observability::spawn_otel_scoped(async move {
         loop {
             let frame = tokio::select! {
                 biased;

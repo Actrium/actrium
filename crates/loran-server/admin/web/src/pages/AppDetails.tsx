@@ -658,6 +658,18 @@ function DetailsPage({ id }: { id: string }) {
                     </p>
                   ) : null}
                 </details>
+                <details className="space-y-1 text-sm">
+                  <summary className="cursor-pointer font-medium">OpenTelemetry</summary>
+                  {data.profile.observability ? (
+                    <>
+                      <p>Status · Enabled</p>
+                      <p>OTLP endpoint · <code>{data.profile.observability.endpoint}</code></p>
+                      <p>Logs export · {data.profile.observability.logs_enabled ? "Enabled" : "Disabled"}</p>
+                    </>
+                  ) : (
+                    <p>Status · Disabled</p>
+                  )}
+                </details>
                 {Object.entries(data.profile.packages || {}).map(([ref, p]) => (
                   <details className="break-all text-sm" key={ref}>
                     <summary className="cursor-pointer">

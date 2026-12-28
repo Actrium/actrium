@@ -119,6 +119,7 @@ fn relay_only_runtime_config(
             tracing_service_name: format!("issue-987-{name}"),
             logs_enabled: false,
             ca_cert_path: None,
+            enforce_public_destination: false,
         },
         config_dir: dir.path().to_path_buf(),
         trust: vec![],

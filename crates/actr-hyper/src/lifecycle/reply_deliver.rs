@@ -232,9 +232,11 @@ impl ReplyDeliver {
                     cleanup();
                 }
                 let me = self.clone();
-                handle.spawn(async move {
-                    me.deliver_async(outcome, timeout_error).await;
-                });
+                handle.spawn(crate::observability::inherit_current_otel_scope(
+                    async move {
+                        me.deliver_async(outcome, timeout_error).await;
+                    },
+                ));
             }
             None => {
                 self.state

@@ -860,6 +860,12 @@ timer_inventory! {
         duration: "WasmRuntimeLimits.epoch_tick", arm: "EpochTicker thread starts",
         success: "ticker thread wake", interrupt: "EpochTicker drop/unpark",
         expiry: "increment Wasmtime engine epoch", reset: "fixed configured schedule", external: true
+    },
+    OTLP_HTTP_EXPORT_DEADLINE => {
+        id: "observability.otlp_http_export", owner: "observability", category: FailureDeadline,
+        duration: "PROFILE_OTLP_HTTP_REQUEST_TIMEOUT (4s)", arm: "Profile OTLP HTTP export starts on background runtime",
+        success: "collector headers and bounded response body complete", interrupt: "OTel session shutdown cancellation",
+        expiry: "abort the in-flight HTTP request and fail the export", reset: "each OTLP HTTP request", external: false
     }
 }
 
@@ -1287,6 +1293,10 @@ mod tests {
             (
                 "wire/webrtc/rtc/fault.rs",
                 "the instrumented webrtc Runtime must preserve upstream std::time::Instant method signatures; PolicyClock owns Actr recovery deadlines",
+            ),
+            (
+                "wire/webrtc/rtc/runtime.rs",
+                "OtelScopedWebRtcRuntime forwards upstream webrtc::runtime::Runtime::now(std::time::Instant) to the inner runtime and never makes an Actr lifecycle decision",
             ),
             (
                 "wire/webrtc/rtc/media.rs",

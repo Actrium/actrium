@@ -110,6 +110,7 @@ async fn setup() -> (Arc<AppProfiles>, TempDir) {
                 credential_audience: Some("actr.turn".to_string()),
             }],
             apps_base: format!("https://{PROVIDER}/actr/apps/"),
+            observability_defaults: Default::default(),
         },
         signer,
         3600,
@@ -335,6 +336,101 @@ async fn managed_creation_signs_frozen_connections_and_snapshots_first_bytes() {
             .await,
         Err(ProfileError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+#[serial]
+async fn managed_creation_signs_observability_retains_on_update_and_omits_on_retire() {
+    use issuer::app_profile::{AppObservability, ObservabilityDefaults, ObservabilityOverrides};
+
+    let (profiles, _dir) = setup().await;
+    let keys = profiles.signing_keys().unwrap().clone();
+    let name = format!("managed-otel@{PROVIDER}");
+    insert(&name, RealmStatus::Pending).await;
+
+    let mut frozen = profiles.provider_endpoints();
+    frozen.observability_defaults = ObservabilityDefaults {
+        enabled: false,
+        endpoint: Some("otlp+https://default-otel.example.com".into()),
+        logs_enabled: false,
+    };
+
+    profiles
+        .issue(
+            &name,
+            ProfileChange {
+                selection: Some(selection()),
+                application_template_id: Some("notes".into()),
+                creation_endpoints: Some(frozen),
+                observability: ObservabilityOverrides {
+                    enabled: Some(true),
+                    endpoint: None,
+                    logs_enabled: Some(true),
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let first = AppProfileRecord::get(&name).await.unwrap().unwrap();
+    let first_profile = AppProfile::verify(first.document.as_bytes(), &name, &keys).unwrap();
+    let expected = Some(AppObservability {
+        endpoint: "otlp+https://default-otel.example.com".into(),
+        logs_enabled: true,
+    });
+    assert_eq!(first_profile.observability, expected);
+
+    // Post-creation observability edits are rejected.
+    assert!(matches!(
+        profiles
+            .issue(
+                &name,
+                ProfileChange {
+                    observability: ObservabilityOverrides {
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(ProfileError::Invalid(_))
+    ));
+
+    // Normal profile revisions retain the signed observability configuration.
+    profiles
+        .issue(
+            &name,
+            ProfileChange {
+                display_name: Some("Notes v2".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let second = AppProfileRecord::get(&name).await.unwrap().unwrap();
+    let second_profile = AppProfile::verify(second.document.as_bytes(), &name, &keys).unwrap();
+    first_profile.check_successor(&second_profile).unwrap();
+    assert_eq!(second_profile.sequence, 2);
+    assert_eq!(second_profile.observability, expected);
+
+    // Retirement omits runtime observability settings.
+    profiles
+        .issue(
+            &name,
+            ProfileChange {
+                retire: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let retired = AppProfileRecord::get(&name).await.unwrap().unwrap();
+    let retired_profile = AppProfile::verify(retired.document.as_bytes(), &name, &keys).unwrap();
+    second_profile.check_successor(&retired_profile).unwrap();
+    assert_eq!(retired_profile.app.status, ProfileStatus::Retired);
+    assert_eq!(retired_profile.observability, None);
 }
 
 /// Join `realm` with the key of `seed` through `invite`.

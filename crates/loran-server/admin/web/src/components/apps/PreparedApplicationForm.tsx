@@ -1,17 +1,29 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { api, type ApplicationTemplate, type AspApplicationRequest, type AspInventory } from "../../lib/api";
+import { api, type AppConnectionSettings, type AppObservabilityDefaults, type ApplicationTemplate, type AspApplicationRequest, type AspInventory } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
 import { operationId } from "../../lib/utils";
 import { ManagementDialog } from "../ui/ManagementDialog";
 import { managementButton } from "../ui/ManagementControls";
+import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
+import { AppObservabilityFields, observabilityDraft, observabilityOverrides, validateObservabilityDraft } from "./AppObservabilityFields";
 
 const field = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2";
 
-export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
+export function PreparedApplicationForm({
+  onClose,
+  onQueued,
+  onFailed,
+  connectionDefaults,
+  observabilityDefaults,
+  relayUrl,
+}: {
   onClose: () => void;
   onQueued: (serviceId: string) => void;
   onFailed: () => void;
+  connectionDefaults?: AppConnectionSettings | null;
+  observabilityDefaults?: AppObservabilityDefaults | null;
+  relayUrl?: string | null;
 }) {
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -20,6 +32,8 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
   const [serviceIds, setServiceIds] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [connections, setConnections] = useState(() => connectionDefaults ? connectionDraft(connectionDefaults) : null);
+  const [observability, setObservability] = useState(() => observabilityDefaults ? observabilityDraft(observabilityDefaults) : null);
   const attempt = useRef<{ payload: string; id: string } | undefined>(undefined);
   const selected = templates.find((template) => template.id === templateId);
   const selection = selected?.selection;
@@ -65,8 +79,17 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !selection || !complete) return;
+    if (observability) {
+      const observabilityError = validateObservabilityDraft(observability);
+      if (observabilityError) {
+        setError(observabilityError);
+        return;
+      }
+    }
     const fields = new FormData(event.currentTarget);
     const open = fields.get("membership") === "open";
+    const netOverrides = connections && connectionDefaults ? connectionOverrides(connections, connectionDefaults) : undefined;
+    const otelOverrides = observability && observabilityDefaults ? observabilityOverrides(observability, observabilityDefaults) : undefined;
     const options: Omit<AspApplicationRequest, "request_id"> = {
       name: String(fields.get("name")).trim(),
       template_id: templateId,
@@ -75,6 +98,8 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
         .map(({ ref }) => [ref, serviceIds[ref]])),
       open,
       ...(!open && { use_afp_owner: true }),
+      ...(netOverrides ? { connection_overrides: netOverrides } : {}),
+      ...(otelOverrides ? { observability: otelOverrides } : {}),
     };
     const payload = JSON.stringify(options);
     const id = attempt.current?.payload === payload ? attempt.current.id : operationId();
@@ -166,6 +191,23 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
               <option value="open">Open</option>
             </select>
           </label>
+          {connections && connectionDefaults && (
+            <AppConnectionFields
+              value={connections}
+              onChange={setConnections}
+              defaults={connectionDefaults}
+              relayUrl={relayUrl}
+              disabled={busy}
+            />
+          )}
+          {observability && observabilityDefaults && (
+            <AppObservabilityFields
+              value={observability}
+              onChange={setObservability}
+              defaults={observabilityDefaults}
+              disabled={busy}
+            />
+          )}
         </fieldset>
         {error && <p role="alert" className="text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">

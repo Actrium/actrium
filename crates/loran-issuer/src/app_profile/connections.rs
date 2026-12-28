@@ -204,6 +204,7 @@ mod tests {
                 },
             ],
             apps_base: "https://provider.example/actr/apps/".to_owned(),
+            observability_defaults: Default::default(),
         }
     }
 

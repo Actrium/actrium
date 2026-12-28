@@ -102,57 +102,61 @@ fn spawn_dispatch_worker(
     shutdown: CancellationToken,
 ) {
     let state = tasks.state.clone();
-    tasks.tracker.spawn(async move {
-        loop {
-            let item = {
-                let mut state = state.lock().expect("RTC inbound dispatch task lock");
-                if state.closed {
-                    return;
+    tasks
+        .tracker
+        .spawn(crate::observability::inherit_current_otel_scope(
+            async move {
+                loop {
+                    let item = {
+                        let mut state = state.lock().expect("RTC inbound dispatch task lock");
+                        if state.closed {
+                            return;
+                        }
+                        let item = state.queues.get_mut(&class).and_then(VecDeque::pop_front);
+                        if item.is_none() {
+                            state.queues.remove(&class);
+                            state.running.remove(&class);
+                        }
+                        item
+                    };
+                    let Some(DispatchItem { message, lease }) = item else {
+                        break;
+                    };
+                    // Retain the router's capacity lease through the complete
+                    // asynchronous dispatch. Dropping it earlier would bound only
+                    // task creation, allowing queued work to bypass admission limits.
+                    let _lease = lease;
+                    let dispatch = async {
+                        let mailbox = {
+                            let guard = mailbox_slot.read().await;
+                            guard.clone()
+                        };
+                        let Some(mailbox) = mailbox else {
+                            tracing::warn!(
+                                peer = %message.peer.to_string_repr(),
+                                generation = message.generation,
+                                lane = ?message.lane,
+                                "RTC inbound message dropped: mailbox not yet available"
+                            );
+                            return;
+                        };
+                        dispatcher
+                            .dispatch_with_context(
+                                message.peer.encode_to_vec(),
+                                message.payload,
+                                message.peer_context,
+                                message.lane.to_payload_type(),
+                                &mailbox,
+                            )
+                            .await;
+                    };
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = dispatch => {}
+                    }
                 }
-                let item = state.queues.get_mut(&class).and_then(VecDeque::pop_front);
-                if item.is_none() {
-                    state.queues.remove(&class);
-                    state.running.remove(&class);
-                }
-                item
-            };
-            let Some(DispatchItem { message, lease }) = item else {
-                break;
-            };
-            // Retain the router's capacity lease through the complete
-            // asynchronous dispatch. Dropping it earlier would bound only
-            // task creation, allowing queued work to bypass admission limits.
-            let _lease = lease;
-            let dispatch = async {
-                let mailbox = {
-                    let guard = mailbox_slot.read().await;
-                    guard.clone()
-                };
-                let Some(mailbox) = mailbox else {
-                    tracing::warn!(
-                        peer = %message.peer.to_string_repr(),
-                        generation = message.generation,
-                        lane = ?message.lane,
-                        "RTC inbound message dropped: mailbox not yet available"
-                    );
-                    return;
-                };
-                dispatcher
-                    .dispatch_with_context(
-                        message.peer.encode_to_vec(),
-                        message.payload,
-                        message.peer_context,
-                        message.lane.to_payload_type(),
-                        &mailbox,
-                    )
-                    .await;
-            };
-            tokio::select! {
-                _ = shutdown.cancelled() => return,
-                _ = dispatch => {}
-            }
-        }
-    });
+            },
+        ));
 }
 
 /// Create an [`InboundHandler`] that routes RTC inbound messages to the
@@ -203,7 +207,7 @@ pub(crate) fn dispatcher_bridge(
         }
     });
 
-    let monitor = tokio::spawn(async move {
+    let monitor = crate::observability::spawn_otel_scoped(async move {
         shutdown.cancelled().await;
         {
             let mut state = tasks.state.lock().expect("RTC inbound dispatch task lock");
