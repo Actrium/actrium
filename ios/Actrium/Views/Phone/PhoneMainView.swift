@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 import ActriumCore
 
 private enum PhoneTabNotificationContract {
@@ -20,6 +21,8 @@ struct PhoneMainView: View {
     static let startPageHistoryLimit = 120
 
     @State private var isTabSwitcherPresented = false
+    @State private var isEditingAddress = false
+    @State private var addressCapsuleFrame: CGRect = .zero
     @Namespace private var animation
 
     private var currentTab: Tab? {
@@ -70,10 +73,23 @@ struct PhoneMainView: View {
                 }
             }
         }
+        .background {
+            // Observe window touches without consuming them so tapping an input
+            // inside a Realm card or WebView focuses it on the first tap while
+            // still collapsing the top address bar.
+            PhoneOutsideTouchMonitor(
+                isActive: isEditingAddress,
+                excludedGlobalFrame: addressCapsuleFrame
+            ) {
+                isEditingAddress = false
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             PhoneSafariToolbar(
                 tab: currentTab,
                 viewModel: viewModel,
+                isEditingAddress: $isEditingAddress,
+                addressCapsuleFrame: $addressCapsuleFrame,
                 onTabs: presentTabSwitcher
             )
             // Only the start page stops below this inset, so paint it with the
@@ -114,6 +130,7 @@ struct PhoneMainView: View {
             }
         }
         .onChange(of: viewModel.currentTabId) { _, newValue in
+            isEditingAddress = false
             viewModel.fullscreenTabId = newValue
         }
         // A cached Guest root survives the switcher, so forward the visible
@@ -168,6 +185,7 @@ struct PhoneMainView: View {
     // MARK: - Tab switcher
 
     private func presentTabSwitcher() {
+        isEditingAddress = false
         if let tab = currentTab, !tab.title.isEmpty {
             takeSnapshot(for: tab) {
                 isTabSwitcherPresented = true
@@ -203,5 +221,206 @@ struct PhoneMainView: View {
             viewModel.captureTabSnapshot(for: tab.id)
             completion()
         }
+    }
+}
+
+/// Pass-through window touch observer used while the top address bar is in
+/// editing mode. Unlike a transparent SwiftUI backdrop, it never swallows
+/// touches, so tapping a `TextInput` inside a Realm card or WebView focuses it
+/// immediately on the first tap while tapping or scrolling elsewhere dismisses
+/// the address bar.
+private struct PhoneOutsideTouchMonitor: UIViewRepresentable {
+    var isActive: Bool
+    var excludedGlobalFrame: CGRect
+    var onOutsideTouch: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            excludedGlobalFrame: excludedGlobalFrame,
+            onOutsideTouch: onOutsideTouch
+        )
+    }
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onWindowChange = { [weak coordinator = context.coordinator] window in
+            coordinator?.attach(to: window)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.excludedGlobalFrame = excludedGlobalFrame
+        coordinator.onOutsideTouch = onOutsideTouch
+        coordinator.isActive = isActive
+        coordinator.attach(to: uiView.window)
+    }
+
+    static func dismantleUIView(_ uiView: ObserverView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ObserverView: UIView {
+        var onWindowChange: ((UIWindow?) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var excludedGlobalFrame: CGRect
+        var onOutsideTouch: () -> Void
+        var isActive: Bool = false {
+            didSet {
+                recognizer?.isEnabled = isActive
+            }
+        }
+
+        private weak var attachedWindow: UIWindow?
+        private var recognizer: PhoneAddressOutsideTouchRecognizer?
+
+        init(excludedGlobalFrame: CGRect, onOutsideTouch: @escaping () -> Void) {
+            self.excludedGlobalFrame = excludedGlobalFrame
+            self.onOutsideTouch = onOutsideTouch
+            super.init()
+        }
+
+        func attach(to window: UIWindow?) {
+            guard attachedWindow !== window else {
+                recognizer?.isEnabled = isActive
+                return
+            }
+            detach()
+            guard let window else { return }
+
+            let gesture = PhoneAddressOutsideTouchRecognizer(
+                isPointExcluded: { [weak self] point in
+                    guard let self else { return true }
+                    return PhoneAddressOutsideTouchPolicy.isPointInsideExcludedCapsule(
+                        point,
+                        in: self.excludedGlobalFrame
+                    )
+                },
+                onOutsideInteraction: { [weak self] in
+                    guard let self, self.isActive else { return }
+                    self.onOutsideTouch()
+                }
+            )
+            gesture.delegate = self
+            gesture.isEnabled = isActive
+            window.addGestureRecognizer(gesture)
+            attachedWindow = window
+            recognizer = gesture
+        }
+
+        func detach() {
+            if let recognizer, let attachedWindow {
+                attachedWindow.removeGestureRecognizer(recognizer)
+            }
+            recognizer = nil
+            attachedWindow = nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+    }
+}
+
+enum PhoneAddressOutsideTouchPolicy {
+    static func isPointInsideExcludedCapsule(_ point: CGPoint, in rect: CGRect) -> Bool {
+        guard !rect.isEmpty else { return false }
+        return Capsule().path(in: rect).contains(point)
+    }
+}
+
+class PhoneAddressOutsideTouchRecognizer: UIGestureRecognizer {
+    private let isPointExcluded: (CGPoint) -> Bool
+    private let onOutsideInteraction: () -> Void
+    private var trackedTouch: UITouch?
+    private var touchStartLocation: CGPoint = .zero
+    private var didTriggerForCurrentTouch = false
+
+    init(
+        isPointExcluded: @escaping (CGPoint) -> Bool,
+        onOutsideInteraction: @escaping () -> Void
+    ) {
+        self.isPointExcluded = isPointExcluded
+        self.onOutsideInteraction = onOutsideInteraction
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard trackedTouch == nil, let touch = touches.first, let window = view as? UIWindow else {
+            return
+        }
+        let location = touch.location(in: window)
+        if isPointExcluded(location) {
+            state = .failed
+            return
+        }
+        trackedTouch = touch
+        touchStartLocation = location
+        didTriggerForCurrentTouch = false
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let trackedTouch,
+              touches.contains(trackedTouch),
+              !didTriggerForCurrentTouch,
+              let window = view as? UIWindow else {
+            return
+        }
+        let current = trackedTouch.location(in: window)
+        let dx = current.x - touchStartLocation.x
+        let dy = current.y - touchStartLocation.y
+        if hypot(dx, dy) >= 10 {
+            didTriggerForCurrentTouch = true
+            onOutsideInteraction()
+            state = .ended
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let trackedTouch, touches.contains(trackedTouch) else { return }
+        let shouldTrigger = !didTriggerForCurrentTouch
+        didTriggerForCurrentTouch = true
+        state = .ended
+        if shouldTrigger {
+            // Defer one runloop tick so an interactive target (such as a
+            // Realm TextInput or WebView input) can claim first responder
+            // smoothly without dropping the keyboard.
+            DispatchQueue.main.async { [weak self] in
+                self?.onOutsideInteraction()
+            }
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        if let trackedTouch, touches.contains(trackedTouch) {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        trackedTouch = nil
+        touchStartLocation = .zero
+        didTriggerForCurrentTouch = false
     }
 }

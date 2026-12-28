@@ -1,7 +1,8 @@
 import './intl-runtime';
 import React from 'react';
 import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
-import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
+import { createReporter } from '../../packages/actrium/src/runtime-host/diagnostics';
+import { ActrErrorPage, TabErrorBoundary } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { ActrDiscoveryPage, type DiscoveryProgressEvent, type RealmDiscoveryBridge } from '../../packages/actrium/src/system-apps/ActrDiscoveryPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
@@ -27,24 +28,6 @@ function copySelectedText(text: string) {
   NativeModules.Clipboard.setString(text);
 }
 
-class GuestErrorBoundary extends React.Component<
-  React.PropsWithChildren<{ report: (error: string, code: string) => void }>, { crashed: boolean }
-> {
-  state = { crashed: false };
-
-  static getDerivedStateFromError() {
-    return { crashed: true };
-  }
-
-  componentDidCatch() {
-    this.props.report('The ACTR Guest stopped unexpectedly.', 'GUEST_ROOT_CRASHED');
-  }
-
-  render() {
-    return this.state.crashed ? <ActrErrorPage code="GUEST_ROOT_CRASHED" /> : this.props.children;
-  }
-}
-
 function GuestRuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
@@ -67,6 +50,9 @@ function GuestRuntimeApp({ view, tab }: Props) {
     return JSON.stringify({ ...JSON.parse(tab.capabilitySnapshotJSON), ...permissions });
   }, [tab.capabilitySnapshotJSON, permissions]);
   const nativeModules = React.useMemo(() => ({
+    NativeLogger: {
+      reportError: (_tab: string, json: string) => request('error.report', JSON.parse(json)),
+    },
     CapabilityPermission: {
       requestGrant: async (_tab: string, capability: string) => {
         applyPermissions(await request('permission.request', { capability }));
@@ -150,7 +136,10 @@ function GuestRuntimeApp({ view, tab }: Props) {
       {!installed && <ActrErrorPage code="ACTR_HOST_FEATURE_MISSING" />}
       {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
-        <GuestErrorBoundary report={report}>
+        <TabErrorBoundary
+          report={createReporter(tab.id, tab.url, nativeModules.NativeLogger)}
+          onFailure={code => report('The ACTR Guest stopped unexpectedly.', code)}
+        >
           <GuestSelectionSurface writeText={copySelectedText}>
             <StandaloneGuestApp
               tab={{ ...tab, capabilitySnapshotJSON }}
@@ -162,7 +151,7 @@ function GuestRuntimeApp({ view, tab }: Props) {
               nativeServiceCallReplyGraceMs={5_000}
             />
           </GuestSelectionSurface>
-        </GuestErrorBoundary>
+        </TabErrorBoundary>
       )}
     </View>
   );

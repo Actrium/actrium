@@ -68,6 +68,14 @@ import kotlin.math.abs
  *
  *  HomeActivity applies tab changes when it resumes. */
 class TabOverviewActivity : AppCompatActivity() {
+    private val exportLogs = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/x-ndjson"),
+    ) { uri ->
+        if (uri != null) DiagnosticLog.export(applicationContext, uri) {
+            Toast.makeText(applicationContext, "Could not export logs", Toast.LENGTH_SHORT).show()
+        }
+    }
+
 
     private lateinit var binding: ActivityTabOverviewBinding
     private lateinit var tabAdapter: TabOverviewAdapter
@@ -617,6 +625,10 @@ class TabOverviewActivity : AppCompatActivity() {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         })
         menu.addView(menuDivider())
+        menu.addView(menuRow("Export Logs") {
+            popup?.dismiss()
+            exportLogs.launch("Actrium-errors.jsonl")
+        })
         menu.addView(menuRow("Settings") {
             popup?.dismiss()
             openSystemAppSettings()

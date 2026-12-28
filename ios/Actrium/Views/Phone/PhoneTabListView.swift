@@ -9,6 +9,7 @@ import ActriumCore
 /// underneath), and a bottom row of new-tab, an Active/Bookmarks segment and a
 /// done button.
 struct PhoneTabListView: View {
+    @State private var exportLogs = false
     enum Segment: Hashable {
         /// The open pages grid.
         case recentlyVisited
@@ -91,6 +92,7 @@ struct PhoneTabListView: View {
         // The grid fills the full screen so cards scroll underneath the
         // floating Liquid Glass top and bottom controls like iOS Safari.
         activeGrid
+            .modifier(ErrorReportExporter(requested: $exportLogs))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ActriumTheme.workspaceBackground.ignoresSafeArea())
             .onAppear {
@@ -159,6 +161,7 @@ struct PhoneTabListView: View {
 
                         Divider()
 
+                        Button("Export Logs") { exportLogs = true }
                         Button {
                             openSystemSettings()
                         } label: {

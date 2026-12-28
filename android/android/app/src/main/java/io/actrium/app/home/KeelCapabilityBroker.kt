@@ -8,6 +8,7 @@ import org.json.JSONObject
 /** Routes Keel's public v1 modules to native shell facilities. */
 class KeelCapabilityBroker(
     private val authorizer: GuestPermissionController,
+    private val onReportError: (JSONObject) -> Unit,
     private val onTabTitle: (tabId: String, title: String) -> Unit,
     private val fileExporter: FileExporter,
     private val serviceInvoker: ServiceInvoker,
@@ -203,6 +204,17 @@ class KeelCapabilityBroker(
                 authorizer.authorize(request, input.value.getString("capability"), completion)
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Invalid authorization input"))
+            }
+            return
+        }
+        if (request.moduleId == "host:tab" && request.method == "reportError") {
+            try {
+                require(request.payloadJson.length <= 16_384)
+                val address = request.profileJson?.let { JSONObject(it).optString("address") }.orEmpty()
+                onReportError(DiagnosticLog.rendererReport(input.value, address))
+                completion(KeelCapabilityResult.success())
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure("Invalid error report"))
             }
             return
         }

@@ -600,6 +600,17 @@ class BookmarksModule: NSObject {
 /// Logs to stderr and optionally sends to host for DevTools Console
 @objc(NativeLogger)
 class NativeLogger: NSObject {
+    @objc(reportError:json:)
+    func reportError(_ tab: String, json: String) {
+        DispatchQueue.main.async {
+            do {
+                try RendererProcessController.reportError(tab: tab, json: json)
+            } catch {
+                NSLog("Could not deliver renderer error report: %@", error.localizedDescription)
+            }
+        }
+    }
+
 
     // Remote log server for development
     private static let logServerURL = "http://localhost:9999/log"

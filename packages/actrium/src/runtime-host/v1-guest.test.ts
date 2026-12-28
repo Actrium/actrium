@@ -7,6 +7,7 @@ import { createHostModuleDispatch } from 'keel/contract';
 import { Engine } from 'keel/host';
 import { type V1Linkage, createV1CapabilityManifest, v1ServiceDispatchId, writeV1Bundle } from 'keel/v1';
 import { contract } from './contract';
+import { createReporter, type Incident } from './diagnostics';
 import { GuestTTS } from './guest-tts';
 import { createHostModules } from './host-modules';
 import { createTestServiceEventSource } from './service-events.test-utils';
@@ -221,7 +222,8 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
         .then(({ status }) => writeText({ text: 'Echo received, speech ' + status }));
       export default function App() {
         return <>
-          <View onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
+          <View onPress={() => echo({ payloadBase64: 'AQ==' }).catch(error => writeText({ text: error.message }))}
+                onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
             Hello
           </View>
           {'Standalone text'}<Supramark markdown="# Hello" diagramHeight={300} diagramAlign="center"
@@ -262,10 +264,15 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     const clipboard = Promise.withResolvers<string>();
     const selections: string[] = [];
     const authorize = async () => {};
+    const reports: Incident[] = [];
     const implementations = createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: true,
-      callActr: async ({ route: sentRoute }) => {
+      report: createReporter('chat', 'actr://chat.example', {
+        reportError: (_, json) => { reports.push(JSON.parse(json)); },
+      }),
+      callActr: async ({ route: sentRoute, payloadBase64 }) => {
+        if (payloadBase64 === 'AQ==') throw new Error('Transport disconnected');
         calls.push(sentRoute);
         return { success: true, payloadBase64: '' };
       },
@@ -309,6 +316,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     // Check rendered children, since protocol text nodes can exist without a renderer.
     type GuestCallbacks = {
       onOpenHtmlPage?: (page: { title: string; html: string }) => Promise<void>;
+      onPress?: () => Promise<void>;
       onMouseEnter?: () => Promise<void>;
       onMouseLeave?: () => Promise<void>;
       onValueChange?: (value: string) => Promise<void>;
@@ -348,6 +356,10 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     const hover = rendered.props.children[0]?.props;
     expect(hover?.onMouseEnter).toBeFunction();
     expect(hover?.onMouseLeave).toBeFunction();
+    await hover?.onPress?.();
+    expect(reports).toHaveLength(1);
+    expect(reports[0].message).toBe('Transport disconnected');
+    expect(selections.pop()).toBe('Service temporarily unavailable. Please try again later. ' + reports[0].errorId);
     await hover?.onMouseEnter?.();
     await hover?.onMouseLeave?.();
     expect(selections).toEqual(['Echo received, speech finished', 'Demo<p>\u4f60\u597d</p>', 'zh', 'rename', 'hover-in', 'hover-out']);

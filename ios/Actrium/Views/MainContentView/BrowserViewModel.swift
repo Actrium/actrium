@@ -2172,7 +2172,9 @@ class BrowserViewModel: ObservableObject {
             let fallbackHTML = renderACTRInfoHTML(
                 name: resolvedURL.deletingPathExtension().lastPathComponent,
                 version: "unknown",
-                description: "Loading failed:\(error.localizedDescription)",
+                description: DiagnosticLog.unavailable(DiagnosticLog.shared.record(
+                    code: "PACKAGE_INVALID", message: String(describing: error), address: resolvedURL.absoluteString
+                )),
                 sourcePath: resolvedURL.path
             )
             appendRuntimeTab(
@@ -2350,7 +2352,9 @@ class BrowserViewModel: ObservableObject {
                 let fallbackHTML = self.renderACTRInfoHTML(
                     name: resolvedURL.deletingPathExtension().lastPathComponent,
                     version: "unknown",
-                    description: "Loading failed:\(error.localizedDescription)",
+                    description: DiagnosticLog.unavailable(DiagnosticLog.shared.record(
+                        code: "PACKAGE_INVALID", message: String(describing: error), address: resolvedURL.absoluteString
+                    )),
                     sourcePath: resolvedURL.path
                 )
                 self.appendRuntimeTab(
@@ -3745,7 +3749,7 @@ extension BrowserViewModel {
             } catch {
                 guard !Task.isCancelled else { return }
                 logger.warning("Realm \(realmName): navigation failed: \(error)")
-                presentRealmLinkError(error)
+                presentRealmLinkError(error, address: address.absoluteString)
             }
         }
         realmNavigations[replacingTabId] = (navigationId, task)
@@ -3902,7 +3906,7 @@ extension BrowserViewModel {
         guard let http = response as? HTTPURLResponse,
               (200 ..< 300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw RealmServiceError(message: "The request failed (HTTP \(status)).")
+            throw ActrPackageDownloadError.failed(reason: "HTTP \(status)")
         }
         guard response.url?.scheme?.lowercased() == "https" else {
             throw RealmServiceError(message: insecureMessage)
@@ -3915,7 +3919,7 @@ extension BrowserViewModel {
     }
 
     /// Surface a rejected actr:// link with variant-specific copy.
-    private func presentRealmLinkError(_ error: Error) {
+    private func presentRealmLinkError(_ error: Error, address: String = "") {
         let message: String
         switch error {
         case CoreError.AuthorityDescriptorInvalid:
@@ -3936,8 +3940,14 @@ extension BrowserViewModel {
             message = "This local Realm belongs to a different installation."
         case let error as RealmServiceError:
             message = error.localizedDescription
-        default:
+        case let join as NSError where join.domain == "ActrJoin" && join.code != 2:
             message = "\(error)"
+        case ActrBindings.RealmMembershipError.Rejected, ActrBindings.RealmMembershipError.Uncertain,
+             ActrBindings.RealmMembershipError.InvalidInput, ActrPackageDownloadError.sizeExceeded:
+            message = "\(error)"
+        default:
+            let id = DiagnosticLog.shared.record(code: "ACTR_OPEN_FAILED", message: String(describing: error), address: address)
+            message = DiagnosticLog.unavailable(id)
         }
         realmLinkError = RealmLinkError(message: message)
     }

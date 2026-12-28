@@ -355,6 +355,12 @@ final class RendererProcessController {
     }
     private lazy var activities = RendererActivityClient(connection: connection)
 
+    static func reportError(tab: String, json: String) throws {
+        guard let controller = RendererProcessLifetime.shared.controller,
+              controller.surfaces[tab] != nil else { throw IPCError.notConnected }
+        try controller.connection.sendHostEvent(name: "diagnostics.error", userInfoJSON: json, tabId: tab)
+    }
+
     static func activityClient(for tab: String) -> RendererActivityClient? {
         guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tab] != nil else { return nil }
         return controller.activities

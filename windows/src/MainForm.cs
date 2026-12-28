@@ -888,6 +888,9 @@ internal sealed partial class MainForm : Form
             case BrowserMenuCommand.BlockAdsToggle:
                 ToggleContentBlocking();
                 break;
+            case BrowserMenuCommand.ExportLogs:
+                _ = ExportLogsAsync();
+                break;
             case BrowserMenuCommand.ConfigureSync:
                 ConfigureBrowserSyncConnection();
                 break;
@@ -2601,6 +2604,20 @@ internal sealed partial class MainForm : Form
         ShowTransientStatus(BrowserStrings.Get("status.syncCredentialsUpdated"));
     }
 
+    private async Task ExportLogsAsync()
+    {
+        using var dialog = new SaveFileDialog { FileName = "Actrium-errors.jsonl", DefaultExt = "jsonl" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            await DiagnosticLog.ExportAsync(dialog.FileName);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ShowTransientStatus(BrowserStrings.Get("status.exportLogsFailed"));
+        }
+    }
+
     private void ShowBrowserSyncStatus()
     {
         // Pinned overlay instead of a modal box: the user-requested status
@@ -3521,7 +3538,8 @@ internal sealed partial class MainForm : Form
     }
 #endif
 
-    private void ShowActrOpenFailure(BrowserTab tab, string? address, string code, Exception? error = null)
+    private void ShowActrOpenFailure(BrowserTab tab, string? address, string code, Exception? error = null,
+        string? rendererReason = null)
     {
         code = BrowserActrErrorPolicy.KnownCode(code);
         var safeAddress = address is not null && NavigationPolicy.TryGetDiscoveryAddress(address, out _)
@@ -3541,6 +3559,9 @@ internal sealed partial class MainForm : Form
         tab.Snapshot = null;
         if (activeTab == tab)
             statusOverlay.HidePinnedStatus();
+        if (code is ActrOpenFailure.Unknown or ActrOpenFailure.DownloadFailed or ActrOpenFailure.StorageFailed
+            or ActrOpenFailure.InvalidPackage or ActrOpenFailure.GuestCrashed or ActrOpenFailure.GuestStartFailed)
+            code = DiagnosticLog.Record(code, safeAddress, rendererReason ?? error?.GetBaseException().Message ?? code);
         DisplayTabError(tab, BrowserActrErrorPolicy.Title(code), BrowserActrErrorPolicy.BuildErrorDocument(code));
         SyncActiveTabUi();
     }

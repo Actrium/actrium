@@ -150,6 +150,7 @@ internal static class BrowserMenuModel
                 Item(BrowserMenuCommand.ConfigureSync, "menu.configureSync"),
                 Item(BrowserMenuCommand.SyncNow, "menu.syncNow"),
                 Item(BrowserMenuCommand.SyncStatus, "menu.syncStatus")),
+            Item(BrowserMenuCommand.ExportLogs, "menu.exportLogs"),
             Item(BrowserMenuCommand.ResetGuestPermissions, "menu.resetGuestPermissions"),
             Item(BrowserMenuCommand.ClearBrowsingData, "menu.clearBrowsingData", CtrlShift("Delete")),
             Separator(),
