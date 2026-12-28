@@ -34,3 +34,10 @@
 /* 空数据页 */
 "emptyActiveTitle" = "您打开的应用会显示在此处";
 "emptyActiveSubtitle" = "点击上面 \"+\" 打开应用";
+
+/* 权限请求弹窗 */
+"permission.capability.title" = "允许“%@”使用 %@ 吗？";
+"permission.capability.sessionOnlyMessage" = "此授权仅在本次会话中生效。";
+"permission.capability.defaultRequester" = "此应用";
+"permission.button.allowSession" = "仅本次允许";
+"permission.button.dontAllow" = "不允许";

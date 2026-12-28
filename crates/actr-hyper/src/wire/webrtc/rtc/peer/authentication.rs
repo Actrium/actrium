@@ -199,7 +199,7 @@ impl RtcAuthentication {
         let local = ActrId::from_string_repr(&identity.claims().actr_id)
             .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
         if local.realm != self.peer.realm {
-            return Err(NetworkError::ConnectionError(
+            return Err(NetworkError::AuthenticationError(
                 "WebRTC Actr realm mismatch".into(),
             ));
         }
@@ -371,7 +371,7 @@ impl RtcAuthentication {
                 ))
             })?;
             let issuer = match signing_key_id(record)
-                .map_err(secure_error)
+                .map_err(|err| NetworkError::AuthenticationError(err.to_string()))
                 .map_err(wrap_step_err)?
             {
                 Some(id) => Some(self.provider.issuer(id).await.map_err(wrap_step_err)?),
@@ -379,7 +379,7 @@ impl RtcAuthentication {
             };
             let received = exchange
                 .receive(record, issuer.as_ref(), now_secs())
-                .map_err(secure_error)
+                .map_err(|err| NetworkError::AuthenticationError(err.to_string()))
                 .map_err(wrap_step_err)?;
             for reply in received.outbound {
                 Self::send(channel, &reply).await.map_err(wrap_step_err)?;
@@ -400,7 +400,9 @@ impl RtcAuthentication {
                     channel_generation,
                     verified,
                 )
-                .map_err(AuthFailure::Fatal)?;
+                .map_err(|err| {
+                    AuthFailure::Fatal(NetworkError::AuthenticationError(err.to_string()))
+                })?;
                 // Each completed exchange has fresh Noise transcript material.
                 context.channel_id = format!(
                     "rtc:{}",

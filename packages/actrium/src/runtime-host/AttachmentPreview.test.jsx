@@ -211,3 +211,18 @@ test('a failed export keeps the preview usable and allows retry', async () => {
   expect(exportFile).toHaveBeenCalledTimes(2);
   expect(close).not.toHaveBeenCalled();
 });
+
+test('a Markdown preview pauses its own scroll view during a handle drag', async () => {
+  const { SelectionScrollContext } = await import('./selection-scroll');
+  let report;
+  function Markdown() {
+    report = React.useContext(SelectionScrollContext);
+    return null;
+  }
+  await render({ text: 'hello', kind: 'markdown' }, Markdown);
+  const source = Symbol();
+  await act(async () => report(source, true));
+  expect(renderer.root.findByType('scroll').props.scrollEnabled).toBe(false);
+  await act(async () => report(source, false));
+  expect(renderer.root.findByType('scroll').props.scrollEnabled).not.toBe(false);
+});

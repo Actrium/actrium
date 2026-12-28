@@ -943,28 +943,62 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("describes browser permissions", () =>
     {
-        AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
-        AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
-        AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
-        AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
+            AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
+            AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
+            AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("describes browser permission origins", () =>
     {
-        AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
-        AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
-        AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
-        AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
+            AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
+            AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
+            AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("builds browser permission prompt", () =>
     {
-        var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            var enPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertEqual("Allow \"https://example.com\" to use camera?", enPrompt.Title);
+            AssertEqual("https://example.com wants to access camera.", enPrompt.Message);
+            AssertEqual("camera", enPrompt.PermissionLabel);
+            AssertEqual("https://example.com", enPrompt.Origin);
 
-        AssertEqual("Allow camera?", prompt.Title);
-        AssertEqual("https://example.com wants to use camera.", prompt.Message);
-        AssertEqual("camera", prompt.PermissionLabel);
-        AssertEqual("https://example.com", prompt.Origin);
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
+            var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow");
+            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard");
+            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("parses startup url", () =>

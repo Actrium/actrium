@@ -271,12 +271,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // The requester must be the shell's verified application identity, not
         // the tab title: a guest can retitle its tab at runtime and must not
         // be able to spoof the name in a permission prompt.
-        let requester = tab.verifiedAppName ?? "this application"
-        alert.messageText = "Allow \(requester) to use this capability?"
-        alert.informativeText = "\(capability)\n\nThe application requested access while handling a user action."
-        alert.addButton(withTitle: "Allow for This Session")
-        alert.addButton(withTitle: "Always Allow")
-        alert.addButton(withTitle: "Deny")
+        let defaultRequester = NSLocalizedString(
+            "permission.capability.defaultRequester",
+            value: "this application",
+            comment: "Fallback requester name in capability permission prompt"
+        )
+        let requester = tab.verifiedAppName ?? defaultRequester
+        let titleFormat = NSLocalizedString(
+            "permission.capability.title",
+            value: "Allow \"%@\" to use %@?",
+            comment: "Title for capability permission prompt"
+        )
+        alert.messageText = String(format: titleFormat, requester, capability)
+        alert.informativeText = NSLocalizedString(
+            "permission.capability.message",
+            value: "You can allow this for the current session or always.",
+            comment: "Message for capability permission prompt"
+        )
+        alert.addButton(withTitle: NSLocalizedString(
+            "permission.button.allowSession",
+            value: "Allow This Session",
+            comment: "Allow capability for current session"
+        ))
+        alert.addButton(withTitle: NSLocalizedString(
+            "permission.button.alwaysAllow",
+            value: "Always Allow",
+            comment: "Always allow capability"
+        ))
+        alert.addButton(withTitle: NSLocalizedString(
+            "permission.button.dontAllow",
+            value: "Don't Allow",
+            comment: "Deny capability permission"
+        ))
 
         alert.beginSheetModal(for: window) { [weak self, weak controller] response in
             guard let self else { return }

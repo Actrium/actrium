@@ -327,8 +327,16 @@ impl DestTransport {
         let matches_channel = |wire: &dyn WireHandle| {
             pin.is_none_or(|p| p.check(wire.verified_peer_context()).is_ok())
                 && bound_channel.as_ref().is_none_or(|channel| {
-                    wire.verified_peer_context()
-                        .is_some_and(|context| &context.channel_id == channel)
+                    wire.verified_peer_context().is_some_and(|context| {
+                        &context.channel_id == channel
+                            // A signed relay message may have queued behind
+                            // the rotation barrier. Only the same verified
+                            // lineage and a still-valid ancestor can carry it.
+                            || (context.transport_kind == "relay"
+                                && context.resolve_unexpired_in_channel_ancestor(
+                                    channel, crate::wire::relay::now_secs()
+                                ).is_some())
+                    })
                 })
         };
         let mut reliable = if payload_type == PayloadType::StreamReliable {
@@ -702,17 +710,22 @@ impl DestTransport {
             // 5. All attempts failed, wait for connection status change
             tracing::info!("⏳ Waiting for connection status...");
 
-            if self.conn_mgr.is_closed() {
-                return DestSendAttempt::failed_pre_send(NetworkError::ChannelClosed(
-                    "connection manager closed".into(),
-                ));
-            }
-
-            if !self
-                .conn_mgr
-                .has_live_candidate(&candidate_conn_types)
-                .await
+            if self.conn_mgr.is_closed()
+                || !self
+                    .conn_mgr
+                    .has_live_candidate(&candidate_conn_types)
+                    .await
             {
+                if candidate_conn_types.contains(&ConnType::WebRTC)
+                    && let Some(error) = self.conn_mgr.rtc_auth_failure().await
+                {
+                    return DestSendAttempt::failed_pre_send(error);
+                }
+                if self.conn_mgr.is_closed() {
+                    return DestSendAttempt::failed_pre_send(NetworkError::ChannelClosed(
+                        "connection manager closed".into(),
+                    ));
+                }
                 return DestSendAttempt::failed(
                     NetworkError::NoRoute(format!(
                         "all transport candidates exhausted for {payload_type:?}: {candidate_conn_types:?}"
@@ -940,6 +953,9 @@ impl DestTransport {
                 }
             }
             if !self.has_live_connection_candidate().await || ready.changed().await.is_err() {
+                if let Some(error) = self.conn_mgr.rtc_auth_failure().await {
+                    return Err(error);
+                }
                 let message = match self.conn_mgr.failure_summary().await {
                     Some(detail) => format!("Peer has no usable RPC channel ({detail})"),
                     None => "Peer has no usable RPC channel".into(),

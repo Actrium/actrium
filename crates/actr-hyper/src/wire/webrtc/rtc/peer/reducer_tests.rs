@@ -843,6 +843,24 @@ fn exact_role_negotiation_deadline_fails_only_matching_epoch() {
 }
 
 #[test]
+fn initial_anchor_close_ends_the_attempt_without_claiming_auth_rejection() {
+    let mut state = RtcPeerState::new(test_actr_id(2));
+    let generation = drive_offerer_to_negotiating(&mut state);
+    reduce(&mut state, connected_tick(generation));
+    assert_eq!(state.phase, RtcPeerPhase::TransportReady);
+    let effects = reduce(
+        &mut state,
+        RtcPeerInput::Lane(LaneEvent::Closed {
+            generation,
+            lane: LaneKind::READINESS_ANCHOR,
+        }),
+    );
+    assert!(has_close_session(&effects, generation));
+    assert!(state.terminally_unavailable());
+    assert!(!state.auth_rejected);
+}
+
+#[test]
 fn initial_connection_deadline_covers_pc_connected_until_readiness_opens() {
     let mut state = RtcPeerState::new(test_actr_id(2));
     reduce(&mut state, RtcPeerInput::Command(RtcPeerCommand::Connect));

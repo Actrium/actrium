@@ -41,8 +41,8 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Allow Actrium Use the microphone for voice input.</string>
+	<string>Actrium uses your microphone for voice input and media capture.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Allow Actrium Converts a voice to text using voice recognition.</string>
+	<string>Actrium uses speech recognition to convert your voice to text.</string>
 </dict>
 </plist>

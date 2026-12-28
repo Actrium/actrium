@@ -17,11 +17,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::BoxFuture};
 pub use loran_relay_protocol::RelayLimits;
 use loran_relay_protocol::{
-    ClientControl, MAX_CONTROL_BYTES, MAX_METADATA_BYTES, SUBPROTOCOL, valid_endpoint,
-    valid_identifier,
+    ClientControl, MAX_CONTROL_BYTES, MAX_METADATA_BYTES, ROTATING_SUBPROTOCOL, SUBPROTOCOL,
+    valid_endpoint, valid_identifier,
 };
 use registry::{Peer, Registry};
 use std::{
@@ -81,6 +81,8 @@ pub trait Observer: Send + Sync + 'static {
     fn received_frame(&self) {}
 }
 impl Observer for () {}
+
+type Renewal = BoxFuture<'static, Result<(Principal, Vec<u64>), AuthError>>;
 
 struct ConnectionObservation(Arc<dyn Observer>);
 impl Drop for ConnectionObservation {
@@ -168,6 +170,42 @@ impl Relay {
         disconnected
     }
 
+    fn renew(
+        self: &Arc<Self>,
+        principal: &Principal,
+        session: u64,
+        token: String,
+        deadline: Duration,
+    ) -> Renewal {
+        let relay = self.clone();
+        let key = (principal.namespace.clone(), principal.endpoint.clone());
+        Box::pin(async move {
+            tokio::time::timeout(deadline, async {
+                let next = relay.auth.authenticate(&key.1, &token).await?;
+                let pairs = relay
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .renewal_pairs(&key, session)
+                    .ok_or(AuthError)?;
+                // Recheck pair permissions without holding the registry or
+                // stopping unrelated traffic on this multiplexed connection.
+                let revoked = futures_util::stream::iter(pairs)
+                    .map(|(id, source, target)| {
+                        let auth = relay.auth.clone();
+                        async move { (!auth.authorize_pair(&source, &target).await).then_some(id) }
+                    })
+                    .buffer_unordered(16)
+                    .filter_map(std::future::ready)
+                    .collect()
+                    .await;
+                Ok((next, revoked))
+            })
+            .await
+            .map_err(|_| AuthError)?
+        })
+    }
+
     async fn serve(self: Arc<Self>, mut socket: WebSocket, _slot: OwnedSemaphorePermit) {
         let deadline = Duration::from_secs(self.limits.authentication_timeout_secs);
         let authenticate = async {
@@ -210,13 +248,15 @@ impl Relay {
         self.observer.connected();
         let _observation = ConnectionObservation(self.observer.clone());
         let expiry = principal.expires_at;
-        let policy_principal = principal.clone();
+        let mut policy_principal = principal.clone();
+        let rotating = socket.protocol().is_some_and(|p| p == ROTATING_SUBPROTOCOL);
         let (tx, mut rx) = mpsc::channel(self.limits.queue_messages);
         let cancel = self.shutdown.child_token();
         let budget = Arc::new(Semaphore::new(self.limits.queue_bytes as usize));
         let key = (principal.namespace.clone(), principal.endpoint.clone());
         let session = self.registry.lock().unwrap().register(Peer {
             principal,
+            rotating,
             session: 0,
             tx,
             budget,
@@ -236,10 +276,30 @@ impl Relay {
         maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_pong = tokio::time::Instant::now();
         let mut close_code = 1001;
+        let mut renewal: Option<Renewal> = None;
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = &mut expiration => { close_code = 1008; break; }
+                result = async { renewal.as_mut().expect("guarded renewal").await }, if renewal.is_some() => {
+                    renewal = None;
+                    let Ok((next, revoked)) = result else {
+                        self.observer.authentication_failed();
+                        close_code = 1008;
+                        break;
+                    };
+                    if !self.auth.active(&policy_principal) || !self.auth.active(&next)
+                        || !self.registry.lock().unwrap().renew(&key, session, &next, revoked)
+                    {
+                        self.observer.authentication_failed();
+                        close_code = 1008;
+                        break;
+                    }
+                    let remaining = next.expires_at.expect("renewal checked expiry")
+                        .duration_since(SystemTime::now()).unwrap_or_default();
+                    expiration.as_mut().reset(tokio::time::Instant::now() + remaining);
+                    policy_principal = next;
+                }
                 message = rx.recv() => {
                     let Some(queued) = message else { break; };
                     if !matches!(tokio::time::timeout(Duration::from_secs(self.limits.write_timeout_secs), socket.send(queued.message)).await, Ok(Ok(()))) { break; }
@@ -251,6 +311,11 @@ impl Relay {
                             self.observer.received_frame();
                             let Ok(control) = serde_json::from_str::<ClientControl>(&text) else { close_code = 1002; break; };
                             match control {
+                                ClientControl::Renew { token } if rotating && renewal.is_none() => {
+                                    // Keep the old expiration armed until authentication,
+                                    // policy and registry checks all succeed.
+                                    renewal = Some(self.renew(&policy_principal, session, token, deadline));
+                                }
                                 ClientControl::Connect { request, peer } if valid_identifier(request) && valid_endpoint(&peer) => {
                                     let pair = {
                                         let registry = self.registry.lock().unwrap();
@@ -359,7 +424,11 @@ async fn upgrade(
     let offered = headers
         .get("sec-websocket-protocol")
         .and_then(|header| header.to_str().ok());
-    if !offered.is_some_and(|header| header.split(',').any(|value| value.trim() == SUBPROTOCOL)) {
+    if !offered.is_some_and(|header| {
+        header
+            .split(',')
+            .any(|value| matches!(value.trim(), ROTATING_SUBPROTOCOL | SUBPROTOCOL))
+    }) {
         return (StatusCode::BAD_REQUEST, "relay subprotocol required").into_response();
     }
     if let Some(origin) = headers.get("origin") {
@@ -381,7 +450,7 @@ async fn upgrade(
     if relay.shutdown.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    ws.protocols([SUBPROTOCOL])
+    ws.protocols([ROTATING_SUBPROTOCOL, SUBPROTOCOL])
         .max_frame_size(relay.limits.max_frame_bytes)
         .max_message_size(relay.limits.max_frame_bytes)
         .on_upgrade(move |socket| relay.serve(socket, slot))

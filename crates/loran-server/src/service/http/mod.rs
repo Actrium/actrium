@@ -4,6 +4,7 @@
 
 pub mod admin_api;
 mod authority;
+mod binding_provider;
 mod control;
 mod issuer;
 pub mod observability;

@@ -1,5 +1,150 @@
-import A1SDK
 import Combine
+import Foundation
+
+// Auth environment corresponding to AuthEnvironmentContract values.
+enum AuthEnvironment: String, CaseIterable {
+    case dev
+    case beta
+    case prod
+}
+
+/// App-owned identity provider type derived from cached profile domains.
+enum CachedUserIdentityType: Equatable {
+    case wechat
+    case google
+    case apple
+    case unknown
+}
+
+/// App-owned Codable mirror of cached global user info previously defined in A1SDK.
+struct CachedUserInfo: Codable, Equatable {
+    let dn: String
+    let cn: String
+    let displayName: String?
+    let avatar: String?
+    let telephoneNumber: String?
+    let mail: String?
+    let userPassword: String?
+    let createdVia: String?
+    let personStatus: String?
+    let profiles: [String]?
+    let mfaOptions: [String]?
+    let assignedPolicy: [String]?
+    let memberOf: [String]?
+    let createdAt: String?
+    let updatedAt: String?
+
+    init(
+        dn: String = "",
+        cn: String,
+        displayName: String? = nil,
+        avatar: String? = nil,
+        telephoneNumber: String? = nil,
+        mail: String? = nil,
+        userPassword: String? = nil,
+        createdVia: String? = nil,
+        personStatus: String? = nil,
+        profiles: [String]? = nil,
+        mfaOptions: [String]? = nil,
+        assignedPolicy: [String]? = nil,
+        memberOf: [String]? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.dn = dn
+        self.cn = cn
+        self.displayName = displayName
+        self.avatar = avatar
+        self.telephoneNumber = telephoneNumber
+        self.mail = mail
+        self.userPassword = userPassword
+        self.createdVia = createdVia
+        self.personStatus = personStatus
+        self.profiles = profiles
+        self.mfaOptions = mfaOptions
+        self.assignedPolicy = assignedPolicy
+        self.memberOf = memberOf
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dn, cn, avatar, profiles
+        case displayName = "display_name"
+        case telephoneNumber = "telephone_number"
+        case mail
+        case userPassword = "user_password"
+        case createdVia = "created_via"
+        case personStatus = "person_status"
+        case mfaOptions = "mfa_options"
+        case assignedPolicy = "assigned_policy"
+        case memberOf = "member_of"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+/// App-owned Codable mirror of cached global user profile previously defined in A1SDK.
+struct CachedUserProfile: Codable, Equatable {
+    let dn: String
+    let cn: String
+    let id: String
+    let domain: String
+    let displayName: String?
+    let mail: String?
+    let member: [String]?
+    let createdAt: String?
+    let updatedAt: String?
+
+    init(
+        dn: String = "",
+        cn: String = "",
+        id: String = "",
+        domain: String,
+        displayName: String? = nil,
+        mail: String? = nil,
+        member: [String]? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.dn = dn
+        self.cn = cn
+        self.id = id
+        self.domain = domain
+        self.displayName = displayName
+        self.mail = mail
+        self.member = member
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dn, cn, id, domain, member
+        case displayName = "display_name"
+        case mail
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    var identityType: CachedUserIdentityType {
+        switch domain {
+        case "weixin.qq.com":
+            return .wechat
+        case "google.com":
+            return .google
+        case "apple.com":
+            return .apple
+        default:
+            return .unknown
+        }
+    }
+}
+
+/// App-owned Codable model compatible with previously persisted global user cache payloads.
+struct UserDetailData: Codable, Equatable {
+    let user: CachedUserInfo
+    let profiles: [CachedUserProfile]
+}
 
 // Login Type Count
 enum LoginType {
@@ -23,17 +168,21 @@ class LoginManager: ObservableObject {
     @Published var currentUser: UserDetailData?
     @Published var loginType: LoginType?
     
-    var userEnvironment: A1Environment? = nil
-    var currentEnvironment: A1Environment = .beta
+    var userEnvironment: AuthEnvironment? = nil
+    var currentEnvironment: AuthEnvironment = .beta
     
     // Authorise context, save RN Request Parameters
     private var authContext: [String: String]? = nil
         
+    private let userDefaults: UserDefaults
     private let weChatManager = WeChatManager.shared
     private let appleLoginManager = AppleLoginManager.shared
-    
-    private init() {
-        setupNotificationObservers()
+
+    init(userDefaults: UserDefaults = .standard, observeNotifications: Bool = true) {
+        self.userDefaults = userDefaults
+        if observeNotifications {
+            setupNotificationObservers()
+        }
         setupDefaultConfig()
         loadGlobalUser()
     }
@@ -69,25 +218,13 @@ class LoginManager: ObservableObject {
             userEnvironment = environment
             loadGlobalUser()
         }
-        
-        A1SDK.shared.configure(
-            environment: environment,
-            logLevel: .debug,
-            enableLogging: true
-        )
     }
     
-    func environmentForUrl(_ url: String) -> A1Environment {
-        a1Environment(from: AuthCoreBridge.environment(from: url))
+    func environmentForUrl(_ url: String) -> AuthEnvironment {
+        authEnvironment(from: AuthCoreBridge.environment(from: url))
     }
 
-    func setupDefaultConfig() {
-        A1SDK.shared.configure(
-            environment: currentEnvironment,
-            logLevel: .debug,
-            enableLogging: true
-        )
-    }
+    func setupDefaultConfig() {}
 
     
     // MARK: - Public access
@@ -124,7 +261,6 @@ class LoginManager: ObservableObject {
     /// Write-off accounts
     func deleteAccount() {
         logout()
-        // A1SDK.shared.auth.deleteAccount { ... } // Remove A1SDK Call
     }
     
     func handleOpenURL(_ url: URL, type: LoginType = .wechat) -> Bool {
@@ -201,11 +337,11 @@ class LoginManager: ObservableObject {
     }
     
     // MARK: - Private methods
-    private func environmentForAppUrl(_ url: String) -> A1Environment {
-        a1Environment(from: AuthCoreBridge.environment(fromAppUrl: url))
+    private func environmentForAppUrl(_ url: String) -> AuthEnvironment {
+        authEnvironment(from: AuthCoreBridge.environment(fromAppUrl: url))
     }
 
-    private func a1Environment(from environment: String) -> A1Environment {
+    private func authEnvironment(from environment: String) -> AuthEnvironment {
         switch environment {
         case AuthEnvironmentContract.dev:
             return .dev
@@ -216,7 +352,7 @@ class LoginManager: ObservableObject {
         }
     }
 
-    private func authEnvironmentName(for environment: A1Environment) -> String {
+    private func authEnvironmentName(for environment: AuthEnvironment) -> String {
         switch environment {
         case .dev:
             return AuthEnvironmentContract.dev
@@ -224,12 +360,10 @@ class LoginManager: ObservableObject {
             return AuthEnvironmentContract.beta
         case .prod:
             return AuthEnvironmentContract.prod
-        @unknown default:
-            return AuthEnvironmentContract.beta
         }
     }
 
-    private func storageSuffix(for environment: A1Environment) -> String {
+    private func storageSuffix(for environment: AuthEnvironment) -> String {
         AuthCoreBridge.storageSuffix(for: authEnvironmentName(for: environment))
     }
     
@@ -249,7 +383,7 @@ class LoginManager: ObservableObject {
         "\(globalUserInfoKeyPrefix)\(storageSuffix(for: currentEnvironment))"
     }
 
-    private func saveGlobalUserInfo(_ user: UserDetailData) {
+    func saveGlobalUserInfo(_ user: UserDetailData) {
         var userJsonString: String = ""
         do {
             let encoder = JSONEncoder()
@@ -261,15 +395,14 @@ class LoginManager: ObservableObject {
             userJsonString = String(describing: user)
         }
         let key = globalUserInfoKey
-        UserDefaults.standard.set(userJsonString, forKey: key)
+        userDefaults.set(userJsonString, forKey: key)
         logger.debug("Global user information saved to environment \(self.currentEnvironment): \(key)")
     }
     
     /// Remove global user information from the current environment
     private func clearGlobalUserInfo() {
-        // A1SDK.shared.auth.logout() // Remove A1SDK Call
         let key = globalUserInfoKey
-        UserDefaults.standard.removeObject(forKey: key)
+        userDefaults.removeObject(forKey: key)
         UserInfoManager.shared.deleteUser()
         logger.debug("Cleared global user information, environment: \(self.currentEnvironment), key: \(key)")
     }
@@ -277,20 +410,18 @@ class LoginManager: ObservableObject {
     /// Remove global user information from the specified environment
     private func clearGlobalUserInfoWithEnv(_ envSuffix: String) {
         let key = globalUserInfoKeyPrefix + envSuffix
-        UserDefaults.standard.removeObject(forKey: key)
+        userDefaults.removeObject(forKey: key)
         logger.debug("Cleared specified global user information, environment: \(envSuffix), key: \(key)")
     }
     
     /// Remove global user information for all settings
     func clearAllEnvironmentsUserInfo() {
-        // A1SDK.shared.auth.logout() // Remove A1SDK Call
-        
         // Remove user information for all settings
-        let environments: [A1Environment] = [.dev, .beta, .prod]
+        let environments: [AuthEnvironment] = AuthEnvironment.allCases
         for env in environments {
             let envSuffix = storageSuffix(for: env)
             let key = "\(globalUserInfoKeyPrefix)\(envSuffix)"
-            UserDefaults.standard.removeObject(forKey: key)
+            userDefaults.removeObject(forKey: key)
             logger.debug("Cleared Environment \(env) Global User Information, key: \(key)")
         }
         
@@ -337,16 +468,12 @@ class LoginManager: ObservableObject {
     }
 
     /// From UserDefaults Load global user information (used for currentUser)
-    private func loadGlobalUser() {
+    func loadGlobalUser() {
         let key = globalUserInfoKey
-        guard let userJson = UserDefaults.standard.string(forKey: key), !userJson.isEmpty else {
+        guard let userJson = userDefaults.string(forKey: key), !userJson.isEmpty else {
             logger.debug("Global user information not found, environment: \(self.currentEnvironment), key: \(key), reset login status")
             // No user information found, reset login status
-            DispatchQueue.main.async {
-                self.currentUser = nil
-                self.isLoggedIn = false
-                self.loginType = nil
-            }
+            applyRestoredUser(nil)
             return
         }
         if let data = userJson.data(using: .utf8) {
@@ -354,21 +481,32 @@ class LoginManager: ObservableObject {
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
                 let user = try decoder.decode(UserDetailData.self, from: data)
-                DispatchQueue.main.async {
-                    self.currentUser = user
-                    self.isLoggedIn = true
-                    self.loginType = user.profiles.first?.identityType == .wechat ? .wechat : .apple
-                }
+                applyRestoredUser(user)
                 logger.debug("Recovery from global cache currentUserEnvironment: \(self.currentEnvironment)")
             } catch {
                 logger.debug("Failed to parse the global user information: \(error), reset login status")
                 // Parsing failed, reset login status
-                DispatchQueue.main.async {
-                    self.currentUser = nil
-                    self.isLoggedIn = false
-                    self.loginType = nil
-                }
+                applyRestoredUser(nil)
             }
+        }
+    }
+
+    private func applyRestoredUser(_ user: UserDetailData?) {
+        let update = {
+            if let user {
+                self.currentUser = user
+                self.isLoggedIn = true
+                self.loginType = user.profiles.first?.identityType == .wechat ? .wechat : .apple
+            } else {
+                self.currentUser = nil
+                self.isLoggedIn = false
+                self.loginType = nil
+            }
+        }
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.async(execute: update)
         }
     }
     

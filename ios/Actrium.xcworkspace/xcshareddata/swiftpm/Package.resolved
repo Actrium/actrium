@@ -1,24 +1,6 @@
 {
-  "originHash" : "7b17e775c589837e6d241db117c303a5f7adb819423b2e64cc3adab99a0ebc9c",
+  "originHash" : "923a0d70af23141c426724b5cc3e4f6383c756753ecf274213b7d77d40e3df8e",
   "pins" : [
-    {
-      "identity" : "a1-sdk-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "git@github.com:authick/a1-sdk-swift.git",
-      "state" : {
-        "branch" : "dev",
-        "revision" : "265aa9edceaab137e5b3f27cd9288aaf7c0eacc7"
-      }
-    },
-    {
-      "identity" : "alamofire",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Alamofire/Alamofire.git",
-      "state" : {
-        "revision" : "7595cbcf59809f9977c5f6378500de2ad73b7ddb",
-        "version" : "5.12.0"
-      }
-    },
     {
       "identity" : "highlightr",
       "kind" : "remoteSourceControl",

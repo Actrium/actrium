@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {createRequire} = require('node:module');
 
+// This patch only covers older Keel bundles that mark a VirtualizedList as keel-history.
+// Current Windows history uses ScrollView and is tested in windows-history.test.tsx.
 // node windows/tests/rnw/Test-HistoryRows.cjs target/windows-rnw-helper-0.81.4
 const local = createRequire(path.resolve(process.argv[2], 'package.json'));
 const babel = local('@babel/core');

@@ -1,11 +1,12 @@
+import Combine
 import SwiftUI
 
-/// Safari-style bottom controls for iPhone.
+/// Safari-style top controls for iPhone.
 ///
 /// There is no bar plate: three floating Liquid Glass elements sit over the
-/// page — a navigation control on the left, the address capsule in the middle
-/// and the view switcher on the right. The navigation control starts as a bare
-/// back circle and morphs into a back/forward capsule once tapped.
+/// top of the page — a navigation control on the left, the address capsule in
+/// the middle and the view switcher on the right. The navigation control starts
+/// as a bare back circle and morphs into a back/forward capsule once tapped.
 struct PhoneSafariToolbar: View {
     let tab: Tab?
     @ObservedObject var viewModel: BrowserViewModel
@@ -15,12 +16,13 @@ struct PhoneSafariToolbar: View {
 
     @State private var isNavigationExpanded = false
     @State private var isEditingAddress = false
-    /// The page menu is a hand-placed card above the bar, not a system menu:
+    /// The page menu is a hand-placed card below the top bar, not a system menu:
     /// the system presentation covered the address field it belongs to.
     @State private var isMenuPresented = false
     /// The add-bookmark form, presented as a system sheet from the bottom.
     @State private var isAddBookmarkPresented = false
     @State private var draftAddress = ""
+    @StateObject private var badgeStabilizer = PhoneSecurityBadgeStabilizer()
     @FocusState private var isAddressFocused: Bool
     @Namespace private var navigationGlass
 
@@ -40,7 +42,7 @@ struct PhoneSafariToolbar: View {
     private static let navigationDividerWidth: CGFloat = 0.5
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             // A tap anywhere outside the card dismisses it.
             if isMenuPresented {
                 Color.black.opacity(0.001)
@@ -58,7 +60,7 @@ struct PhoneSafariToolbar: View {
                 }
                 // The capsule keeps its place in the bar while the menu is
                 // open (invisible), so the navigation pair and the view
-                // switcher never move; the menu grows upward from the capsule.
+                // switcher never move; the menu grows downward from the capsule.
                 addressCapsule
                     .opacity(isMenuPresented ? 0 : 1)
                 if isEditingAddress {
@@ -68,21 +70,31 @@ struct PhoneSafariToolbar: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
+            .padding(.top, ActriumTheme.Metrics.iosTopBarTopPadding)
+            .padding(.bottom, ActriumTheme.Metrics.iosTopBarBottomPadding)
         }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .topLeading) {
             if isMenuPresented {
                 // Width first, padding outside it: leading padding inside the
                 // frame was eating the capsule's width and wrapping the rows.
                 pageMenuCapsule
                     .frame(width: menuWidth, alignment: .leading)
                     .padding(.leading, 14 + navigationControlWidth + ActriumTheme.Metrics.iosControlSpacing)
-                    .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.top, ActriumTheme.Metrics.iosTopBarTopPadding)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                     .zIndex(10)
             }
         }
         .animation(.easeOut(duration: 0.15), value: isMenuPresented)
+        .onAppear {
+            badgeStabilizer.update(source: securityBadgeSource, state: currentSecurityState)
+        }
+        .onChange(of: securityBadgeSource) { _, newSource in
+            badgeStabilizer.update(source: newSource, state: currentSecurityState)
+        }
+        .onChange(of: currentSecurityState) { _, newState in
+            badgeStabilizer.update(source: securityBadgeSource, state: newState)
+        }
         .sheet(isPresented: $isAddBookmarkPresented) {
             PhoneAddBookmarkSheet(
                 initialTitle: tab?.title ?? "",
@@ -244,10 +256,19 @@ struct PhoneSafariToolbar: View {
         return .unknown
     }
 
+    private var securityBadgeSource: PhoneSecurityBadgeStabilizer.SourceKey {
+        let bindingId = tab.flatMap { realmBindings.bindingId(for: $0.id, windowId: viewModel.windowId) }
+        return PhoneSecurityBadgeStabilizer.SourceKey(tabId: tab?.id, url: tab?.url, bindingId: bindingId)
+    }
+
+    private var displayedSecurityState: TabSecurityState? {
+        badgeStabilizer.displayedState(for: securityBadgeSource, liveState: currentSecurityState)
+    }
+
     /// The capsule's leading control: displays the page menu glyph paired with
     /// a compact symbol-only security capsule for pages with a resolved verdict.
     private var menuButton: some View {
-        let state = currentSecurityState
+        let state = displayedSecurityState
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 isMenuPresented.toggle()
@@ -284,12 +305,12 @@ struct PhoneSafariToolbar: View {
         )
     }
 
-    /// The page's actions, drawn upward from the capsule's position — bookmark,
+    /// The page's actions, drawn downward from the capsule's position — bookmark,
     /// open in a new tab, copy the URL.
     private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
         let hasPage = tab?.url != nil
-        let securityState = currentSecurityState
+        let securityState = displayedSecurityState
         let canOpenDiscovery = viewModel.canOpenDiscovery(for: tab)
         return VStack(spacing: 0) {
             if let securityState {
@@ -751,5 +772,81 @@ private struct PhoneAddressMenuIdentityIcon: View, Equatable {
         Image(systemName: "line.3.horizontal")
             .font(ActriumTheme.Typography.iosControlGlyph)
             .foregroundStyle(ActriumTheme.secondaryLabel)
+    }
+}
+
+/// Stabilizes transient `.unknown` dips for the same tab and app URL (e.g.
+/// while an active topology change is being re-queried during streaming) so the
+/// badge pill does not blink out and shift the address text horizontally. Tab
+/// switches, in-place app/URL replacements, nil states, and any resolved
+/// verdict apply immediately; sustained `.unknown` clears after
+/// `unknownGraceDuration`.
+@MainActor
+final class PhoneSecurityBadgeStabilizer: ObservableObject {
+    struct SourceKey: Equatable, Sendable {
+        let tabId: UUID?
+        let url: URL?
+        let bindingId: UUID?
+
+        init(tabId: UUID?, url: URL?, bindingId: UUID? = nil) {
+            self.tabId = tabId
+            self.url = url
+            self.bindingId = bindingId
+        }
+    }
+
+    @Published private(set) var displayed: TabSecurityState?
+    private var trackedSource: SourceKey?
+    private var generation: UInt64 = 0
+    private var pendingUnknownTask: Task<Void, Never>?
+    private let unknownGraceDuration: Duration
+
+    init(unknownGraceDuration: Duration = .milliseconds(500)) {
+        self.unknownGraceDuration = unknownGraceDuration
+    }
+
+    deinit {
+        pendingUnknownTask?.cancel()
+    }
+
+    func displayedState(for source: SourceKey, liveState: TabSecurityState?) -> TabSecurityState? {
+        guard source == trackedSource else { return liveState }
+        return displayed
+    }
+
+    func update(source: SourceKey, state: TabSecurityState?) {
+        if source != trackedSource {
+            generation &+= 1
+            pendingUnknownTask?.cancel()
+            pendingUnknownTask = nil
+            trackedSource = source
+            displayed = state
+            return
+        }
+
+        if state == .unknown, let current = displayed, current != .unknown, current != .unavailable {
+            guard pendingUnknownTask == nil else { return }
+            let expectedSource = source
+            let expectedGeneration = generation
+            let grace = unknownGraceDuration
+            pendingUnknownTask = Task { [weak self] in
+                do { try await Task.sleep(for: grace) } catch { return }
+                guard !Task.isCancelled,
+                      let self,
+                      self.trackedSource == expectedSource,
+                      self.generation == expectedGeneration
+                else { return }
+                self.pendingUnknownTask = nil
+                self.displayed = .unknown
+            }
+            return
+        }
+
+        generation &+= 1
+        pendingUnknownTask?.cancel()
+        pendingUnknownTask = nil
+        if displayed != state {
+            displayed = state
+        }
     }
 }

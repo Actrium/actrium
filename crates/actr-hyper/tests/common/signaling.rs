@@ -37,6 +37,18 @@ impl TestSignalingServer {
         self.controlled().relay_connection_count()
     }
 
+    pub fn relay_identity_requests(&self) -> u32 {
+        self.controlled().relay_identity_requests()
+    }
+
+    pub fn relay_sockets_opened(&self) -> u32 {
+        self.controlled().relay_sockets_opened()
+    }
+
+    pub fn resume_relay_enrollment(&self) {
+        self.controlled().resume_relay_enrollment()
+    }
+
     pub fn set_relay_discovery_enabled(&self, enabled: bool) {
         self.controlled().set_relay_discovery_enabled(enabled);
     }
@@ -51,6 +63,14 @@ impl TestSignalingServer {
 
     pub fn set_actr_channel_certificate_ttl(&self, seconds: u64) {
         self.controlled().set_actr_channel_certificate_ttl(seconds);
+    }
+
+    pub fn set_heartbeat_interval_secs(&self, seconds: u32) {
+        self.controlled().set_heartbeat_interval_secs(seconds);
+    }
+
+    pub fn warn_credential_expiring(&self, enabled: bool) {
+        self.controlled().warn_credential_expiring(enabled);
     }
 
     pub fn pause_relay_enrollment(&self) {

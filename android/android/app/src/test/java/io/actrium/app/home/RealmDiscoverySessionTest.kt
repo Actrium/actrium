@@ -31,10 +31,7 @@ class RealmDiscoverySessionTest {
     ) {
         val published: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
         val assuranceCalls: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
-        val bindingCandidates: MutableMap<String, List<RealmDiscoverySession.Candidate>> = mutableMapOf()
-        val bindingLookups: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val detailCalls: MutableList<List<String>> = Collections.synchronizedList(mutableListOf())
-        var bindingUnavailable = false
         var discoveryTabOpen = true
         var initialSourceTabId: String? = null
         var sources: List<RealmDiscoverySession.Source> = listOf(
@@ -53,13 +50,6 @@ class RealmDiscoverySessionTest {
                     serviceId = "2.${source.realm}",
                     kind = "rpc",
                     discoverCandidates = { actrType -> candidates[actrType].orEmpty() },
-                    discoverBinding = { actrType ->
-                        bindingLookups += actrType
-                        if (bindingUnavailable) {
-                            throw io.actrium.actr.ActrException.NotImplemented("no ASP binding")
-                        }
-                        bindingCandidates[actrType].orEmpty()
-                    },
                     applicationAssurance = { _, _, dependencyIds ->
                         assuranceCalls += dependencyIds
                         assurance
@@ -220,12 +210,6 @@ class RealmDiscoverySessionTest {
         // No selection: every declared edge is active. The Primary Service and
         // the unreachable branch stay outside the badge.
         assertEquals(listOf("search"), declared.badgeDependencies()?.map { it.reference })
-        // Indirect signed packages are inspected through the managed binding.
-        assertEquals(setOf("service", "front"), declared.directReferences())
-        assertEquals(
-            setOf("publisher/search@1.0.0", "publisher/idle@1.0.0", "publisher/other@1.0.0"),
-            declared.managedTypes(),
-        )
         // Deactivating the Service edge removes the whole downstream branch.
         assertEquals(
             emptyList<String>(),
@@ -259,7 +243,7 @@ class RealmDiscoverySessionTest {
     }
 
     @Test
-    fun `managed types prefer the binding lookup and fall back to candidates`() {
+    fun `indirect types use topology candidates with a Verifier`() {
         val searchType = "publisher/search@1.0.0"
         val base = source("tab-a", "binding-a")
         val managedSource = RealmDiscoverySession.Source(
@@ -286,7 +270,6 @@ class RealmDiscoverySessionTest {
             ),
         )
         harness.sources = listOf(managedSource, source("tab-b", "binding-b"))
-        harness.bindingCandidates[searchType] = listOf(RealmDiscoverySession.Candidate(0x77u, REALM))
 
         fun searchRow(): JSONObject {
             val snapshot = json(harness.handle("discoveryGraph", graphInput("binding-a", 7)))
@@ -301,18 +284,9 @@ class RealmDiscoverySessionTest {
             return (0 until ids.length()).map { ids.getString(it) }
         }
 
-        val managedRow = searchRow()
-        assertEquals(listOf("77.$REALM"), idsOf(managedRow))
-        assertTrue(managedRow.getBoolean("managedBinding"))
-        assertEquals(listOf(searchType), harness.bindingLookups)
-
-        // Only an explicit NotImplemented response permits ACL discovery.
-        harness.bindingLookups.clear()
-        harness.bindingUnavailable = true
-        val fallbackRow = searchRow()
-        assertEquals(listOf("55.$REALM"), idsOf(fallbackRow))
-        assertFalse(fallbackRow.getBoolean("managedBinding"))
-        assertEquals(listOf(searchType), harness.bindingLookups)
+        val search = searchRow()
+        assertEquals(listOf("55.$REALM"), idsOf(search))
+        assertFalse(search.getBoolean("managedBinding"))
     }
 
     @Test

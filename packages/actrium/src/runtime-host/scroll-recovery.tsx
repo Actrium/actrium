@@ -1,4 +1,6 @@
 import React from 'react';
+import { DiagramViewportContext, useDiagramScroll } from './diagram-viewport';
+import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
 import type {
   ScrollView as KeelScrollView,
   ScrollEvent,
@@ -70,6 +72,7 @@ export const RecoverableScrollView = React.forwardRef<
   React.ComponentRef<ScrollViewComponent>,
   RecoverableScrollViewProps
 >(({ onScroll, contentOffset, recoveryKey, testID, ...props }, ref) => {
+  const { locked, report: reportGesture } = useSelectionScroll();
   const recovery = React.useContext(ScrollRecoveryContext);
   const containerId = recoveryKey;
   const [initialOffset] = React.useState<ScrollOffset | undefined>(
@@ -103,16 +106,22 @@ export const RecoverableScrollView = React.forwardRef<
     onScroll?.(event);
   }, [onScroll]);
 
+  const { viewport, events } = useDiagramScroll(ref, { ...props, onScroll: handleScroll }, !props.horizontal);
   const HostScrollView = recovery?.scrollViewComponent;
   if (!HostScrollView) return null;
 
   return (
-    <HostScrollView
-      {...props}
-      ref={ref}
-      testID={testID}
-      contentOffset={initialOffset ?? contentOffset}
-      onScroll={handleScroll}
-    />
+    <SelectionScrollContext.Provider value={reportGesture}>
+      <DiagramViewportContext.Provider value={viewport}>
+        <HostScrollView
+          {...props}
+          scrollEnabled={locked ? false : props.scrollEnabled}
+          onScroll={handleScroll}
+          {...events}
+          testID={testID}
+          contentOffset={initialOffset ?? contentOffset}
+        />
+      </DiagramViewportContext.Provider>
+    </SelectionScrollContext.Provider>
   );
 });

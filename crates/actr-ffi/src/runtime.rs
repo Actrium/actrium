@@ -920,16 +920,23 @@ impl ActrRefWrapper {
         .await
     }
 
-    /// Read ACL-filtered candidates for an App Profile type from the host view.
+    /// Read topology instance IDs for the current App Profile.
     pub async fn discover_profile_candidates(
         &self,
         target_type: ActrType,
         count: u32,
+        profile_sequence: u64,
+        service_actr_id: ActrId,
     ) -> ActrResult<Vec<ActrId>> {
         let session = self.current_otel_session();
         scope_otel_session(session.as_ref(), async {
             self.inner
-                .discover_profile_candidates(&target_type.into(), count)
+                .discover_profile_candidates(
+                    &target_type.into(),
+                    count,
+                    profile_sequence,
+                    &service_actr_id.into(),
+                )
                 .await
                 .map(|ids| ids.into_iter().map(Into::into).collect())
                 .map_err(ActrError::from)

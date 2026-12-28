@@ -1118,7 +1118,7 @@ check_pattern_in_each_file \
   windows/src/MainForm.cs
 
 missing_permission_manager_symbols=()
-for permission_manager_symbol in HandlePermissionRequested MessageBox CoreWebView2PermissionState; do
+for permission_manager_symbol in HandlePermissionRequested TaskDialog 'DefaultButton = deny' CoreWebView2PermissionState; do
   if ! rg -q "$permission_manager_symbol" windows/src/BrowserPermissionManager.cs; then
     missing_permission_manager_symbols+=("$permission_manager_symbol")
   fi

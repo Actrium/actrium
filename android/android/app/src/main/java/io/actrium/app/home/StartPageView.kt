@@ -70,8 +70,9 @@ class StartPageView(context: Context) : FrameLayout(context) {
         }
         content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            // The bar now floats over the page, so the list keeps clear of it.
-            setPadding(dp(16), dp(8), dp(16), dp(96))
+            // The bar sits above the page, so the list keeps only its own
+            // bottom margin instead of clearing a floating bar.
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         scroll.addView(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))

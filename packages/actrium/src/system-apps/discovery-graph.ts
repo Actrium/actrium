@@ -177,7 +177,9 @@ const level = cardHeight + 76;
 
 // Keep packages in signed order within each layer. Back edges and shared
 // dependencies are routed outside the rows instead of duplicating a subtree.
-export function topologyLayout(packages: DiscoveredPackage[], connection?: DiscoveryConnection) {
+export function topologyLayout(allPackages: DiscoveredPackage[], connection?: DiscoveryConnection) {
+  // Missing active dependencies still count toward coverage, but have no node or wire.
+  const packages = allPackages.filter(item => item.role || item.instances.length);
   const links: Link[] = [];
   const byRef = new Map(packages.map(item => [item.reference, item]));
   const outgoing = new Map<string, Map<string, Link>>();

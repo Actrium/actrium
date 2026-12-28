@@ -246,6 +246,18 @@ impl Permissions {
                 .map_err(|_| denied("Invalid bound dependency type"))?;
             context.authorize_dependency(&kind)?;
         }
+        // Leave time for HostResult and the Guest's InvokeResult, as in ExternalGuest.
+        let scope = if operation == HostOperation::Call {
+            let remaining = scope.deadline().saturating_duration_since(Instant::now());
+            let margin =
+                (remaining / 4).clamp(Duration::from_millis(50), Duration::from_millis(500));
+            if remaining <= margin {
+                return Err(ActrError::TimedOut);
+            }
+            scope.child_at(scope.deadline() - margin)
+        } else {
+            scope
+        };
         let operation_deadline = if request.timeout_ms > 0 {
             Instant::now() + EGRESS_TIMEOUT.min(Duration::from_millis(request.timeout_ms as u64))
         } else {
@@ -703,8 +715,7 @@ package-sha256 = "source-digest"
         );
     }
 
-    #[test]
-    fn tell_requires_the_grant_for_the_requested_route_and_target() {
+    fn echo_dependency() -> (Permissions, InvocationContext, ActrId) {
         let mut settings = settings();
         let peer = ActrId {
             realm: "test@example.com".into(),
@@ -785,6 +796,65 @@ package-sha256 = "source-digest"
             caller_id: None,
             request_id: "test".into(),
         };
+        (permissions, invocation, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_call_leaves_time_for_the_guest_reply() {
+        use crate::lifecycle::session_state::{SessionSnapshot, SessionState};
+
+        let (permissions, invocation, peer) = echo_dependency();
+        let mut ctx = crate::test_support::runtime_context_with_host_transport(
+            invocation.self_id.clone(),
+            Arc::new(crate::transport::HostTransport::new()),
+        );
+        let session = SessionState::new(SessionSnapshot::empty_with_id(
+            invocation.self_id.clone(),
+            1,
+        ));
+        session.enter_rebinding().await;
+        ctx.session_state = Some(session);
+        ctx.context_generation = 1;
+        let streams = HttpsStreams::new(CancellationToken::new());
+        for budget in [1_000, 40] {
+            let start = Instant::now();
+            let scope = RequestScope::root_at(start + Duration::from_millis(budget));
+            ctx.scope = Some(scope.clone());
+            let request = HostRequest {
+                operation: HostOperation::Call as i32,
+                alias: "echo".into(),
+                route: "echo.Echo.Ping".into(),
+                target: Some(peer.clone()),
+                ..Default::default()
+            };
+            let result = permissions
+                .handle(
+                    request,
+                    ctx.clone(),
+                    invocation.clone(),
+                    scope.clone(),
+                    &streams,
+                )
+                .await;
+            assert!(matches!(result, Err(ActrError::TimedOut)), "{result:?}");
+            assert!(
+                scope.is_active(),
+                "host call consumed the entire {budget} ms budget"
+            );
+            if budget == 40 {
+                assert_eq!(Instant::now(), start);
+            } else {
+                assert!(start.elapsed() >= Duration::from_millis(750));
+                assert!(start.elapsed() < Duration::from_millis(800));
+            }
+        }
+    }
+
+    #[test]
+    fn tell_requires_the_grant_for_the_requested_route_and_target() {
+        let (permissions, invocation, peer) = echo_dependency();
+        let talk = "echo.Echo.Talk";
+        let ping = "echo.Echo.Ping";
         let request = |route: &str| HostRequest {
             alias: "echo".into(),
             route: route.into(),

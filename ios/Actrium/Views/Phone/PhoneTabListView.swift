@@ -891,12 +891,11 @@ struct PhoneBrowserView: View {
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
-        let toolbarInset = ActriumTheme.Metrics.iosControlHeight
-            + ActriumTheme.Metrics.iosControlBottomPadding
+        let toolbarInset = ActriumTheme.Metrics.iosTopToolbarInset
         return RuntimeSafeAreaInsets(
-            top: windowInsets.top,
+            top: windowInsets.top + toolbarInset,
             right: windowInsets.right,
-            bottom: windowInsets.bottom + toolbarInset,
+            bottom: windowInsets.bottom,
             left: windowInsets.left
         )
     }

@@ -13,4 +13,9 @@
     <string name="tab_overview_new_tab">New tab</string>
     <string name="tab_overview_done">Done</string>
     <string name="tab_overview_no_group">No Tab Group</string>
+    <string name="permission_capability_title">Allow \"%1$s\" to use %2$s?</string>
+    <string name="permission_capability_message">You can allow this for the current session or always.</string>
+    <string name="permission_allow_session">Allow This Session</string>
+    <string name="permission_always_allow">Always Allow</string>
+    <string name="permission_dont_allow">Don\'t Allow</string>
 </resources>

@@ -65,52 +65,23 @@ internal sealed partial class ActrRealmService
         var parts = Core.ParseActrType(actrType);
         var type = new ActrType(parts.publisher, parts.name, parts.version);
         var profile = plan.Realm.Profile;
-        var direct = profile.packages.Single(p => p.reference == profile.frontPackage)
-            .dependencies.Select(d => d.targetPackage).ToHashSet(StringComparer.Ordinal);
-        direct.Add(profile.frontPackage);
-        direct.Add(profile.primaryPackage);
-        var managed = profile.verifier is not null &&
-            profile.packages.Any(p => p.actrType == actrType && !direct.Contains(p.reference));
         try
         {
-            ActrId[] candidates;
-            if (managed)
-            {
-                try
-                {
-                    candidates = await reference.DiscoverProfileBinding(target, type)
-                        .WaitAsync(cancellation).ConfigureAwait(false);
-                }
-                catch (ActrException.NotImplemented)
-                {
-                    // Only an explicit non-ASP response permits ordinary ACL discovery.
-                    cancellation.ThrowIfCancellationRequested();
-                    managed = false;
-                    candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
-                        .WaitAsync(cancellation).ConfigureAwait(false);
-                }
-            }
-            else
-            {
-                candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
-                    .WaitAsync(cancellation).ConfigureAwait(false);
-            }
-            var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
+            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit, profile.sequence, target)
+                .WaitAsync(cancellation).ConfigureAwait(false);
+            var ids = candidates.Where(candidate => candidate.Realm == profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit,
-                ManagedBinding: managed);
+            return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
         }
         catch (ActrException.NotFound)
         {
             cancellation.ThrowIfCancellationRequested();
-            return new ActrDiscoveryInstances(actrType, [], ManagedBinding: managed);
+            return new ActrDiscoveryInstances(actrType, []);
         }
         catch (ActrException error)
         {
             cancellation.ThrowIfCancellationRequested();
-            var message = !managed ? error.Message : error is ActrException.PermissionDenied
-                ? "Managed binding inspection denied" : "Managed binding lookup unavailable";
-            return new ActrDiscoveryInstances(actrType, [], ErrorMessage: message, ManagedBinding: managed);
+            return new ActrDiscoveryInstances(actrType, [], ErrorMessage: error.Message);
         }
     }
 

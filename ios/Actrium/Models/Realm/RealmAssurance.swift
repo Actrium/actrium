@@ -97,8 +97,17 @@ final class RealmAssuranceMonitor {
             for await connected in changes {
                 guard let self, !Task.isCancelled else { return }
                 self.initialConnection?.cancel()
-                self.invalidate()
-                if connected { self.refresh() }
+                if connected {
+                    // Cancel any stale round/poll and re-query immediately without
+                    // blanking an already-resolved badge while the refresh is in flight.
+                    self.round?.cancel()
+                    self.round = nil
+                    self.poll?.cancel()
+                    self.poll = nil
+                    self.refresh()
+                } else {
+                    self.invalidate()
+                }
             }
         }
     }
@@ -133,15 +142,27 @@ final class RealmAssuranceMonitor {
 
     private func publish(_ result: RealmAssurance?, started: ContinuousClock.Instant) {
         round = nil
+        var pollDeadline = started + .seconds(10)
         if let result {
+            let now = UInt64(Date().timeIntervalSince1970 * 1000)
             updateBadge(result)
             guard result.application.unavailableCode != "VERIFIER_NOT_CONFIGURED" else { return }
+            if let next = result.nextExpiry(after: now) {
+                // Refresh slightly before the cached projection expires so the badge
+                // does not drop to `.unknown` in the gap before the next 10s poll.
+                let remainingMs = next > now ? next - now : 0
+                let leadMs = remainingMs > 2_000 ? remainingMs - 2_000 : max(remainingMs / 2, 100)
+                let expiryDeadline = ContinuousClock.now + .milliseconds(leadMs)
+                if expiryDeadline < pollDeadline {
+                    pollDeadline = expiryDeadline
+                }
+            }
         } else {
             expiry?.cancel()
             badge(.unknown)
         }
         poll = Task { [weak self] in
-            do { try await Task.sleep(until: started + .seconds(10), clock: .continuous) } catch { return }
+            do { try await Task.sleep(until: pollDeadline, clock: .continuous) } catch { return }
             self?.refresh()
         }
     }
