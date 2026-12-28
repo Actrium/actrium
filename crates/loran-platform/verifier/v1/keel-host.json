@@ -7,6 +7,9 @@
       "host:clipboard.write": true,
       "host:external-link.open": false,
       "host:file-export.save": true,
+      "host:file-storage.get": true,
+      "host:file-storage.remove": true,
+      "host:file-storage.save": true,
       "host:file-import.openPreview": true,
       "host:file-import.pick": true,
       "host:file-import.read": true,
@@ -58,6 +61,11 @@
       ],
       "host:external-link": [
         "host:external-link.open"
+      ],
+      "host:file-storage": [
+        "host:file-storage.get",
+        "host:file-storage.remove",
+        "host:file-storage.save"
       ],
       "host:file-export": [
         "host:file-export.save"

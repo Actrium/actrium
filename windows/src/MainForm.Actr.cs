@@ -67,6 +67,7 @@ internal sealed partial class MainForm
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
                 () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, permissions);
+            if (storage is not null) storage.RegisterPreview = windowsHost.FileReferences.RegisterStored;
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>

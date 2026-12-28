@@ -281,6 +281,18 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     name: 'host:file-import.thumbnail', audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
+  'host:file-storage.get': {
+    name: 'host:file-storage.get', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-storage.remove': {
+    name: 'host:file-storage.remove', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-storage.save': {
+    name: 'host:file-storage.save', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
   'host:file-export.save': {
     name: 'host:file-export.save',
     audience: 'third_party',

@@ -3,13 +3,16 @@
   "host_catalogs": [
     {
       "workload_profile": "keel.guest/1",
-      "catalog_digest": "ff6b17083c9530da5dcfc242d935064563972e0271009603e354d7054d3eb3db",
+      "catalog_digest": "81e2051b470f4c3f248f54c14dd6b4273f7483bcc3bef2d5256337db2810cd73",
       "capability_classes": {
         "host:assets.read": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:camera.capturePhoto": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:clipboard.write": "POSSIBLE_EGRESS",
         "host:external-link.open": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:file-export.save": "POSSIBLE_EGRESS",
+        "host:file-storage.get": "NO_EGRESS",
+        "host:file-storage.remove": "NO_EGRESS",
+        "host:file-storage.save": "POSSIBLE_EGRESS",
         "host:file-import.openPreview": "POSSIBLE_EGRESS",
         "host:file-import.pick": "NO_EGRESS",
         "host:file-import.read": "NO_EGRESS",
@@ -46,13 +49,16 @@
     },
     {
       "workload_profile": "keel.guest/1",
-      "catalog_digest": "0f8ed7873f55d6642ac09c01aaf0c92f138c7e6ad5a5972fe5301c1f88ea9478",
+      "catalog_digest": "ffdc8f56da657b0ada789b6d4fcb4ad3491433bc0ed780ccff3b8b038bb1854f",
       "capability_classes": {
         "host:assets.read": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:camera.capturePhoto": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:clipboard.write": "POSSIBLE_EGRESS",
         "host:external-link.open": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:file-export.save": "POSSIBLE_EGRESS",
+        "host:file-storage.get": "NO_EGRESS",
+        "host:file-storage.remove": "NO_EGRESS",
+        "host:file-storage.save": "POSSIBLE_EGRESS",
         "host:file-import.openPreview": "POSSIBLE_EGRESS",
         "host:file-import.pick": "NO_EGRESS",
         "host:file-import.read": "NO_EGRESS",

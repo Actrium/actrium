@@ -15,6 +15,7 @@ pub mod browser_data;
 pub mod c_api;
 pub mod domain;
 mod ffi;
+mod guest_files;
 mod guest_local_storage;
 pub mod persistence;
 mod publisher_storage;
@@ -24,6 +25,7 @@ pub mod session;
 pub mod speech;
 
 pub use ffi::*;
+pub use guest_files::GuestFileError;
 pub use guest_local_storage::{
     GuestLocalStorage, GuestLocalStorageDeadline, GuestLocalStorageError, GuestLocalStorageItem,
     GuestLocalStorageMutation,
