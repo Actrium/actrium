@@ -1319,6 +1319,57 @@ struct OtlpHttpClient {
     enforce_public_destination: bool,
 }
 
+/// Strip all host/environment headers from Profile-selected OTLP HTTP exports.
+///
+/// `opentelemetry-otlp` merges `OTEL_EXPORTER_OTLP_HEADERS` and signal-specific
+/// `OTEL_EXPORTER_OTLP_*_HEADERS` into outgoing requests even when a custom
+/// `HttpClient` is supplied. Profile-selected collectors must not receive the
+/// host's collector credentials, so retain only static transport framing
+/// headers (`content-type` and optional `content-encoding`).
+#[cfg(feature = "opentelemetry")]
+fn sanitize_profile_http_headers(headers: &mut reqwest::header::HeaderMap) {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| match v {
+            "application/x-protobuf" => Some(reqwest::header::HeaderValue::from_static(
+                "application/x-protobuf",
+            )),
+            "application/json" => Some(reqwest::header::HeaderValue::from_static(
+                "application/json",
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| reqwest::header::HeaderValue::from_static("application/x-protobuf"));
+    let content_encoding = headers
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| match v {
+            "gzip" => Some(reqwest::header::HeaderValue::from_static("gzip")),
+            "zstd" => Some(reqwest::header::HeaderValue::from_static("zstd")),
+            _ => None,
+        });
+    headers.clear();
+    headers.insert(reqwest::header::CONTENT_TYPE, content_type);
+    if let Some(encoding) = content_encoding {
+        headers.insert(reqwest::header::CONTENT_ENCODING, encoding);
+    }
+}
+
+/// Strip all host/environment gRPC metadata from Profile-selected OTLP gRPC exports.
+///
+/// `opentelemetry-otlp`'s `TonicExporterBuilder` invokes custom interceptors as
+/// `interceptor.call(add_metadata(req)?)`, so clearing `req.metadata_mut()` here
+/// runs *after* `add_metadata` has merged `OTEL_EXPORTER_OTLP_HEADERS` /
+/// `OTEL_EXPORTER_OTLP_*_HEADERS` and removes all host metadata before dispatch.
+#[cfg(feature = "opentelemetry")]
+fn strip_profile_tonic_metadata(
+    mut req: tonic::Request<()>,
+) -> std::result::Result<tonic::Request<()>, tonic::Status> {
+    *req.metadata_mut() = tonic::metadata::MetadataMap::new();
+    Ok(req)
+}
+
 #[cfg(feature = "opentelemetry")]
 #[async_trait::async_trait]
 impl HttpClient for OtlpHttpClient {
@@ -1340,9 +1391,10 @@ impl HttpClient for OtlpHttpClient {
         self.runtime
             .handle()
             .spawn(async move {
-                let request: reqwest::Request = request.try_into()?;
+                let mut request: reqwest::Request = request.try_into()?;
                 if enforce_public_destination {
                     validate_public_reqwest_url(request.url())?;
+                    sanitize_profile_http_headers(request.headers_mut());
                 }
                 let response = client.execute(request).await?;
                 if enforce_public_destination && response.status().is_redirection() {
@@ -1370,19 +1422,11 @@ impl HttpClient for OtlpHttpClient {
 /// Build an OTLP HTTP client using `actr-hyper`'s `reqwest::Client` (which ships
 /// with both native and webpki roots) plus an optional custom CA certificate.
 #[cfg(feature = "opentelemetry")]
-fn build_http_client(config: &ObservabilityConfig) -> ActrResult<OtlpHttpClient> {
-    build_http_client_inner(
-        config,
-        #[cfg(test)]
-        None,
-    )
-}
-
-#[cfg(feature = "opentelemetry")]
 fn build_http_client_inner(
     config: &ObservabilityConfig,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<OtlpHttpClient> {
+    crate::wire::ensure_tls_provider();
     validate_exporter_config(config)?;
     let mut builder = reqwest::Client::builder();
     if config.enforce_public_destination {
@@ -1435,6 +1479,7 @@ fn build_public_tonic_channel(
     base_url: &str,
     #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
 ) -> ActrResult<tonic::transport::Channel> {
+    crate::wire::ensure_tls_provider();
     if !base_url.starts_with("https://") {
         return Err(actr_protocol::ActrError::InvalidArgument(format!(
             "Profile-provided OTLP gRPC endpoint '{base_url}' must use https://"
@@ -1544,19 +1589,23 @@ fn build_public_tonic_channel(
 }
 
 #[cfg(feature = "opentelemetry")]
-fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+fn build_span_exporter_inner(
+    config: &ObservabilityConfig,
+    #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::SpanExporter> {
     validate_exporter_config(config)?;
     let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
-    let exporter = match resolved.transport {
+    match resolved.transport {
         OtlpTransport::Grpc if config.enforce_public_destination => {
             let channel = build_public_tonic_channel(
                 &resolved.base_url,
                 #[cfg(test)]
-                None,
+                test_options,
             )?;
             opentelemetry_otlp::SpanExporter::builder()
                 .with_tonic()
                 .with_channel(channel)
+                .with_interceptor(strip_profile_tonic_metadata)
                 .build()
         }
         OtlpTransport::Grpc => {
@@ -1571,16 +1620,150 @@ fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkT
             builder.build()
         }
         OtlpTransport::Http => {
-            let client = build_http_client(config)?;
+            let client = build_http_client_inner(
+                config,
+                #[cfg(test)]
+                test_options,
+            )?;
             let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/traces");
-            opentelemetry_otlp::SpanExporter::builder()
+            let builder = opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
                 .with_http_client(client)
-                .with_endpoint(endpoint)
-                .build()
+                .with_endpoint(endpoint);
+            let builder = if config.enforce_public_destination {
+                builder
+                    .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+                    .with_timeout(std::time::Duration::from_secs(10))
+            } else {
+                builder
+            };
+            builder.build()
         }
     }
-    .map_err(|e| actr_protocol::ActrError::Internal(format!("OTLP exporter build failed: {e}")))?;
+    .map_err(|e| actr_protocol::ActrError::Internal(format!("OTLP exporter build failed: {e}")))
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_log_exporter_inner(
+    config: &ObservabilityConfig,
+    #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::LogExporter> {
+    validate_exporter_config(config)?;
+    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
+    match resolved.transport {
+        OtlpTransport::Grpc if config.enforce_public_destination => {
+            let channel = build_public_tonic_channel(
+                &resolved.base_url,
+                #[cfg(test)]
+                test_options,
+            )?;
+            opentelemetry_otlp::LogExporter::builder()
+                .with_tonic()
+                .with_channel(channel)
+                .with_interceptor(strip_profile_tonic_metadata)
+                .build()
+        }
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &resolved.base_url)?;
+            let builder = opentelemetry_otlp::LogExporter::builder()
+                .with_tonic()
+                .with_endpoint(&resolved.base_url);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client_inner(
+                config,
+                #[cfg(test)]
+                test_options,
+            )?;
+            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/logs");
+            let builder = opentelemetry_otlp::LogExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(endpoint);
+            let builder = if config.enforce_public_destination {
+                builder
+                    .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+                    .with_timeout(std::time::Duration::from_secs(10))
+            } else {
+                builder
+            };
+            builder.build()
+        }
+    }
+    .map_err(|e| {
+        actr_protocol::ActrError::Internal(format!("OTLP logs exporter build failed: {e}"))
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_metric_exporter_inner(
+    config: &ObservabilityConfig,
+    #[cfg(test)] test_options: Option<&TestPublicClientOptions>,
+) -> ActrResult<opentelemetry_otlp::MetricExporter> {
+    validate_exporter_config(config)?;
+    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
+    match resolved.transport {
+        OtlpTransport::Grpc if config.enforce_public_destination => {
+            let channel = build_public_tonic_channel(
+                &resolved.base_url,
+                #[cfg(test)]
+                test_options,
+            )?;
+            opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_channel(channel)
+                .with_interceptor(strip_profile_tonic_metadata)
+                .build()
+        }
+        OtlpTransport::Grpc => {
+            let tls = build_tls_config(config, &resolved.base_url)?;
+            let builder = opentelemetry_otlp::MetricExporter::builder()
+                .with_tonic()
+                .with_endpoint(&resolved.base_url);
+            let builder = match tls {
+                Some(tls) => builder.with_tls_config(tls),
+                None => builder,
+            };
+            builder.build()
+        }
+        OtlpTransport::Http => {
+            let client = build_http_client_inner(
+                config,
+                #[cfg(test)]
+                test_options,
+            )?;
+            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/metrics");
+            let builder = opentelemetry_otlp::MetricExporter::builder()
+                .with_http()
+                .with_http_client(client)
+                .with_endpoint(endpoint);
+            let builder = if config.enforce_public_destination {
+                builder
+                    .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+                    .with_timeout(std::time::Duration::from_secs(10))
+            } else {
+                builder
+            };
+            builder.build()
+        }
+    }
+    .map_err(|e| {
+        actr_protocol::ActrError::Internal(format!("OTLP metrics exporter build failed: {e}"))
+    })
+}
+
+#[cfg(feature = "opentelemetry")]
+fn build_otel_provider_isolated(config: &ObservabilityConfig) -> ActrResult<SdkTracerProvider> {
+    let exporter = build_span_exporter_inner(
+        config,
+        #[cfg(test)]
+        None,
+    )?;
 
     let resource = Resource::builder()
         .with_service_name(config.tracing_service_name.clone())
@@ -1607,44 +1790,11 @@ fn build_otel_provider(config: &ObservabilityConfig) -> ActrResult<SdkTracerProv
 /// can correlate logs with spans.
 #[cfg(feature = "opentelemetry")]
 fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProvider> {
-    validate_exporter_config(config)?;
-    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
-    let exporter = match resolved.transport {
-        OtlpTransport::Grpc if config.enforce_public_destination => {
-            let channel = build_public_tonic_channel(
-                &resolved.base_url,
-                #[cfg(test)]
-                None,
-            )?;
-            opentelemetry_otlp::LogExporter::builder()
-                .with_tonic()
-                .with_channel(channel)
-                .build()
-        }
-        OtlpTransport::Grpc => {
-            let tls = build_tls_config(config, &resolved.base_url)?;
-            let builder = opentelemetry_otlp::LogExporter::builder()
-                .with_tonic()
-                .with_endpoint(&resolved.base_url);
-            let builder = match tls {
-                Some(tls) => builder.with_tls_config(tls),
-                None => builder,
-            };
-            builder.build()
-        }
-        OtlpTransport::Http => {
-            let client = build_http_client(config)?;
-            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/logs");
-            opentelemetry_otlp::LogExporter::builder()
-                .with_http()
-                .with_http_client(client)
-                .with_endpoint(endpoint)
-                .build()
-        }
-    }
-    .map_err(|e| {
-        actr_protocol::ActrError::Internal(format!("OTLP logs exporter build failed: {e}"))
-    })?;
+    let exporter = build_log_exporter_inner(
+        config,
+        #[cfg(test)]
+        None,
+    )?;
 
     let resource = Resource::builder()
         .with_service_name(config.tracing_service_name.clone())
@@ -1663,44 +1813,11 @@ fn build_logs_provider(config: &ObservabilityConfig) -> ActrResult<SdkLoggerProv
 /// OTLP endpoint (`/v1/metrics` for HTTP, or gRPC) with matching `service.name`.
 #[cfg(feature = "opentelemetry")]
 fn build_meter_provider(config: &ObservabilityConfig) -> ActrResult<SdkMeterProvider> {
-    validate_exporter_config(config)?;
-    let resolved = resolve_otlp_endpoint(&config.tracing_endpoint, config.ca_cert_path.is_some());
-    let exporter = match resolved.transport {
-        OtlpTransport::Grpc if config.enforce_public_destination => {
-            let channel = build_public_tonic_channel(
-                &resolved.base_url,
-                #[cfg(test)]
-                None,
-            )?;
-            opentelemetry_otlp::MetricExporter::builder()
-                .with_tonic()
-                .with_channel(channel)
-                .build()
-        }
-        OtlpTransport::Grpc => {
-            let tls = build_tls_config(config, &resolved.base_url)?;
-            let builder = opentelemetry_otlp::MetricExporter::builder()
-                .with_tonic()
-                .with_endpoint(&resolved.base_url);
-            let builder = match tls {
-                Some(tls) => builder.with_tls_config(tls),
-                None => builder,
-            };
-            builder.build()
-        }
-        OtlpTransport::Http => {
-            let client = build_http_client(config)?;
-            let endpoint = http_signal_endpoint(&resolved.base_url, "/v1/metrics");
-            opentelemetry_otlp::MetricExporter::builder()
-                .with_http()
-                .with_http_client(client)
-                .with_endpoint(endpoint)
-                .build()
-        }
-    }
-    .map_err(|e| {
-        actr_protocol::ActrError::Internal(format!("OTLP metrics exporter build failed: {e}"))
-    })?;
+    let exporter = build_metric_exporter_inner(
+        config,
+        #[cfg(test)]
+        None,
+    )?;
 
     let resource = Resource::builder()
         .with_service_name(config.tracing_service_name.clone())

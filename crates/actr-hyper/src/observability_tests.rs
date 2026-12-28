@@ -741,6 +741,8 @@ fn two_running_nodes_propagate_otel_scope_across_guest_receive_and_mailbox_loops
     let dispatch = tracing::Dispatch::new(subscriber);
     let worker_dispatch = dispatch.clone();
 
+    crate::wire::ensure_tls_provider();
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -1342,6 +1344,8 @@ fn concurrent_wait_for_shutdown_waiters_preserve_final_task_telemetry_and_return
         .with(ScopedLogsRouterLayer);
     let dispatch = tracing::Dispatch::new(subscriber);
     let worker_dispatch = dispatch.clone();
+
+    crate::wire::ensure_tls_provider();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
@@ -2206,6 +2210,8 @@ fn session_rpcs_propagate_shared_trace_and_parent_hierarchy_across_client_primar
     let dispatch = tracing::Dispatch::new(subscriber);
     let worker_dispatch = dispatch.clone();
 
+    crate::wire::ensure_tls_provider();
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
         .enable_all()
@@ -2704,5 +2710,626 @@ fn session_rpcs_propagate_shared_trace_and_parent_hierarchy_across_client_primar
                 "dependency mailbox_receive must descend from primary_service.dispatch for direct-tell"
             );
         });
+    });
+}
+
+#[cfg(all(feature = "opentelemetry", feature = "test-utils"))]
+#[test]
+fn profile_exporters_strip_host_otlp_headers_across_http_and_grpc_while_preserving_operator_config()
+{
+    const MODE_VAR: &str = "ACTR_TEST_OTLP_HEADER_ISOLATION_MODE";
+    const TEST_FILTER: &str = "observability::tests::profile_exporters_strip_host_otlp_headers_across_http_and_grpc_while_preserving_operator_config";
+
+    let Some(mode) = std::env::var(MODE_VAR).ok() else {
+        // Run in isolated child processes so setting `OTEL_EXPORTER_OTLP_*_HEADERS`
+        // never mutates the parent test runner's process-wide environment or races
+        // with sibling tests.
+        let exe = std::env::current_exe().expect("locate current test executable");
+        for child_mode in ["global_only", "global_and_signal"] {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args([TEST_FILTER, "--exact", "--nocapture"])
+                .env(MODE_VAR, child_mode)
+                .env(
+                    "OTEL_EXPORTER_OTLP_HEADERS",
+                    "authorization=Bearer dummy-global-collector-a,x-host-global=global-collector-a,x-binary-meta-bin=YWJj,user-agent=host-ua-collector-a",
+                );
+            for cleared in [
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+                "OTEL_EXPORTER_OTLP_COMPRESSION",
+                "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+                "OTEL_EXPORTER_OTLP_LOGS_COMPRESSION",
+                "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
+                "OTEL_EXPORTER_OTLP_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            ] {
+                cmd.env_remove(cleared);
+            }
+            if child_mode == "global_and_signal" {
+                cmd.env(
+                    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                    "authorization=Bearer dummy-traces-collector-a,x-host-traces=traces-collector-a",
+                )
+                .env(
+                    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                    "authorization=Bearer dummy-logs-collector-a,x-host-logs=logs-collector-a",
+                )
+                .env(
+                    "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+                    "authorization=Bearer dummy-metrics-collector-a,x-host-metrics=metrics-collector-a",
+                );
+            }
+            let output = cmd.output().expect("spawn isolated OTLP header child test");
+            assert!(
+                output.status.success(),
+                "isolated OTLP header child ({child_mode}) failed (status={}):\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    };
+
+    use bytes::Buf as _;
+    use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _, Severity};
+    use opentelemetry::metrics::MeterProvider as _;
+    use opentelemetry::trace::Tracer as _;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Clone, Default)]
+    struct RawEmptyGrpcCodec;
+
+    #[derive(Default)]
+    struct RawEmptyEncoder;
+
+    impl tonic::codec::Encoder for RawEmptyEncoder {
+        type Item = ();
+        type Error = tonic::Status;
+
+        fn encode(
+            &mut self,
+            _item: Self::Item,
+            _dst: &mut tonic::codec::EncodeBuf<'_>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RawEmptyDecoder;
+
+    impl tonic::codec::Decoder for RawEmptyDecoder {
+        type Item = ();
+        type Error = tonic::Status;
+
+        fn decode(
+            &mut self,
+            src: &mut tonic::codec::DecodeBuf<'_>,
+        ) -> Result<Option<Self::Item>, Self::Error> {
+            let remaining = src.remaining();
+            src.advance(remaining);
+            Ok(Some(()))
+        }
+    }
+
+    impl tonic::codec::Codec for RawEmptyGrpcCodec {
+        type Encode = ();
+        type Decode = ();
+        type Encoder = RawEmptyEncoder;
+        type Decoder = RawEmptyDecoder;
+
+        fn encoder(&mut self) -> Self::Encoder {
+            RawEmptyEncoder
+        }
+
+        fn decoder(&mut self) -> Self::Decoder {
+            RawEmptyDecoder
+        }
+    }
+
+    struct EmptyUnarySvc;
+
+    impl tonic::server::UnaryService<()> for EmptyUnarySvc {
+        type Response = ();
+        type Future = std::pin::Pin<
+            Box<dyn Future<Output = Result<tonic::Response<()>, tonic::Status>> + Send>,
+        >;
+
+        fn call(&mut self, _request: tonic::Request<()>) -> Self::Future {
+            Box::pin(async { Ok(tonic::Response::new(())) })
+        }
+    }
+
+    type CapturedRequests = Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>;
+
+    fn export_all_three_signals(
+        config: &ObservabilityConfig,
+        test_options: Option<&TestPublicClientOptions>,
+    ) {
+        let log_exporter =
+            build_log_exporter_inner(config, test_options).expect("build OTLP log exporter");
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_simple_exporter(log_exporter)
+            .build();
+        {
+            let logger = logger_provider.logger("header-isolation-test");
+            let mut record = logger.create_log_record();
+            record.set_severity_number(Severity::Info);
+            record.set_body("header-isolation-log".into());
+            logger.emit(record);
+        }
+        logger_provider
+            .shutdown()
+            .expect("flush and shut down OTLP log provider");
+
+        let span_exporter =
+            build_span_exporter_inner(config, test_options).expect("build OTLP span exporter");
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_simple_exporter(span_exporter)
+            .build();
+        {
+            let tracer = tracer_provider.tracer("header-isolation-test");
+            let mut span = tracer.start("header-isolation-span");
+            opentelemetry::trace::Span::end(&mut span);
+        }
+        tracer_provider
+            .shutdown()
+            .expect("flush and shut down OTLP tracer provider");
+
+        let metric_exporter =
+            build_metric_exporter_inner(config, test_options).expect("build OTLP metric exporter");
+        let reader = opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter).build();
+        let meter_provider = SdkMeterProvider::builder().with_reader(reader).build();
+        let counter = meter_provider
+            .meter("header-isolation-test")
+            .u64_counter("header_isolation_counter")
+            .build();
+        counter.add(1, &[]);
+        meter_provider
+            .force_flush()
+            .expect("force_flush OTLP meter provider");
+        meter_provider
+            .shutdown()
+            .expect("shut down OTLP meter provider");
+    }
+
+    fn assert_no_host_headers_leaked(
+        captured: &[(String, BTreeMap<String, String>)],
+        expected_paths: &[&str],
+        transport_label: &str,
+    ) {
+        for expected in expected_paths {
+            assert!(
+                captured.iter().any(|(path, _)| path == expected),
+                "Profile {transport_label} collector did not receive expected signal path {expected}; got {:?}",
+                captured.iter().map(|(p, _)| p).collect::<Vec<_>>()
+            );
+        }
+        for (path, headers) in captured {
+            for forbidden_key in [
+                "authorization",
+                "x-host-global",
+                "x-binary-meta-bin",
+                "x-host-traces",
+                "x-host-logs",
+                "x-host-metrics",
+            ] {
+                assert!(
+                    !headers.contains_key(forbidden_key),
+                    "Profile {transport_label} request to {path} leaked host header '{forbidden_key}'"
+                );
+            }
+            if let Some(ua) = headers.get("user-agent") {
+                assert!(
+                    !ua.contains("host-ua-collector-a"),
+                    "Profile {transport_label} request to {path} leaked host user-agent override"
+                );
+            }
+        }
+    }
+
+    fn assert_operator_headers_preserved(
+        captured: &[(String, BTreeMap<String, String>)],
+        mode: &str,
+        traces_path: &str,
+        logs_path: &str,
+        metrics_path: &str,
+        transport_label: &str,
+    ) {
+        let find_headers = |target_path: &str| -> &BTreeMap<String, String> {
+            &captured
+                .iter()
+                .find(|(path, _)| path == target_path)
+                .unwrap_or_else(|| {
+                    panic!("operator {transport_label} collector missing path {target_path}")
+                })
+                .1
+        };
+        let traces_hdrs = find_headers(traces_path);
+        let logs_hdrs = find_headers(logs_path);
+        let metrics_hdrs = find_headers(metrics_path);
+
+        if mode == "global_only" {
+            for hdrs in [traces_hdrs, logs_hdrs, metrics_hdrs] {
+                assert_eq!(
+                    hdrs.get("authorization").map(String::as_str),
+                    Some("Bearer dummy-global-collector-a"),
+                    "operator {transport_label} must preserve global authorization header"
+                );
+                assert_eq!(
+                    hdrs.get("x-host-global").map(String::as_str),
+                    Some("global-collector-a"),
+                    "operator {transport_label} must preserve global custom header"
+                );
+            }
+        } else {
+            assert_eq!(
+                traces_hdrs.get("authorization").map(String::as_str),
+                Some("Bearer dummy-traces-collector-a"),
+                "operator {transport_label} traces must preserve signal-specific authorization"
+            );
+            assert_eq!(
+                traces_hdrs.get("x-host-traces").map(String::as_str),
+                Some("traces-collector-a")
+            );
+            assert_eq!(
+                logs_hdrs.get("authorization").map(String::as_str),
+                Some("Bearer dummy-logs-collector-a"),
+                "operator {transport_label} logs must preserve signal-specific authorization"
+            );
+            assert_eq!(
+                logs_hdrs.get("x-host-logs").map(String::as_str),
+                Some("logs-collector-a")
+            );
+            assert_eq!(
+                metrics_hdrs.get("authorization").map(String::as_str),
+                Some("Bearer dummy-metrics-collector-a"),
+                "operator {transport_label} metrics must preserve signal-specific authorization"
+            );
+            assert_eq!(
+                metrics_hdrs.get("x-host-metrics").map(String::as_str),
+                Some("metrics-collector-a")
+            );
+        }
+    }
+
+    crate::wire::ensure_tls_provider();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async move {
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["collector.otel.example.test".to_string()])
+                .expect("generate self-signed test cert");
+        let cert_pem = certified.cert.pem().into_bytes();
+        let key_pem = certified.signing_key.serialize_pem().into_bytes();
+        let cert_der = rustls_pki_types::CertificateDer::from(certified.cert.der().to_vec());
+        let key_der =
+            rustls_pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+
+        // 1. Profile OTLP/HTTP collector (TLS, `enforce_public_destination = true`)
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let http_tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        let http_tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(http_tls_cfg));
+        let profile_http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile_http_addr = profile_http_listener.local_addr().unwrap();
+        let profile_http_captured: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        let profile_http_captured_srv = Arc::clone(&profile_http_captured);
+        let profile_http_srv = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = profile_http_listener.accept().await else {
+                    break;
+                };
+                let acceptor = http_tls_acceptor.clone();
+                let captured = Arc::clone(&profile_http_captured_srv);
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut raw = Vec::with_capacity(4096);
+                    let mut chunk = [0u8; 2048];
+                    let header_end = loop {
+                        let Ok(n) = tls.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]);
+                    let mut path = String::new();
+                    let mut headers = BTreeMap::new();
+                    let mut content_len = 0usize;
+                    for (idx, line) in head.lines().enumerate() {
+                        if idx == 0 {
+                            if let Some(p) = line.split_whitespace().nth(1) {
+                                path = p.to_string();
+                            }
+                        } else if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim().to_ascii_lowercase();
+                            let val = v.trim().to_string();
+                            if key == "content-length" {
+                                content_len = val.parse().unwrap_or(0);
+                            }
+                            headers.insert(key, val);
+                        }
+                    }
+                    while raw.len() < header_end + content_len {
+                        let Ok(n) = tls.read(&mut chunk).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                    }
+                    captured.lock().unwrap().push((path, headers));
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let profile_http_opts = TestPublicClientOptions {
+            dns_override: Some(Arc::new(move |host, _port| {
+                assert_eq!(host, "collector.otel.example.test");
+                Ok(vec![profile_http_addr])
+            })),
+            allowed_fixture: Some(("collector.otel.example.test".to_string(), profile_http_addr)),
+            extra_root_pem: Some(cert_pem.clone()),
+        };
+        let profile_http_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            logs_enabled: true,
+            tracing_endpoint: format!(
+                "otlp+https://collector.otel.example.test:{}",
+                profile_http_addr.port()
+            ),
+            enforce_public_destination: true,
+            ..cfg()
+        };
+        export_all_three_signals(&profile_http_cfg, Some(&profile_http_opts));
+        profile_http_srv.abort();
+        {
+            let captured = profile_http_captured.lock().unwrap();
+            assert_no_host_headers_leaked(
+                &captured,
+                &["/v1/logs", "/v1/traces", "/v1/metrics"],
+                "HTTP",
+            );
+            for (_, hdrs) in captured.iter() {
+                assert_eq!(
+                    hdrs.get("content-type").map(String::as_str),
+                    Some("application/x-protobuf")
+                );
+            }
+        }
+
+        // 2. Profile OTLP/gRPC collector (TLS HTTP/2, `enforce_public_destination = true`)
+        let make_grpc_router = |captured: CapturedRequests| {
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    let path = req.uri().path().to_string();
+                    let mut headers = BTreeMap::new();
+                    for (k, v) in req.headers() {
+                        headers.insert(
+                            k.as_str().to_ascii_lowercase(),
+                            String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                        );
+                    }
+                    captured.lock().unwrap().push((path, headers));
+                    let mut grpc = tonic::server::Grpc::new(RawEmptyGrpcCodec);
+                    grpc.unary(EmptyUnarySvc, req).await
+                }
+            })
+        };
+
+        let profile_grpc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile_grpc_addr = profile_grpc_listener.local_addr().unwrap();
+        let profile_grpc_captured: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        let (profile_grpc_stop_tx, profile_grpc_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let profile_grpc_router = make_grpc_router(Arc::clone(&profile_grpc_captured));
+        let server_identity = tonic::transport::Identity::from_pem(&cert_pem, &key_pem);
+        let profile_grpc_srv = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .tls_config(tonic::transport::ServerTlsConfig::new().identity(server_identity))
+                .expect("configure test gRPC TLS server")
+                .add_routes(tonic::service::Routes::from(profile_grpc_router))
+                .serve_with_incoming_shutdown(
+                    tokio_stream::wrappers::TcpListenerStream::new(profile_grpc_listener),
+                    async {
+                        let _ = profile_grpc_stop_rx.await;
+                    },
+                )
+                .await
+                .expect("run test gRPC TLS server");
+        });
+
+        let profile_grpc_opts = TestPublicClientOptions {
+            dns_override: Some(Arc::new(move |host, _port| {
+                assert_eq!(host, "collector.otel.example.test");
+                Ok(vec![profile_grpc_addr])
+            })),
+            allowed_fixture: Some(("collector.otel.example.test".to_string(), profile_grpc_addr)),
+            extra_root_pem: Some(cert_pem),
+        };
+        let profile_grpc_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            logs_enabled: true,
+            tracing_endpoint: format!(
+                "https://collector.otel.example.test:{}",
+                profile_grpc_addr.port()
+            ),
+            enforce_public_destination: true,
+            ..cfg()
+        };
+        export_all_three_signals(&profile_grpc_cfg, Some(&profile_grpc_opts));
+        let _ = profile_grpc_stop_tx.send(());
+        let _ = profile_grpc_srv.await;
+        {
+            let captured = profile_grpc_captured.lock().unwrap();
+            assert_no_host_headers_leaked(
+                &captured,
+                &[
+                    "/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+                    "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+                    "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+                ],
+                "gRPC",
+            );
+        }
+
+        // 3. Standalone operator OTLP/HTTP (`enforce_public_destination = false`)
+        // preserves global / signal-specific host headers.
+        let operator_http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let operator_http_addr = operator_http_listener.local_addr().unwrap();
+        let operator_http_captured: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        let operator_http_captured_srv = Arc::clone(&operator_http_captured);
+        let operator_http_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = operator_http_listener.accept().await else {
+                    break;
+                };
+                let captured = Arc::clone(&operator_http_captured_srv);
+                tokio::spawn(async move {
+                    let mut raw = Vec::with_capacity(4096);
+                    let mut chunk = [0u8; 2048];
+                    let header_end = loop {
+                        let Ok(n) = tcp.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]);
+                    let mut path = String::new();
+                    let mut headers = BTreeMap::new();
+                    let mut content_len = 0usize;
+                    for (idx, line) in head.lines().enumerate() {
+                        if idx == 0 {
+                            if let Some(p) = line.split_whitespace().nth(1) {
+                                path = p.to_string();
+                            }
+                        } else if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim().to_ascii_lowercase();
+                            let val = v.trim().to_string();
+                            if key == "content-length" {
+                                content_len = val.parse().unwrap_or(0);
+                            }
+                            headers.insert(key, val);
+                        }
+                    }
+                    while raw.len() < header_end + content_len {
+                        let Ok(n) = tcp.read(&mut chunk).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                    }
+                    captured.lock().unwrap().push((path, headers));
+                    let _ = tcp
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        let operator_http_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            logs_enabled: true,
+            tracing_endpoint: format!("otlp+http://127.0.0.1:{}", operator_http_addr.port()),
+            enforce_public_destination: false,
+            ..cfg()
+        };
+        export_all_three_signals(&operator_http_cfg, None);
+        operator_http_srv.abort();
+        {
+            let captured = operator_http_captured.lock().unwrap();
+            assert_operator_headers_preserved(
+                &captured,
+                &mode,
+                "/v1/traces",
+                "/v1/logs",
+                "/v1/metrics",
+                "HTTP",
+            );
+        }
+
+        // 4. Standalone operator OTLP/gRPC (`enforce_public_destination = false`)
+        // preserves global / signal-specific host metadata headers.
+        let operator_grpc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let operator_grpc_addr = operator_grpc_listener.local_addr().unwrap();
+        let operator_grpc_captured: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        let (operator_grpc_stop_tx, operator_grpc_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let operator_grpc_router = make_grpc_router(Arc::clone(&operator_grpc_captured));
+        let operator_grpc_srv = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_routes(tonic::service::Routes::from(operator_grpc_router))
+                .serve_with_incoming_shutdown(
+                    tokio_stream::wrappers::TcpListenerStream::new(operator_grpc_listener),
+                    async {
+                        let _ = operator_grpc_stop_rx.await;
+                    },
+                )
+                .await
+                .expect("run test operator gRPC server");
+        });
+        let operator_grpc_cfg = ObservabilityConfig {
+            tracing_enabled: true,
+            logs_enabled: true,
+            tracing_endpoint: format!("http://127.0.0.1:{}", operator_grpc_addr.port()),
+            enforce_public_destination: false,
+            ..cfg()
+        };
+        export_all_three_signals(&operator_grpc_cfg, None);
+        let _ = operator_grpc_stop_tx.send(());
+        let _ = operator_grpc_srv.await;
+        {
+            let captured = operator_grpc_captured.lock().unwrap();
+            assert_operator_headers_preserved(
+                &captured,
+                &mode,
+                "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+                "/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+                "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+                "gRPC",
+            );
+        }
     });
 }
