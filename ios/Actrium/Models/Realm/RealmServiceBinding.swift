@@ -938,7 +938,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             self.logsEnabled = logsEnabled
         }
 
-        init(from decoder: Decoder) throws {
+        // Keep parity with macOS RealmServiceBinding, where SwiftProtobuf.Decoder shadows Swift.Decoder.
+        init(from decoder: any Swift.Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             endpoint = try container.decode(String.self, forKey: .endpoint)
             logsEnabled = try container.decodeIfPresent(Bool.self, forKey: .logsEnabled) ?? false
