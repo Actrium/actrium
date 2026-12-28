@@ -5,11 +5,22 @@ import WebKit
 @testable import Actrium
 
 struct TextFileEditTests {
-    private func withFile(_ data: Data, _ test: (URL, RendererLocalFile) throws -> Void) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+    private func withFile(_ data: Data, ext: String = "md", _ test: (URL, RendererLocalFile) throws -> Void) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(ext)")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         try test(url, RendererLocalFile(url: url))
+    }
+
+    @Test(arguments: ["TXT", "CSV", "tsv", "xml", "Yaml", "yml", "log", "jsonl", "toml", "ini"])
+    func plainTextFilesCanBeEditedAndReopened(_ ext: String) throws {
+        try withFile(Data("original".utf8), ext: ext) { url, file in
+            let edit = try TextFileEdit(file)
+            #expect(edit.text == "original")
+            let saved = try edit.save("updated\n")
+            #expect(try TextFileEdit(saved).text == "updated\n")
+            #expect(try Data(contentsOf: url) == Data("updated\n".utf8))
+        }
     }
 
     @MainActor

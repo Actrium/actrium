@@ -2,12 +2,21 @@ import { expect, test } from 'bun:test';
 import { formatJson, textPreview } from './text-preview';
 import { createFilePreviewRequests } from './image-asset';
 
-test('only the four text extensions produce a host text preview', () => {
-  for (const [name, kind] of [['a.TXT', 'text'], ['a.md', 'markdown'], ['a.MARKDOWN', 'markdown'], ['a.json', 'json']] as const) {
+test('data, configuration and log files display their literal source as plain text', () => {
+  const text = '# heading\n<value>1</value>\n{"key":42}\n';
+  for (const ext of ['TXT', 'CSV', 'tsv', 'xml', 'Yaml', 'yml', 'log', 'jsonl', 'toml', 'ini']) {
+    const name = `sample.${ext}`;
+    expect(textPreview({ name, text })).toEqual({ name, kind: 'text', text });
+  }
+});
+
+test('Markdown and JSON retain their renderers and unsupported names are rejected', () => {
+  for (const [name, kind] of [['a.md', 'markdown'], ['a.MARKDOWN', 'markdown'], ['a.json', 'json']] as const) {
     expect(textPreview({ name, text: '\uFEFF\u4e2d\u6587\n' })).toEqual({ name, kind, text: '\u4e2d\u6587\n' });
   }
   expect(textPreview({ name: 'empty.txt', text: '' }).text).toBe('');
-  for (const value of [null, { name: 'a.md.exe', text: 'a' }, { name: 'a.txt', text: 2 }, { name: 'x.json' }]) {
+  for (const value of [null, { name: 'a.md.exe', text: 'a' }, { name: 'a.csv.command', text: 'a' },
+    { name: 'a.html', text: 'a' }, { name: 'a.txt', text: 2 }, { name: 'x.json' }]) {
     expect(() => textPreview(value)).toThrow();
   }
 });

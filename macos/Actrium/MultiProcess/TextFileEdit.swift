@@ -24,7 +24,8 @@ nonisolated struct TextFileEdit: Sendable {
     }
 
     static func supports(_ name: String) -> Bool {
-        ["txt", "md", "markdown", "json"].contains((name as NSString).pathExtension.lowercased())
+        ["txt", "csv", "tsv", "xml", "yaml", "yml", "log", "jsonl", "toml", "ini", "md", "markdown", "json"]
+            .contains((name as NSString).pathExtension.lowercased())
     }
 
     init(_ file: RendererLocalFile) throws {
