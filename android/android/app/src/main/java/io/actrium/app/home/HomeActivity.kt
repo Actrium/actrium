@@ -2136,13 +2136,17 @@ class HomeActivity : AppCompatActivity() {
      */
     private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
-        val style = if (isEditingAddress) null else displayedSecurityState()?.let(::securityStyle)
+        val state = if (isEditingAddress) null else displayedSecurityState()
+        val style = state?.let(::securityStyle)
         val symbol = style?.symbol
         if (style == null || symbol == null) {
             badge.visibility = View.GONE
             return
         }
+        val isFair = state == TabSecurityState.Fair
         badge.text = symbol
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFair) 12f else 9f)
+        badge.setPadding(dp(4), if (isFair) dp(3) else 0, dp(4), 0)
         badge.setTextColor(style.badgeText)
         badge.contentDescription = style.description
         badge.background = GradientDrawable().apply {
@@ -2772,13 +2776,14 @@ class HomeActivity : AppCompatActivity() {
             if (jump != null) setOnClickListener { jump() }
 
             addView(TextView(context).apply {
+                val isFair = state == TabSecurityState.Fair
                 text = style.symbol ?: "?"
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFair) 12f else 9f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(style.badgeText)
-                setPadding(dp(4), 0, dp(4), 0)
+                setPadding(dp(4), if (isFair) dp(3) else 0, dp(4), 0)
                 minWidth = dp(18)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
