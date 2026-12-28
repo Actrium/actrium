@@ -356,7 +356,7 @@ impl Files {
     fn stage(dir: &Path, meta: &Metadata) -> Result<Value> {
         let content = dir.join("content");
         fs::create_dir(&content)?;
-        let value = serde_json::to_value(&meta).map_err(|_| Error::Invalid)?;
+        let value = serde_json::to_value(meta).map_err(|_| Error::Invalid)?;
         File::create_new(dir.join("metadata.json"))?.write_all(value.to_string().as_bytes())?;
         fs::rename(dir.join("part"), content.join(&meta.name))?;
         Ok(value)
