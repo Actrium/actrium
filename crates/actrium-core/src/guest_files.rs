@@ -456,6 +456,13 @@ mod tests {
         write(&b, "b", 0).unwrap();
         write(&a, "a", 1).unwrap();
         assert!(matches!(write(&b, "b", 1), Err(Error::QuotaExceeded)));
+        // Refill the last byte so abort must invalidate a live cached total.
+        a.files("one")
+            .unwrap()
+            .apply(Request::Abort { transfer: 1 }, "a")
+            .unwrap();
+        write(&a, "a", 0).unwrap();
+        write(&a, "a", 1).unwrap();
         b.files("one")
             .unwrap()
             .apply(Request::Abort { transfer: 1 }, "b")
