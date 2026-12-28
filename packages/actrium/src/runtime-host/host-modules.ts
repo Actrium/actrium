@@ -18,13 +18,13 @@ import type {
   SpeechRecognizeOutput,
   SpeechStateHandler,
 } from './contract';
-import { parseStoredFile } from './contract';
+import { parseEditedFile, parseStoredFile } from './contract';
 import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
 import type { NativeServiceStreams } from './service-streams';
-import { serviceOperation, type Reporter } from './diagnostics';
+import { createReporter, serviceOperation, type Reporter } from './diagnostics';
 import type { GuestTTS } from './guest-tts';
 
 export type ServiceCallRequest = ServiceCallInput;
@@ -61,6 +61,7 @@ export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>
   'host:speech': new Set(['recognize', 'onInterimResult', 'stop', 'onStateChange']),
   'host:tts': new Set(['speak', 'stop']),
   'host:file-import': new Set(['pick', 'openPreview', 'release', 'read', 'thumbnail']),
+  'host:fs': new Set(['edit', 'write']),
   'host:file-storage': new Set(['save', 'get', 'remove']),
   'host:file-export': new Set(['save']),
 };
@@ -122,7 +123,7 @@ export function createHostModules(options: {
   setTabTitle?: (title: string) => void | Promise<void>;
   localStorage?: LocalStorageCall;
   bindStoredReference?: (resolve: (id: string) => Promise<string>) => void;
-  storedFile?: (method: 'get' | 'remove' | 'save', request: object) => Promise<unknown>;
+  storedFile?: (method: 'get' | 'remove' | 'save' | 'write' | 'edit', request: object) => Promise<unknown>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
@@ -164,7 +165,7 @@ export function createHostModules(options: {
         activePreview.set(result, id);
         return result;
       }).catch(error => {
-        previews.delete(id);
+        if (previews.get(id) === pending) previews.delete(id);
         throw error;
       });
       previews.set(id, pending);
@@ -173,14 +174,38 @@ export function createHostModules(options: {
   }
   options.bindStoredReference?.(resolveReference);
   async function releaseStored(id: string) {
+    stored.delete(id);
+    await releasePreview(id);
+  }
+  async function releasePreview(id: string) {
     const pending = previews.get(id);
     previews.delete(id);
-    stored.delete(id);
     if (pending) {
       const alias = await pending;
       activePreview.delete(alias);
       await options.releaseCachedFile?.(alias, true);
     }
+  }
+  async function mutateText<T extends ReturnType<typeof parseStoredFile>>(
+    method: 'edit' | 'write', input: object, parse: (result: unknown) => T
+  ): Promise<T> {
+    await options.authorizeCapability(`host:fs.${method}`);
+    if (!options.storedFile) throw new Error('File storage is unavailable.');
+    const result = await options.storedFile(method, { ...input, action: method + 'Text' });
+    const file = parse(result);
+    stored.set(file.fileId, file);
+
+    // An open racing the write may still point to the old inode. Invalidate only after commit.
+    const report = options.report ?? createReporter('', undefined, undefined);
+    if (result && typeof result === 'object' && 'cleanupWarning' in result) {
+      report('TAB_001', 'workspace_storage_cleanup', result.cleanupWarning);
+    }
+    try {
+      await releasePreview(file.fileId);
+    } catch (error) {
+      report('TAB_001', 'workspace_preview_cleanup', error);
+    }
+    return file;
   }
   let cancelSpeechAuthorization: (() => void) | undefined;
   const speechListeners = new Set<SpeechInterimHandler>();
@@ -488,6 +513,10 @@ export function createHostModules(options: {
         else await options.releaseCachedFile(fileId, reference);
         previewNames.delete(fileId.toLowerCase());
       },
+    },
+    'host:fs': {
+      write: input => mutateText('write', input, parseStoredFile),
+      edit: input => mutateText('edit', input, parseEditedFile),
     },
     'host:file-storage': {
       save: async input => {

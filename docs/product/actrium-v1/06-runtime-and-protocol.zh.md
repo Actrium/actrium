@@ -257,6 +257,7 @@ Actr Host 在内部固定 target 为当前 Service ActrId。Guest 不可传 targ
 - `host:file-import`
 - `host:file-export`
 - `host:file-storage` 按已验证的存储来源隔离持久化文件。使用 `createFileStorage({save, get, remove}, {read, openPreview, release})` 绑定文件存储和导入接口。保存异步字节流后保留 `fileId`，重启后可通过 `get` 恢复。每个来源上限 1 GiB，含未完成的写入，单文件上限 256 MiB。`release` 释放访问引用，`remove` 删除文件。导出到用户指定位置需要 `host:file-export.save`。Host 将分片追加到私有临时文件，完成后通过目录重命名将原件与元信息一同发布到当前来源的持久化目录。两者均存放在 KV 数据库之外。预览和系统导出复用 Native 文件引用。
+- macOS 上分别声明 `host:fs.write` 和 `host:fs.edit`。用 `write({ name, content })` 新建 UTF-8 文件，用 `write({ fileId, content })` 整体重写。用 `edit({ fileId, oldString, newString, replaceAll? })` 精确替换，默认要求唯一匹配，可显式替换全部。编辑后返回最新元数据和替换次数。用户选择的原件先通过 `storage.save({ name: file.name, type: file.type, data: file.stream() })` 导入，编辑时使用返回的持久化文件 ID。修改后通过 `storage.get(fileId)` 重新获取文件，再读取或导出。文本编辑和重写要求原文件与结果均不超过 16 MiB。操作序列化后最多 360,000 个 UTF-8 字节，完整 IPC 消息最多 512 KiB。大量引号、反斜杠或换行符经 JSON 转义后可能先触及外层限制。请求过大时可分次修改。
 - `host:share`
 - `host:net`（例外能力，默认关闭）
 
