@@ -7,6 +7,16 @@ using Core = uniffi.actrium_core.ActriumCoreMethods;
 
 namespace Actrium.Windows;
 
+// Only the in-flight navigation may reuse the original invite. UI and storage use the display address.
+internal sealed class PendingRealmInput(string input, bool recordVisit)
+{
+    public string DisplayAddress { get; set; } = ActrAddressInput.GetPendingAddress(input);
+    public string ReloadInput { get; private set; } = input;
+    public bool RecordVisit { get; } = recordVisit;
+
+    public void MarkAdmitted() => ReloadInput = DisplayAddress;
+}
+
 internal static class ActrAddressInput
 {
     public static bool IsActrInput(string input)

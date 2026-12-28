@@ -295,7 +295,7 @@ impl Streams {
             stream_id: stream_id.into(),
             subscription: id,
         };
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             // Keep the registration charged to the session until the Guest
             // can release the old callback. Never wait in the invocation loop.
             let _slot = slot;

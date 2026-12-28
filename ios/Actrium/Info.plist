@@ -15,25 +15,9 @@
 			<string>io.actrium.ios</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>actro</string>
+				<string>actr</string>
 			</array>
 		</dict>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLName</key>
-			<string>weixin</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>wxda30a8653186536e</string>
-			</array>
-		</dict>
-	</array>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>weixin</string>
-		<string>weixinULAPI</string>
-		<string>weixinURLParamsAPI</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -41,8 +25,8 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Allow Actrium Use the microphone for voice input.</string>
+	<string>Actrium uses your microphone for voice input and media capture.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Allow Actrium Converts a voice to text using voice recognition.</string>
+	<string>Actrium uses speech recognition to convert your voice to text.</string>
 </dict>
 </plist>

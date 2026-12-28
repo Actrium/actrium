@@ -197,7 +197,7 @@ impl WebSocketGate {
 
     pub(crate) fn relay_ready(&self, peer: ActrId) {
         if let Some(callback) = self.hook_callback.get().cloned() {
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 callback(HookEvent::WebSocketConnected { peer_id: peer }).await;
             });
         }
@@ -225,6 +225,7 @@ impl WebSocketGate {
 
     /// Check the currently registered, authenticated relay channel without
     /// waiting on other peers' in-flight sends.
+    #[cfg(test)]
     pub(crate) fn verified_channel_is_current(
         &self,
         peer: &ActrId,
@@ -323,10 +324,11 @@ impl WebSocketGate {
                 .remove_if(peer, |_, (current, _, _)| Arc::ptr_eq(current, &sink));
             return Ok(false);
         }
-        let can_send = || {
-            secure
-                .verified_peer()
-                .is_some_and(|current| expected.is_none_or(|expected| expected == current.as_ref()))
+        // A delayed reply can cross several authenticated rotations, but it
+        // must never follow a replacement physical relay channel.
+        let can_send = || match expected {
+            Some(ingress) => secure.accepts_pinned_channel(ingress),
+            None => secure.is_io_sendable(),
         };
         if !can_send() {
             return Ok(false);
@@ -720,7 +722,7 @@ impl WebSocketGate {
             (emit_connected, peer_id.clone(), hook_callback.clone())
         {
             let cb_for_connected = cb.clone();
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 cb_for_connected(HookEvent::WebSocketConnected { peer_id: peer }).await;
             });
         }
@@ -777,7 +779,7 @@ impl WebSocketGate {
             let actr_type = actr_type.clone();
             let secure = conn_clone.secure_cell();
 
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 // get_lane lazily creates the mpsc channel and registers in router
                 let lane = match lane_result {
                     Ok(l) => Some(l),
@@ -977,7 +979,7 @@ impl WebSocketGate {
         let inbound_sinks = self.inbound_sinks.clone();
         let handover = self.handover.get().cloned();
 
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             tracing::info!("🚀 WebSocketGate receive loop started");
 
             let mut rx = rx;
@@ -994,7 +996,7 @@ impl WebSocketGate {
                 // the selected ICE candidate pair is known.
                 if let (Some(cb), Ok(peer)) = (hook_cb.clone(), ActrId::decode(&source_id[..])) {
                     let peer_clone = peer.clone();
-                    tokio::spawn(async move {
+                    crate::observability::spawn_otel_scoped(async move {
                         cb(HookEvent::WebSocketConnectStart {
                             peer_id: peer_clone,
                         })

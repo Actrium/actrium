@@ -877,7 +877,16 @@ impl HyperConfig {
     /// Resolve the effective dispatch concurrency, applying the
     /// `ACTR_DISPATCH_SERIAL` escape hatch (which forces `enabled = false`).
     pub fn resolved_dispatch_concurrency(&self) -> DispatchConcurrency {
-        let mut cfg = self.dispatch_concurrency.unwrap_or_default();
+        self.resolved_dispatch_concurrency_with(None)
+    }
+
+    pub(crate) fn resolved_dispatch_concurrency_with(
+        &self,
+        override_cfg: Option<DispatchConcurrency>,
+    ) -> DispatchConcurrency {
+        let mut cfg = override_cfg
+            .or(self.dispatch_concurrency)
+            .unwrap_or_default();
         let raw = std::env::var("ACTR_DISPATCH_SERIAL").ok();
         if dispatch_serial_env_override(raw.as_deref()) {
             if cfg.enabled {

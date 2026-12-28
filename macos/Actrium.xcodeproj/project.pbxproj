@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		EDAD00000000000000000001 /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDAD00000000000000000002; };
 		1A2B3C4D5E6F7890ABCD0001 /* ActriumIPC in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C4D5E6F7890ABCD0002 /* ActriumIPC */; };
 		1A2B3C4D5E6F7890ABCD0003 /* ActriumIPC in Frameworks */ = {isa = PBXBuildFile; productRef = 1A2B3C4D5E6F7890ABCD0002 /* ActriumIPC */; };
 		36ED6B68B2DE67F2DB1523A7 /* libPods-ActriumRenderer.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1394BEA9FE9BE0BE89646222 /* libPods-ActriumRenderer.a */; };
@@ -61,6 +62,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		EDAD00000000000000000002 /* DiagnosticLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../packages/actrium-platform/apple/DiagnosticLog.swift"; sourceTree = SOURCE_ROOT; };
 		1394BEA9FE9BE0BE89646222 /* libPods-ActriumRenderer.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-ActriumRenderer.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		453DB22E380EBC5CF3E87FBC /* Pods-ActriumViewService.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ActriumViewService.debug.xcconfig"; path = "Target Support Files/Pods-ActriumViewService/Pods-ActriumViewService.debug.xcconfig"; sourceTree = "<group>"; };
 		4CD4205E8A324EA5B01E8E1C /* RendererScrolling.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = RendererScrolling.mm; path = ActriumViewService/RendererScrolling.mm; sourceTree = "<group>"; };
@@ -202,6 +204,7 @@
 		B3E458972EC731A30014D74C = {
 			isa = PBXGroup;
 			children = (
+				EDAD00000000000000000002 /* DiagnosticLog.swift */,
 				B3E458A22EC731A30014D74C /* Actrium */,
 				B3E458B22EC731A40014D74C /* ActriumTests */,
 				B3E458BC2EC731A40014D74C /* ActriumUITests */,
@@ -352,6 +355,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = B3E458972EC731A30014D74C;
@@ -611,6 +615,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EDAD00000000000000000001 /* DiagnosticLog.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

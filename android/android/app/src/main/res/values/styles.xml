@@ -10,4 +10,13 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <!-- Material falls back to Theme.Design.Light.BottomSheetDialog, whose
+         parent is a floating AppCompat dialog: the bookmark sheet then shows
+         up as a narrow centred card. Dock the window and keep it above the
+         keyboard instead. -->
+    <style name="BookmarkSheetDialogTheme" parent="Theme.Design.Light.BottomSheetDialog">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowSoftInputMode">stateAlwaysVisible|adjustResize</item>
+    </style>
+
 </resources>

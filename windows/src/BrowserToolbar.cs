@@ -16,7 +16,7 @@ internal sealed class BrowserToolbar : Panel
     private readonly BrowserThemedButton overviewButton;
     private readonly BrowserThemedButton backButton;
     private readonly BrowserThemedButton forwardButton;
-    private readonly BrowserThemedButton reloadStopButton;
+    private readonly BrowserThemedButton reloadButton;
     private readonly BrowserThemedButton bookmarkButton;
     private readonly BrowserThemedButton closeTabButton;
     private readonly BrowserThemedButton menuButton;
@@ -36,9 +36,6 @@ internal sealed class BrowserToolbar : Panel
     public event EventHandler? CloseActiveTabRequested;
     public event EventHandler? BackRequested;
     public event EventHandler? ForwardRequested;
-    // One button serves reload and stop (Chrome behavior): the shell's
-    // routed handler resolves which command applies to the loading state,
-    // so the toolbar keeps a single contract event for both.
     public event EventHandler? ReloadRequested;
     public event EventHandler? BookmarkRequested;
     public event EventHandler<BrowserAddressRequestedEventArgs>? AddressRequested;
@@ -56,8 +53,8 @@ internal sealed class BrowserToolbar : Panel
         overviewButton.CircularHover = true;
         backButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Back), "toolbar.tooltip.back");
         forwardButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Forward), "toolbar.tooltip.forward");
-        reloadStopButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
-        reloadStopButton.CircularHover = true;
+        reloadButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.Reload), "toolbar.tooltip.reload");
+        reloadButton.CircularHover = true;
         bookmarkButton = CreateGlyphButton(BrowserGlyphs.Get(BrowserMenuCommand.BookmarkPage), "toolbar.tooltip.bookmark");
         bookmarkButton.CircularHover = true;
         closeTabButton = CreateGlyphButton(BrowserGlyphs.Stop, "toolbar.tooltip.closeTab");
@@ -76,11 +73,11 @@ internal sealed class BrowserToolbar : Panel
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
         Controls.Add(overviewButton);
-        TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadStopButton, bookmarkButton, closeTabButton]);
+        TabStrip.Controls.AddRange([backButton, forwardButton, addressPanel, reloadButton, bookmarkButton, closeTabButton]);
         TabStrip.ActiveBoundsChanged += (_, _) => LayoutActiveTab();
         TabStrip.MouseMove += (_, _) => LayoutActiveTab();
         foreach (var control in new Control[] { TabStrip, addressBox, addressPanel, backButton,
-            forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
+            forwardButton, reloadButton, bookmarkButton, closeTabButton })
         {
             control.MouseEnter += (_, _) => LayoutActiveTab();
             control.MouseLeave += (_, _) => LayoutActiveTab();
@@ -93,7 +90,7 @@ internal sealed class BrowserToolbar : Panel
         closeTabButton.Click += (_, _) => CloseActiveTabRequested?.Invoke(this, EventArgs.Empty);
         backButton.Click += (_, _) => BackRequested?.Invoke(this, EventArgs.Empty);
         forwardButton.Click += (_, _) => ForwardRequested?.Invoke(this, EventArgs.Empty);
-        reloadStopButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
+        reloadButton.Click += (_, _) => ReloadRequested?.Invoke(this, EventArgs.Empty);
         bookmarkButton.Click += (_, _) => BookmarkRequested?.Invoke(this, EventArgs.Empty);
         addressBox.KeyDown += OnAddressKeyDown;
         addressBox.GotFocus += (_, _) =>
@@ -109,14 +106,14 @@ internal sealed class BrowserToolbar : Panel
         addressBox.LostFocus += (_, _) =>
         {
             TabStrip.SetAddressFocused(false);
-            // A deactivated window retains its active control, draft and selection.
-            if (FindForm()?.ContainsFocus == true)
-                CommitAddressEdit();
+            // Keep unsubmitted per-tab drafts alive across in-window blur;
+            // only explicit submit (Enter) or cancel (Escape) clears the draft.
+            RenderAddress();
         };
         overviewButton.LostFocus += (_, _) => overviewAddressFocus = null;
 
         ApplyTheme(BrowserTheme.Light);
-        SetNavigationState(canGoBack: false, canGoForward: false, isLoading: false);
+        SetNavigationState(canGoBack: false, canGoForward: false, canReload: false);
         SetBookmarkState(canBookmark: false, isBookmarked: false);
         SetOverviewActive(false);
     }
@@ -135,14 +132,14 @@ internal sealed class BrowserToolbar : Panel
         foreach (var button in new[]
         {
             newTabButton, overviewButton, backButton, forwardButton,
-            reloadStopButton, bookmarkButton, closeTabButton, menuButton,
+            reloadButton, bookmarkButton, closeTabButton, menuButton,
         })
         {
             button.Font = glyphFont;
             button.ApplyTheme(theme);
         }
 
-        foreach (var button in new[] { backButton, forwardButton, reloadStopButton, bookmarkButton, closeTabButton })
+        foreach (var button in new[] { backButton, forwardButton, reloadButton, bookmarkButton, closeTabButton })
             button.RestingBackground = theme.TabActiveBackground;
         var capsuleBg = theme.IsDark ? theme.CardBackground : Color.White;
         newTabButton.RestingBackground = capsuleBg;
@@ -245,19 +242,11 @@ internal sealed class BrowserToolbar : Panel
         }
     }
 
-    /// <summary>
-    /// The reload button keeps its refresh glyph in every state; only the
-    /// tooltip reflects whether the click will reload or stop the load. The
-    /// tab strip reflects per-tab loading separately.
-    /// </summary>
-    public void SetNavigationState(bool canGoBack, bool canGoForward, bool isLoading)
+    public void SetNavigationState(bool canGoBack, bool canGoForward, bool canReload)
     {
         backButton.Enabled = canGoBack;
         forwardButton.Enabled = canGoForward;
-        reloadStopButton.Text = BrowserGlyphs.Get(BrowserMenuCommand.Reload).ToString();
-        toolTip.SetToolTip(
-            reloadStopButton,
-            BrowserStrings.Get(isLoading ? "toolbar.tooltip.stop" : "toolbar.tooltip.reload"));
+        reloadButton.Enabled = canReload;
     }
 
     /// <summary>Star state: outline to add, accent-filled to remove.</summary>
@@ -412,9 +401,9 @@ internal sealed class BrowserToolbar : Panel
         var bounds = TabStrip.ActiveBounds;
         var visible = bounds.IntersectsWith(TabStrip.ClientRectangle);
         var hovered = visible && bounds.Contains(TabStrip.PointToClient(MousePosition));
-        var showActions = hovered || reloadStopButton.Focused || bookmarkButton.Focused || closeTabButton.Focused;
+        var showActions = hovered || reloadButton.Focused || bookmarkButton.Focused || closeTabButton.Focused;
         backButton.Visible = forwardButton.Visible = addressPanel.Visible = visible;
-        reloadStopButton.Visible = bookmarkButton.Visible = closeTabButton.Visible = visible && showActions;
+        reloadButton.Visible = bookmarkButton.Visible = closeTabButton.Visible = visible && showActions;
         if (!visible)
             return;
 
@@ -430,8 +419,8 @@ internal sealed class BrowserToolbar : Panel
         {
             closeTabButton.SetBounds(right - buttonWidth, top, buttonWidth, height);
             bookmarkButton.SetBounds(closeTabButton.Left - buttonWidth, top, buttonWidth, height);
-            reloadStopButton.SetBounds(bookmarkButton.Left - buttonWidth, top, buttonWidth, height);
-            right = reloadStopButton.Left;
+            reloadButton.SetBounds(bookmarkButton.Left - buttonWidth, top, buttonWidth, height);
+            right = reloadButton.Left;
         }
         var left = TabStrip.ActiveIconBounds.Right + BrowserTheme.Metrics.Scale(2, dpi);
         addressPanel.SetBounds(left, top, Math.Max(0, right - left), height);
@@ -670,6 +659,111 @@ internal sealed class BrowserThemedButton : Button
         Invalidate();
     }
 
+    private void DrawCircularBackground(Graphics graphics, RectangleF circle)
+    {
+        if (!Enabled || !(isPressed || isHovered || isActive))
+            return;
+
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(isPressed || isActive ? theme.ControlPressed : theme.ControlHover);
+        graphics.FillEllipse(brush, circle);
+    }
+
+    private void DrawTabAction(Graphics graphics, Color foreground, int circleDiameter)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height / 2f);
+        var diameter = Math.Min(ClientSize.Width, ClientSize.Height);
+        var radius = circleDiameter / 2f;
+        DrawCircularBackground(graphics, new RectangleF(-radius, -radius, radius * 2, radius * 2));
+
+        // Match the 11 pt Fluent glyphs measured in a 42 px button at 150% scaling.
+        var scale = diameter / 42f;
+        graphics.ScaleTransform(scale, scale);
+        var minimumStroke = 1f / scale;
+        using var ink = new SolidBrush(foreground);
+        using var path = new GraphicsPath();
+        if (Text[0] == BrowserGlyphs.NewTab)
+        {
+            var stroke = Math.Max(1.2f, minimumStroke);
+            path.FillMode = FillMode.Winding;
+            path.AddRectangle(new RectangleF(-9, -stroke / 2, 18, stroke));
+            path.AddRectangle(new RectangleF(-stroke / 2, -9, stroke, 18));
+        }
+        else
+        {
+            // Fill between concentric outlines to preserve fractional stroke widths.
+            var stroke = Math.Max(1.4f, minimumStroke);
+            ReadOnlySpan<float> centers = [-5.5f, 5.5f];
+            foreach (var y in centers)
+            {
+                foreach (var x in centers)
+                {
+                    AddTile(path, x, y, 2.6f);
+                    if (stroke < 2.6f)
+                        AddTile(path, x, y, 2.6f - stroke);
+                }
+            }
+        }
+        graphics.FillPath(ink, path);
+    }
+
+    private static void AddTile(GraphicsPath path, float x, float y, float radius)
+    {
+        const float offset = 1.6f;
+        var d = radius * 2;
+        path.AddArc(x - offset - radius, y - offset - radius, d, d, 180, 90);
+        path.AddArc(x + offset - radius, y - offset - radius, d, d, 270, 90);
+        path.AddArc(x + offset - radius, y + offset - radius, d, d, 0, 90);
+        path.AddArc(x - offset - radius, y + offset - radius, d, d, 90, 90);
+        path.CloseFigure();
+    }
+
+    private void DrawCircularButton(Graphics graphics, Color restingColor, Color textColor)
+    {
+        graphics.Clear(restingColor);
+        var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
+        if (Text is [BrowserGlyphs.NewTab or BrowserGlyphs.TabOverview])
+        {
+            var state = graphics.Save();
+            try
+            {
+                DrawTabAction(graphics, textColor, diameter);
+            }
+            finally
+            {
+                graphics.Restore(state);
+            }
+            return;
+        }
+
+        var circle = new Rectangle(
+            (ClientSize.Width - diameter) / 2,
+            (ClientSize.Height - diameter) / 2,
+            diameter,
+            diameter);
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        DrawCircularBackground(graphics, circle);
+
+        if (Text is [BrowserGlyphs.Reload or BrowserGlyphs.BookmarkStar or BrowserGlyphs.BookmarkStarFilled or BrowserGlyphs.Stop])
+        {
+            DrawOutlineCenteredIcon(graphics, circle, textColor);
+            return;
+        }
+
+        TextRenderer.DrawText(
+            graphics,
+            Text,
+            Font,
+            circle,
+            textColor,
+            TextFormatFlags.HorizontalCenter
+            | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.NoPadding
+            | TextFormatFlags.NoPrefix);
+    }
+
     protected override void OnPaint(PaintEventArgs args)
     {
         var restingColor = restingBackground ?? theme.BarBackground;
@@ -679,30 +773,7 @@ internal sealed class BrowserThemedButton : Button
 
         if (circularHover)
         {
-            args.Graphics.Clear(restingColor);
-            var diameter = Math.Max(1, Math.Min(ClientSize.Width, ClientSize.Height) - 2);
-            var circle = new Rectangle(
-                (ClientSize.Width - diameter) / 2,
-                (ClientSize.Height - diameter) / 2,
-                diameter,
-                diameter);
-            if (Enabled && (isPressed || isHovered || isActive))
-            {
-                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var brush = new SolidBrush((isPressed || isActive) ? theme.ControlPressed : theme.ControlHover);
-                args.Graphics.FillEllipse(brush, circle);
-            }
-
-            TextRenderer.DrawText(
-                args.Graphics,
-                Text,
-                Font,
-                circle,
-                textColor,
-                TextFormatFlags.HorizontalCenter
-                | TextFormatFlags.VerticalCenter
-                | TextFormatFlags.NoPadding
-                | TextFormatFlags.NoPrefix);
+            DrawCircularButton(args.Graphics, restingColor, textColor);
             return;
         }
 
@@ -732,6 +803,24 @@ internal sealed class BrowserThemedButton : Button
             focusBounds.Inflate(-2, -2);
             ControlPaint.DrawFocusRectangle(args.Graphics, focusBounds, textColor, background);
         }
+    }
+
+    private void DrawOutlineCenteredIcon(Graphics graphics, Rectangle circle, Color color)
+    {
+        // Center the visible outline, independent of the font's side bearings and baseline.
+        using var path = new GraphicsPath(FillMode.Winding);
+        using var format = StringFormat.GenericTypographic;
+        path.AddString(Text, Font.FontFamily, (int)Font.Style, Font.SizeInPoints * graphics.DpiY / 72f,
+            PointF.Empty, format);
+        var ink = path.GetBounds();
+        using var translation = new Matrix();
+        translation.Translate(
+            circle.X + (circle.Width - ink.Width) / 2f - ink.X,
+            circle.Y + (circle.Height - ink.Height) / 2f - ink.Y);
+        path.Transform(translation);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(color);
+        graphics.FillPath(brush, path);
     }
 }
 

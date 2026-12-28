@@ -1,0 +1,57 @@
+diff --git a/apple/Elements/RNSVGSvgView.mm b/apple/Elements/RNSVGSvgView.mm
+--- a/apple/Elements/RNSVGSvgView.mm
++++ b/apple/Elements/RNSVGSvgView.mm
+@@ -38,8 +38,43 @@
+
+ #if TARGET_OS_OSX && defined(RCT_NEW_ARCH_ENABLED)
+-// RCTViewComponentView opts into updateLayer; we render in drawRect:, so opt back out.
++// AppKit exposes a new dirty strip on every scroll. Render the SVG once
++// into its backing layer and let AppKit composite it until it changes.
+ - (BOOL)wantsUpdateLayer
+ {
+-  return NO;
++  return YES;
++}
++
++- (void)updateLayer
++{
++  [super updateLayer];
++  CALayer *layer = self.layer;
++  CGRect bounds = self.bounds;
++  if (CGRectIsEmpty(bounds) || [self.superview isKindOfClass:RNSVGNode.class]) {
++    layer.contents = nil;
++    return;
++  }
++
++  CGFloat scale = self.window.backingScaleFactor ?: layer.contentsScale;
++  NSGraphicsContext *previous = NSGraphicsContext.currentContext;
++  RNSVGUIGraphicsBeginImageContextWithOptions(bounds.size, NO, scale);
++  if (NSGraphicsContext.currentContext == previous) {
++    layer.contents = nil;
++    RCTLogError(@"Unable to allocate an SVG drawing context for %@", NSStringFromRect(bounds));
++    return;
++  }
++  @try {
++    [self drawRect:bounds];
++    CGImageRef image = CGBitmapContextCreateImage(NSGraphicsContext.currentContext.CGContext);
++    layer.contents = (__bridge id)image;
++    CGImageRelease(image);
++  } @finally {
++    RNSVGUIGraphicsEndImageContext();
++  }
++}
++
++- (void)viewDidChangeBackingProperties
++{
++  [super viewDidChangeBackingProperties];
++  self.needsDisplay = YES;
+ }
+ #endif
+@@ -111,4 +146,7 @@
+ {
+   [super prepareForRecycle];
++#if TARGET_OS_OSX
++  self.layer.contents = nil;
++#endif
+   _minX = 0;
+   _minY = 0;

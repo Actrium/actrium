@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace Actrium.Windows;
 
@@ -33,17 +34,14 @@ internal static class BrowserStrings
 
             ["tab.loadingTitleFormat"] = "{0} ...",
 
-            // Toolbar (glyph buttons carry tooltips, not captions; the
-            // reload button's tooltip flips with the loading state and the
-            // bookmark star with the bookmarked state)
+            // Toolbar glyph buttons carry tooltips instead of captions.
             ["toolbar.tooltip.newTab"] = "New tab (Ctrl+T)",
             ["toolbar.tooltip.closeTab"] = "Close tab (Ctrl+W)",
             ["toolbar.tooltip.back"] = "Go back (Alt+Left)",
             ["toolbar.tooltip.forward"] = "Go forward (Alt+Right)",
             ["toolbar.tooltip.reload"] = "Reload (Ctrl+R)",
-            ["toolbar.tooltip.stop"] = "Stop loading (Esc)",
-            ["toolbar.tooltip.bookmark"] = "Bookmark this page (Ctrl+D)",
-            ["toolbar.tooltip.removeBookmark"] = "Remove bookmark (Ctrl+D)",
+            ["toolbar.tooltip.bookmark"] = "Add this page to Favorites (Ctrl+D)",
+            ["toolbar.tooltip.removeBookmark"] = "Remove from Favorites (Ctrl+D)",
             ["toolbar.tooltip.tabOverview"] = "Tab overview (Ctrl+Shift+A)",
             ["toolbar.tooltip.menu"] = "Menu (Alt+E)",
             ["toolbar.address"] = "Address",
@@ -74,8 +72,9 @@ internal static class BrowserStrings
             ["menu.findNext"] = "Find Ne&xt",
             ["menu.findPrevious"] = "Find Pre&vious",
             ["menu.showHistory"] = "H&istory",
-            ["menu.bookmarkPage"] = "Book&mark This Page",
-            ["menu.showBookmarks"] = "Show Bookmark&s",
+            ["menu.bookmarkPage"] = "Add to Fa&vorites",
+            ["menu.removeFavorite"] = "Remo&ve from Favorites",
+            ["menu.showBookmarks"] = "F&avorites",
             ["menu.page"] = "Pa&ge",
             ["menu.openFile"] = "&Open File",
             ["menu.copyAddress"] = "Copy Page &Address",
@@ -93,14 +92,47 @@ internal static class BrowserStrings
             ["menu.restoreSession"] = "Restore Previous Session at Start&up",
             ["menu.blockAds"] = "Bloc&k Ads and Trackers",
             ["menu.sync"] = "Browser Data S&ync",
+            ["menu.exportLogs"] = "Export Logs...",
+            ["status.exportLogsFailed"] = "Could not export logs",
             ["menu.configureSync"] = "&Configure Browser Data Sync...",
             ["menu.syncNow"] = "Sync &Now",
             ["menu.syncStatus"] = "Show Sync &Status",
             ["menu.clearBrowsingData"] = "Clear Bro&wsing Data",
             ["menu.resetGuestPermissions"] = "Reset &Guest Permissions…",
-            ["dialog.actr.resetGuestPermissionsTitle"] = "Reset Guest Permissions",
-            ["dialog.actr.resetGuestPermissions"] = "Clear the permission decisions for {0}? The Guest will ask again when it needs access.",
-            ["status.actr.guestPermissionsReset"] = "Guest permissions reset.",
+            ["dialog.actr.resetGuestPermissionsTitle"] = "Reset Permissions",
+            ["dialog.actr.resetGuestPermissions"] = "Reset saved permissions for \"{0}\"? It will ask again next time.",
+            ["status.actr.guestPermissionsReset"] = "Permissions reset.",
+            ["permission.request.caption"] = "Permission Request",
+            ["permission.error.caption"] = "Permission Error",
+            ["permission.error.saveFailed"] = "Couldn't save your permission choice.",
+            ["permission.guest.heading"] = "Allow \"{0}\" to {1}?",
+            ["permission.guest.bodyPersist"] = "Always Allow and Don't Allow will be remembered next time.",
+            ["permission.guest.bodySession"] = "This applies to the current session only.",
+            ["permission.guest.bodyUnavailable"] = "Saved permissions are unavailable. This applies to the current session only.",
+            ["permission.button.allowSession"] = "Allow This Session",
+            ["permission.button.alwaysAllow"] = "Always Allow",
+            ["permission.button.allow"] = "Allow",
+            ["permission.button.dontAllow"] = "Don't Allow",
+            ["permission.web.title"] = "Allow \"{0}\" to use {1}?",
+            ["permission.web.message"] = "{0} wants to access {1}.",
+            ["permission.kind.camera"] = "camera",
+            ["permission.kind.microphone"] = "microphone",
+            ["permission.kind.location"] = "location",
+            ["permission.kind.notifications"] = "notifications",
+            ["permission.kind.sensors"] = "device sensors",
+            ["permission.kind.clipboardRead"] = "clipboard read access",
+            ["permission.kind.multipleDownloads"] = "multiple automatic downloads",
+            ["permission.kind.fileReadWrite"] = "file read/write access",
+            ["permission.kind.autoplay"] = "autoplay",
+            ["permission.kind.localFonts"] = "local fonts",
+            ["permission.kind.midi"] = "MIDI system exclusive access",
+            ["permission.kind.windowManagement"] = "window management",
+            ["permission.kind.unknown"] = "a browser permission",
+            ["permission.guest.clipboardWrite"] = "write to the clipboard",
+            ["permission.guest.fileImportPick"] = "open the file picker",
+            ["permission.guest.fileExportSave"] = "save a file",
+            ["permission.origin.thisPage"] = "This page",
+            ["permission.origin.localFile"] = "A local file",
             ["menu.exit"] = "E&xit",
 
             // Find bar and find results
@@ -122,11 +154,11 @@ internal static class BrowserStrings
             ["status.privateWindowUnavailable"] = "Private window management is unavailable",
             ["status.tabDuplicated"] = "Duplicated tab",
 
-            // Bookmarks and history
-            ["status.pageNotBookmarkable"] = "This page cannot be bookmarked",
-            ["status.bookmarkAdded"] = "Page bookmarked",
-            ["status.bookmarkRemoved"] = "Bookmark removed",
-            ["status.bookmarkUpdateFailed"] = "Bookmark update failed",
+            // Favorites and history
+            ["status.pageNotBookmarkable"] = "This page can't be added to Favorites",
+            ["status.bookmarkAdded"] = "Added to Favorites",
+            ["status.bookmarkRemoved"] = "Removed from Favorites",
+            ["status.bookmarkUpdateFailed"] = "Couldn't update Favorites",
             ["status.historyEntryRemoved"] = "History entry removed",
 
             // Settings
@@ -304,8 +336,30 @@ internal static class BrowserStrings
     /// degrades to a visible-but-harmless label instead of crashing chrome
     /// code, and the miss stays observable in tests and on screen.
     /// </summary>
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> ZhCnTable = new(LoadZhCnTable);
+
+    private static IReadOnlyDictionary<string, string> LoadZhCnTable()
+    {
+        try
+        {
+            using var stream = typeof(BrowserStrings).Assembly.GetManifestResourceStream("BrowserStrings.zh-CN.json");
+            if (stream is null) return new Dictionary<string, string>(StringComparer.Ordinal);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+            return parsed ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+        catch
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+    }
+
     public static string Get(string key)
     {
+        if (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase)
+            && ZhCnTable.Value.TryGetValue(key, out var localized))
+        {
+            return localized;
+        }
         return Table.TryGetValue(key, out var value) ? value : key;
     }
 

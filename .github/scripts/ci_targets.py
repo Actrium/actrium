@@ -167,6 +167,7 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         if path.startswith("macos/") or path in (
             "package.json",
             "scripts/actrium/filter-xcodebuild-output.sh",
+            "scripts/actrium/run-macos.sh",
         ):
             targets["macos_host"] = True
             reasons.append(f"macos_host:{path}")

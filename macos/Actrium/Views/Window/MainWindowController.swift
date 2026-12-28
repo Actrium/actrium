@@ -71,6 +71,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let toolbarInteraction = ToolbarTabInteractionCoordinator()
     private var cancellables = Set<AnyCancellable>()
     private var fullScreenTitleLabel: NSTextField?
+    private var lastNonFullScreenFrame: NSRect?
     private let fullScreenTrafficLightLeftInset: CGFloat = 18
     private let fullScreenTrafficLightGap: CGFloat = 9
     private let fullScreenTrafficLightVerticalNudge: CGFloat = 2
@@ -81,14 +82,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Initialization
 
-    init(viewModel: BrowserViewModel, historyVM: HistoryViewModel, bookmarkVM: BookmarkViewModel) {
+    init(
+        viewModel: BrowserViewModel,
+        historyVM: HistoryViewModel,
+        bookmarkVM: BookmarkViewModel,
+        initialFrame: NSRect? = nil
+    ) {
         self.viewModel = viewModel
         self.historyVM = historyVM
         self.bookmarkVM = bookmarkVM
 
         // Create window with transparent titlebar
+        let contentRect = initialFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let window = ActriumWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            contentRect: contentRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -104,6 +111,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         configureWindow(window)
         setupContentViewController()
+        if let initialFrame {
+            window.setFrame(initialFrame, display: false)
+        } else {
+            window.center()
+        }
+        lastNonFullScreenFrame = window.frame
         bindWindowTitle()
     }
 
@@ -139,9 +152,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         // Minimum size
         window.minSize = NSSize(width: 640, height: 480)
-
-        // Center on screen
-        window.center()
     }
 
     func toggleNativeFullScreen() {
@@ -189,9 +199,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Public Methods
 
-    func showWindow() {
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+    func showWindow(makeKey: Bool = true) {
+        if makeKey {
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            window?.orderFront(nil)
+        }
+    }
+
+    /// Frame to persist across restarts. Keeps the last non-fullscreen frame
+    /// so a window closed while fullscreen does not restore oversized.
+    var persistableWindowFrame: NSRect? {
+        guard let window else { return lastNonFullScreenFrame }
+        if window.styleMask.contains(.fullScreen) {
+            return lastNonFullScreenFrame ?? window.frame
+        }
+        return window.frame
     }
 
     // MARK: - NSWindowDelegate
@@ -206,6 +230,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         guard let window else { return }
+        if !window.styleMask.contains(.fullScreen) {
+            lastNonFullScreenFrame = window.frame
+        }
         window.title = resolvedWindowTitle()
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .hidden
@@ -237,7 +264,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         updateFullScreenLeftAlignedTitleFrame()
+        if let window, !window.styleMask.contains(.fullScreen) {
+            lastNonFullScreenFrame = window.frame
+        }
     }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        if let window, !window.styleMask.contains(.fullScreen) {
+            lastNonFullScreenFrame = window.frame
+        }
+        onWindowFrameChanged?()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if let window, !window.styleMask.contains(.fullScreen) {
+            lastNonFullScreenFrame = window.frame
+        }
+        onWindowFrameChanged?()
+    }
+
+    /// Called when the window finishes moving or resizing so the multi-window
+    /// session store can persist its updated frame.
+    var onWindowFrameChanged: (() -> Void)?
 
     /// Called from windowWillClose so the app delegate can drop this
     /// controller and hand off session ownership. A closure (not

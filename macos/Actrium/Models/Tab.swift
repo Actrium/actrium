@@ -37,7 +37,7 @@ enum SystemTabType: String, Codable {
     var title: String {
         switch self {
         case .history: return "History"
-        case .bookmarks: return "Bookmarks"
+        case .bookmarks: return "Favorites"
         case .debug: return "Debug"
         case .startPage: return "New Tab"
         case .actrDiscovery: return "ACTR Discovery"
@@ -47,7 +47,7 @@ enum SystemTabType: String, Codable {
     var icon: String {
         switch self {
         case .history: return "clock.arrow.circlepath"
-        case .bookmarks: return "bookmark"
+        case .bookmarks: return "star"
         case .debug: return "ladybug"
         case .startPage: return "house"
         case .actrDiscovery: return "point.3.connected.trianglepath.dotted"
@@ -162,7 +162,10 @@ struct Tab: Identifiable {
     /// Host-designated permission to use the legacy ACTR_CALL bridge.
     var legacyActrBridge: Bool = false
     var htmlContent: String?
-    var actrOpenFailure: ActrOpenFailure?
+    var actrOpenFailure: ActrOpenFailure? {
+        didSet { actrErrorId = nil }
+    }
+    var actrErrorId: String?
     var actrOpenRetryId: UUID?
 
     /// System tab type (nil for regular tabs, set for built-in pages like History/Bookmarks)

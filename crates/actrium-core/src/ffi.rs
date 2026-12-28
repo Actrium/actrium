@@ -54,8 +54,9 @@ impl From<ActrPackageManifest> for ActrPackageManifestInfo {
             .and_then(|keel| keel.capabilities.clone());
 
         Self {
-            name: extension
-                .and_then(|value| value.title.clone())
+            name: manifest
+                .display_name()
+                .map(str::to_owned)
                 .unwrap_or_else(|| manifest.actr.name.clone()),
             version: manifest.actr.version.clone(),
             description: extension.and_then(|value| value.description.clone()),
@@ -855,6 +856,7 @@ pub struct RealmPackageInfo {
     pub href: String,
     pub sha256: String,
     pub actr_type: String,
+    pub display_name: Option<String>,
     pub dependencies: Vec<RealmDependencyInfo>,
     pub local_path: Option<LocalRealmFront>,
 }
@@ -1304,6 +1306,7 @@ fn app_profile_info(profile: &AppProfile) -> Result<AppProfileInfo, CoreError> {
                 href: package.href.clone(),
                 sha256: package.sha256.clone(),
                 actr_type: package.r#type.clone(),
+                display_name: package.display_name.clone(),
                 dependencies: package
                     .dependencies
                     .iter()
@@ -1831,6 +1834,7 @@ fn verify_realm_front(
                         href: package.href,
                         sha256: package.sha256,
                         r#type: package.actr_type,
+                        display_name: package.display_name,
                         dependencies: package
                             .dependencies
                             .into_iter()

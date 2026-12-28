@@ -38,11 +38,13 @@ projection. Reissue earlier deployments and any affected signed approvals
 before migration. The worker verifies the full ZIP64 archive, publisher
 signature and resource inventory even when the digest is cached.
 
-Readiness authorizes no caller. The protected browser path requires a
-signed direct edge from the Front to the selected target, the live Realm
-identity, an exact ACL and current authorization for the authenticated
-channel. Protected Guest egress remains unavailable. Do
-not use a transitive edge, a shared Actor type or a Realm wildcard as a grant.
+Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
+generation fencing, and explicit cleanup stay enforced at startup, and
+readiness authorizes no caller on its own. Business communication relies on the
+existing Realm identity, Noise + `AIdCredential` secure channels, Realm ACL,
+signed dependencies, Host permissions, and Tab topology enforcement. Protected
+Guest egress remains unavailable. Do not use a transitive edge, a shared Actor
+type or a Realm wildcard as a grant.
 
 ### Authenticated RPC
 
@@ -63,23 +65,30 @@ endpoint private keys. The authenticated channel context contains the
 endpoint public keys, Noise handshake hash, transcript, transport binding,
 channel ID, generation and runtime identities.
 
-Before dispatch, each endpoint independently queries the trusted Realm
-Verifier over HTTPS and checks its signed RPC authorization. The query binds
-the actual channel, caller, route and invocation; measured authorization also
-binds the current Service instance, deployment, Guest, GPU lease and runtime
-admission. Grants last at most five seconds and may expire earlier. The
-transport pins the granted channel through sending and reply delivery; a
-reconnect, changed instance, expired or revoked authorization requires a
-fresh grant. A failed check or unavailable authority closes the affected
-work instead of falling back to an ordinary or plaintext route. Discovery
-status alone is not authorization.
+Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
+generation fencing, and explicit cleanup stay enforced at startup before the
+Service becomes ready. After admission, Verifier results are decoupled from
+business communication for both ordinary and confidential-compute Actrs: the
+Verifier collects and verifies evidence (including Discovery's `CONTROLLED`
+release-baseline and `actr-state` checks) and informs users via Discovery.
+Verdict changes, expired reports, or Verifier outages have no effect on
+connection setup, `Call`/`Tell`, in-flight calls, reply delivery, reconnection,
+or `DataStream`/`MediaStream`.
 
-An ordinary Realm Verifier configuration can authorize ordinary RPC without
-claiming measured execution. A Realm configured for measured runtime
-assurance requires the signed target declaration and its configured measured
-Service; it cannot silently issue an ordinary grant for that target. The
-current controlled policy requires a non-Debug signed release. A Debug
-release cannot obtain that controlled measured authorization.
+Communication relies on existing identity, Noise + `AIdCredential` secure
+channels, Realm ACL, signed dependencies, Host permissions, and Tab topology
+enforcement. Endpoints do not gate business RPCs or streaming on Verifier
+verdicts or per-call Verifier grants. On the OCI Guest side, `SessionGate` and
+`ExternalGuest` enforce startup-once admission and stop only on explicit
+shutdown, lease fencing, or real transport failures; they never interrupt
+in-flight calls or close `guest.sock` due to report expiry or per-call Verifier
+grants.
+
+`POST /verifier/v1/rpc-authorization/query` remains available when queried
+directly, signing grants bounded by the caller credential lifetime and—for a
+configured measured Service with `measured_rpc: true`—reading only the current
+startup-once runtime admission without requiring Discovery's `CONTROLLED`
+verdict. Discovery status alone is not communication authorization.
 
 The previous signed Guest and clients using the protected session protocol
 are not wire compatible. Rebuild and re-sign the Guest package, rebuild clients
@@ -87,9 +96,9 @@ against the matching standard API, re-sign any signed client packages, and
 reissue the signed Profile and deployment for the new protocol together.
 Updating one side alone does not complete migration.
 
-When the Verifier-backed gate is configured, DataChunk sends and adding or
-sending media tracks are currently denied, including to ordinary peers. An
-RPC grant does not itself authorize general streaming.
+`DataStream` (`DataChunk` sends/receives) and `MediaStream` tracks are governed
+by Host permissions and explicit deployment grants rather than Verifier reports
+or RPC authorization grants.
 
 ## Build and sign
 

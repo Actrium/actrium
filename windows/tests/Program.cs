@@ -363,6 +363,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
+    ("reload preserves an invite only until Realm admission", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        const string link = address + "&%61rgs=%7B%22invite%22%3A%22ri_test%22%7D#details";
+        var pending = new PendingRealmInput(link, recordVisit: false);
+        AssertEqual(address + "#details", pending.DisplayAddress);
+        AssertEqual(link, pending.ReloadInput);
+        AssertFalse(pending.RecordVisit);
+        var other = new PendingRealmInput("ri_other", recordVisit: true);
+        AssertEqual("", other.DisplayAddress);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.DisplayAddress = "actr://realm.example/other";
+        AssertEqual("ri_other", other.ReloadInput);
+        pending.MarkAdmitted();
+        AssertEqual(address + "#details", pending.ReloadInput);
+        AssertEqual("ri_other", other.ReloadInput);
+        other.MarkAdmitted();
+        AssertEqual("actr://realm.example/other", other.ReloadInput);
+        return Task.CompletedTask;
+    }),
     ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
         AssertEqual("about:history", NavigationPolicy.HistoryAddress);
@@ -470,6 +490,20 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(document.Contains("https://example.com/?q=&lt;x&gt;", StringComparison.Ordinal));
         AssertTrue(document.Contains("NameNotResolved&lt;script&gt;", StringComparison.Ordinal));
         AssertFalse(document.Contains("NameNotResolved<script>", StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }),
+    ("matches a renderer incident to its error page and redacts credentials", () =>
+    {
+        using var payload = JsonDocument.Parse("""
+            {"errorId":"TAB_002_A3F82B91","source":"renderer","code":"GUEST_ROOT_CRASHED","message":"socket closed. Bearer secret"}
+            """);
+        var line = DiagnosticLog.RendererLine(payload.RootElement, "actr://chat.example/app?token=secret");
+        AssertFalse(line.Contains("secret", StringComparison.Ordinal));
+        AssertTrue(line.Contains("socket closed", StringComparison.Ordinal));
+        var document = BrowserActrErrorPolicy.BuildErrorDocument("TAB_002_A3F82B91");
+        AssertTrue(document.Contains("TAB_002_A3F82B91", StringComparison.Ordinal));
+        AssertTrue(document.Contains("App temporarily unavailable", StringComparison.Ordinal));
+        AssertFalse(BrowserActrErrorPolicy.BuildErrorDocument("TAB_002_<script>").Contains("TAB_002_", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
     ("renders typed ACTR failures with the shared user-facing copy", () =>
@@ -830,6 +864,36 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("125%", BrowserZoomPolicy.FormatZoom(1.25));
         return Task.CompletedTask;
     }),
+    ("reload remains available for failed initialization with a blank display address", () =>
+    {
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: true));
+        AssertTrue(BrowserPageActionPolicy.CanReload("", canRetryInitialization: true));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, canRetryInitialization: false));
+        return Task.CompletedTask;
+    }),
+    ("restarts only a pending web target that differs from the current document", () =>
+    {
+        const string current = "https://example.com/A";
+        const string target = "https://example.com/a";
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, current));
+        AssertTrue(BrowserPageActionPolicy.ShouldRestartNavigation(true, target, NavigationPolicy.HomeAddress));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(false, target, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, current, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, NavigationPolicy.HistoryAddress, current));
+        AssertFalse(BrowserPageActionPolicy.ShouldRestartNavigation(true, "file:///C:/test.actr", current));
+        return Task.CompletedTask;
+    }),
+    ("reload follows the navigation target even while leaving the start page", () =>
+    {
+        AssertFalse(BrowserPageActionPolicy.CanReload(" "));
+        AssertFalse(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload("https://example.com/"));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HistoryAddress));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, NavigationPolicy.ActrDiscoveryAddress));
+        AssertFalse(BrowserPageActionPolicy.CanReload("https://example.com/", string.Empty));
+        AssertTrue(BrowserPageActionPolicy.CanReload(NavigationPolicy.HomeAddress, "actr://example.com"));
+        return Task.CompletedTask;
+    }),
     ("normalizes copyable page addresses", () =>
     {
         AssertTrue(BrowserPageActionPolicy.TryGetCopyableAddress(NavigationPolicy.HomeAddress, out var homeAddress));
@@ -893,28 +957,62 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("describes browser permissions", () =>
     {
-        AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
-        AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
-        AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
-        AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("microphone", BrowserPermissionPolicy.DescribePermission("Microphone"));
+            AssertEqual("file read/write access", BrowserPermissionPolicy.DescribePermission("FileReadWrite"));
+            AssertEqual("custom feature", BrowserPermissionPolicy.DescribePermission("CustomFeature"));
+            AssertEqual("a browser permission", BrowserPermissionPolicy.DescribePermission(""));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("describes browser permission origins", () =>
     {
-        AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
-        AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
-        AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
-        AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            AssertEqual("https://example.com", BrowserPermissionPolicy.DescribeOrigin("https://example.com/path"));
+            AssertEqual("https://example.com:8443", BrowserPermissionPolicy.DescribeOrigin("https://example.com:8443/path"));
+            AssertEqual("A local file", BrowserPermissionPolicy.DescribeOrigin("file:///C:/Actrium/index.html"));
+            AssertEqual("This page", BrowserPermissionPolicy.DescribeOrigin("not a uri"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("builds browser permission prompt", () =>
     {
-        var prompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/app");
+        var previousCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+            var enPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertEqual("Allow \"https://example.com\" to use camera?", enPrompt.Title);
+            AssertEqual("https://example.com wants to access camera.", enPrompt.Message);
+            AssertEqual("camera", enPrompt.PermissionLabel);
+            AssertEqual("https://example.com", enPrompt.Origin);
 
-        AssertEqual("Allow camera?", prompt.Title);
-        AssertEqual("https://example.com wants to use camera.", prompt.Message);
-        AssertEqual("camera", prompt.PermissionLabel);
-        AssertEqual("https://example.com", prompt.Origin);
+            System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("zh-CN");
+            var zhPrompt = BrowserPermissionPolicy.BuildPrompt("Camera", "https://example.com/page");
+            AssertTrue(zhPrompt.Title != enPrompt.Title && !zhPrompt.Title.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(zhPrompt.Message != enPrompt.Message && !zhPrompt.Message.Contains("camera", StringComparison.OrdinalIgnoreCase));
+            AssertTrue(BrowserStrings.Get("permission.button.allow") != "Allow");
+            AssertTrue(BrowserStrings.Get("permission.guest.clipboardWrite") != "write to the clipboard");
+            AssertTrue(BrowserPermissionPolicy.DescribeOrigin("not a uri") != "This page");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previousCulture;
+        }
         return Task.CompletedTask;
     }),
     ("parses startup url", () =>
@@ -4326,6 +4424,31 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(today.ToLocalTime().ToString("t"), snapshot.Items[0].VisitTimeLabel);
         return Task.CompletedTask;
     }),
+    ("centers the first window at 75% by 80% of the monitor work area", () =>
+    {
+        var filePath = CreateTempPath();
+        var store = new BrowserWindowStateStore(filePath);
+        var snapshot = store.LoadOrCreate(new Rectangle(-1920, 40, 1920, 1040));
+
+        AssertEqual(-1680, snapshot.X);
+        AssertEqual(144, snapshot.Y);
+        AssertEqual(1440, snapshot.Width);
+        AssertEqual(832, snapshot.Height);
+        AssertFalse(snapshot.IsMaximized);
+        AssertFalse(File.Exists(filePath));
+        return Task.CompletedTask;
+    }),
+    ("centers the first window after applying the minimum size", () =>
+    {
+        var store = new BrowserWindowStateStore(CreateTempPath());
+        var snapshot = store.LoadOrCreate(new Rectangle(0, 0, 1024, 728));
+
+        AssertEqual(32, snapshot.X);
+        AssertEqual(44, snapshot.Y);
+        AssertEqual(960, snapshot.Width);
+        AssertEqual(640, snapshot.Height);
+        return Task.CompletedTask;
+    }),
     ("round trips browser window state snapshots", () =>
     {
         var filePath = CreateTempPath();
@@ -4341,6 +4464,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(1440, restored?.Width);
         AssertEqual(900, restored?.Height);
         AssertEqual(true, restored?.IsMaximized);
+        AssertEqual(snapshot, store.LoadOrCreate(new Rectangle(0, 0, 2560, 1400)));
         File.Delete(filePath);
         return Task.CompletedTask;
     }),

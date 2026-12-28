@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canRenderGuestPlantuml } from '../../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
+import { createGuestPlantumlAdapter } from '../../../packages/actrium/src/runtime-host/guest-diagram-policy.mjs';
 import { createMarkdownParseScheduler } from '../../../packages/actrium/src/runtime-host/markdown-parse-scheduler.mjs';
 
 test('replaces waiting revisions without blocking other messages or parsing closed tabs', async () => {
@@ -34,11 +34,11 @@ test('replaces waiting revisions without blocking other messages or parsing clos
   assert.deepEqual(sent, ['Initial', 'Final text', 'Other message']);
 });
 
-test('accepts a PlantUML actor and retains the restriction on directives', () => {
-  const code = '@startuml\nactor Alice\nparticipant Bob\nAlice -> Bob: Hello\n@enduml';
-  assert.equal(canRenderGuestPlantuml(code), true);
-  assert.equal(canRenderGuestPlantuml(code.replace('actor Alice', 'actr Alice')), false);
-  assert.equal(canRenderGuestPlantuml(code.replace('actor Alice', '!include extra.puml')), false);
+test('Guest PlantUML fails closed when restricted rendering is unavailable', async () => {
+  const code = '@startuml\nactor Alice\nAlice -> Bob: Hello\n@enduml';
+  await assert.rejects(createGuestPlantumlAdapter(undefined).render(code), /Restricted PlantUML rendering unavailable/);
+  const missingNativeMethod = new Error('Rebuild the native app.');
+  await assert.rejects(createGuestPlantumlAdapter(async () => { throw missingNativeMethod; }).render(code), missingNativeMethod);
 });
 
 test('Graphviz permits ordinary labels and inline tables in Guest charts', async () => {

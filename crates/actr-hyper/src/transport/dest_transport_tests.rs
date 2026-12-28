@@ -1319,10 +1319,10 @@ async fn not_attempted_first_lane_still_falls_back() {
 }
 
 #[tokio::test]
-async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying() {
+async fn data_prefers_relay_until_ice_is_classified_and_falls_back_without_replaying() {
     let rtc = Arc::new(FakeWire::new(ConnType::WebRTC));
     let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
-    rtc.priority.store(0, Ordering::Relaxed); // TURN or unknown
+    rtc.priority.store(0, Ordering::Relaxed); // ICE pair not yet classified
     relay.priority.store(1, Ordering::Relaxed);
     let transport = test_transport(vec![rtc.clone(), relay.clone()]).await;
     let mut ready = transport.watch_ready();
@@ -1339,9 +1339,9 @@ async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying
         .unwrap();
     assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
     assert_eq!(rtc.send_count.load(Ordering::Relaxed), 0);
-    rtc.priority.store(2, Ordering::Relaxed); // selected ICE pair is direct
+    rtc.priority.store(2, Ordering::Relaxed); // selected ICE pair is direct or TURN
     transport
-        .send_with_identity(PayloadType::RpcReliable, b"promoted to direct")
+        .send_with_identity(PayloadType::RpcReliable, b"promoted to WebRTC")
         .await
         .unwrap();
     assert_eq!(rtc.send_count.load(Ordering::Relaxed), 1);
@@ -1360,7 +1360,7 @@ async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying
 #[derive(Debug)]
 struct AlwaysFailConnectWire {
     conn_type: ConnType,
-    error_message: String,
+    error: fn() -> NetworkError,
 }
 
 #[async_trait]
@@ -1374,9 +1374,7 @@ impl WireHandle for AlwaysFailConnectWire {
     }
 
     async fn connect(&self) -> NetworkResult<()> {
-        Err(NetworkError::PeerConnectionClosed(
-            self.error_message.clone(),
-        ))
+        Err((self.error)())
     }
 
     fn is_connected(&self) -> bool {
@@ -1394,13 +1392,81 @@ impl WireHandle for AlwaysFailConnectWire {
     async fn invalidate_lane(&self, _payload_type: PayloadType) {}
 }
 
+#[tokio::test(start_paused = true)]
+async fn rtc_rejection_skips_retries_but_allows_websocket_fallback() {
+    let mut transport = test_transport(vec![]).await;
+    transport.conn_mgr = Arc::new(WirePool::new(RetryConfig::default()));
+    let start = tokio::time::Instant::now();
+    transport
+        .conn_mgr
+        .add_connection(Arc::new(AlwaysFailConnectWire {
+            conn_type: ConnType::WebRTC,
+            error: || NetworkError::AuthenticationError("rejected".into()),
+        }))
+        .await;
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::AuthenticationError(_))
+    ));
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
+    transport.conn_mgr.add_connection(relay.clone()).await;
+    transport
+        .send_with_identity(PayloadType::RpcReliable, b"hello")
+        .await
+        .unwrap();
+    assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
+    transport
+        .close_connection(ConnType::WebSocket)
+        .await
+        .unwrap();
+    assert!(matches!(
+        transport
+            .send_with_identity(PayloadType::RpcReliable, b"again")
+            .await,
+        Err(NetworkError::NoRoute(_))
+    ));
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::ConnectionClosed(_))
+    ));
+}
+
+#[tokio::test]
+async fn closing_adopted_websocket_does_not_resurface_rtc_rejection() {
+    let transport = test_transport(vec![Arc::new(AlwaysFailConnectWire {
+        conn_type: ConnType::WebRTC,
+        error: || NetworkError::AuthenticationError("rejected".into()),
+    })])
+    .await;
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::AuthenticationError(_))
+    ));
+    let relay = Arc::new(FakeWire::new(ConnType::WebSocket));
+    relay.connect().await.unwrap();
+    transport.conn_mgr.adopt_ready(relay).await;
+    transport.wait_for_rpc_lane().await.unwrap();
+    transport.close().await.unwrap();
+    assert!(matches!(
+        transport
+            .send_with_identity(PayloadType::RpcReliable, b"again")
+            .await,
+        Err(NetworkError::ChannelClosed(_))
+    ));
+    assert!(matches!(
+        transport.wait_for_rpc_lane().await,
+        Err(NetworkError::ConnectionClosed(_))
+    ));
+}
+
 #[tokio::test]
 async fn wait_for_rpc_lane_surfaces_underlying_transport_setup_failure() {
     let transport = test_transport(vec![Arc::new(AlwaysFailConnectWire {
         conn_type: ConnType::WebRTC,
-        error_message:
-            "RTC peer test connection attempt became terminal (Some(PeerConnectionBuildFailed))"
-                .into(),
+        error: || NetworkError::PeerConnectionClosed(
+            "RTC peer test connection attempt became terminal (Some(PeerConnectionBuildFailed))".into(),
+        ),
     })])
     .await;
 

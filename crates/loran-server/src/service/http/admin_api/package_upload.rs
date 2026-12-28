@@ -55,6 +55,8 @@ use pending::PendingSegments;
 #[derive(Clone, Serialize)]
 pub(super) struct PublishedPackage {
     pub(super) actr_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) display_name: Option<String>,
     pub(super) runtime: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) signing_key_id: Option<String>,
@@ -237,6 +239,7 @@ impl PackageUploads {
                     .into_iter()
                     .map(|(sha256, entry)| PublishedPackage {
                         actr_type: entry.actr_type,
+                        display_name: entry.display_name,
                         runtime: entry.runtime,
                         signing_key_id: entry.signing_key_id.filter(|_| entry.has_profile),
                         profile_href: entry
@@ -327,6 +330,7 @@ impl PackageUploads {
                     releases.push(PublicRelease {
                         profile_href: entry.has_profile.then(|| loran_asp::package_profile::path(&sha256)),
                         actor_type: entry.actr_type,
+                        display_name: entry.display_name,
                         sha256,
                         profile: entry.runtime,
                         size,

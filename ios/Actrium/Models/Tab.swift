@@ -21,7 +21,7 @@ enum SystemTabType: String, Codable {
     var title: String {
         switch self {
         case .history: return "History"
-        case .bookmarks: return "Bookmarks"
+        case .bookmarks: return "Favorites"
         case .login: return "Login"
         case .settings: return "Settings"
         case .globalSearch: return "Search"
@@ -32,7 +32,7 @@ enum SystemTabType: String, Codable {
     var icon: String {
         switch self {
         case .history: return "clock.arrow.circlepath"
-        case .bookmarks: return "bookmark"
+        case .bookmarks: return "star"
         case .login: return "lock"
         case .settings: return "gearshape"
         case .globalSearch: return "magnifyingglass"

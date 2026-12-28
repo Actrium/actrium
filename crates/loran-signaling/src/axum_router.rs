@@ -70,7 +70,7 @@ pub async fn create_signaling_router_with_config(
     config: &LoranConfig,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Router> {
-    create_signaling_router_with_config_and_counters(config, cancel, None).await
+    create_signaling_router_with_config_and_counters(config, cancel, None, None).await
 }
 
 /// Create a Signaling Axum Router with config and optional service counters.
@@ -78,6 +78,7 @@ pub async fn create_signaling_router_with_config_and_counters(
     config: &LoranConfig,
     cancel: tokio_util::sync::CancellationToken,
     counters: Option<Arc<ServiceCounters>>,
+    bindings: Option<Arc<dyn platform::realm::profile::BindingProvider>>,
 ) -> Result<Router> {
     platform::recording::info!("Creating Signaling Axum router with config");
 
@@ -98,6 +99,7 @@ pub async fn create_signaling_router_with_config_and_counters(
         .map(|sc| sc.server.egress.clone())
         .unwrap_or_default();
     let mut server = SignalingServer::with_egress_config(egress_config);
+    server.bindings = bindings;
     server.provider_id = config.authority.provider_id().map_err(anyhow::Error::msg)?;
 
     // Initialize ActrRegistry persistent cache (for restart recovery)

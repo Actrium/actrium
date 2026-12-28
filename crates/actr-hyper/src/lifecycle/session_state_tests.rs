@@ -135,10 +135,59 @@ async fn verifier_identity_uses_the_current_signed_expiry_and_active_phase() {
     let state = SessionState::new(initial);
     assert_eq!(
         state.verifier_identity_sync(&[42; 32]),
-        Some((actr_id, 1, 300_000))
+        Some((actr_id.clone(), 1, 300_000))
+    );
+    assert_eq!(
+        state.verifier_identity(&[42; 32]).await,
+        VerifierIdentityState::Active {
+            actr_id: actr_id.clone(),
+            generation: 1,
+            credential_expiry_ms: 300_000,
+        }
+    );
+    assert_eq!(
+        state.verifier_identity(&[43; 32]).await,
+        VerifierIdentityState::Invalid
     );
     assert!(state.verifier_identity_sync(&[43; 32]).is_none());
+
+    // Write-lock contention classifies as Transient on sync read, while async read waits cleanly.
+    {
+        let _write_guard = state.inner.write().await;
+        assert_eq!(
+            state.verifier_identity_status_sync(&[42; 32]),
+            VerifierIdentityState::Transient
+        );
+    }
+
+    // Rebinding is transient rather than permanently invalid.
+    state.enter_rebinding().await;
+    assert_eq!(
+        state.verifier_identity(&[42; 32]).await,
+        VerifierIdentityState::Transient
+    );
+    assert_eq!(
+        state.verifier_identity_status_sync(&[42; 32]),
+        VerifierIdentityState::Transient
+    );
+
+    // Returning to Active restores Active status.
+    state.set_active().await;
+    assert_eq!(
+        state.verifier_identity(&[42; 32]).await,
+        VerifierIdentityState::Active {
+            actr_id,
+            generation: 1,
+            credential_expiry_ms: 300_000,
+        }
+    );
+
+    // RealmUnavailable is permanently invalid.
     state.set_realm_unavailable().await;
+    assert_eq!(
+        state.verifier_identity(&[42; 32]).await,
+        VerifierIdentityState::Invalid
+    );
     assert!(state.verifier_identity_sync(&[42; 32]).is_none());
 }
 

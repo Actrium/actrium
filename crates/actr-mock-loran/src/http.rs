@@ -427,6 +427,9 @@ pub async fn relay_identity_handler(
     State(state): State<Arc<MockState>>,
     Json(request): Json<actr_relay_security::IdentityRequest>,
 ) -> Result<Json<actr_relay_security::IssuedIdentity>, StatusCode> {
+    state
+        .relay_identity_requests
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if state
         .issuer_unavailable
         .load(std::sync::atomic::Ordering::Acquire)
@@ -492,7 +495,7 @@ pub async fn relay_identity_handler(
         client_key: "mock-client-key".into(),
         public_key: request.public_key,
         admission_commitment: request.admission_commitment,
-        expires_at: now + CERTIFICATE_TTL,
+        expires_at: now + state.actr_channel_certificate_ttl().min(CERTIFICATE_TTL),
     })
     .unwrap();
     let signature = state

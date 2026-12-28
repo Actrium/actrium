@@ -66,7 +66,7 @@ extension Bookmark {
 
     /// Addresses Favorites, the tab-switcher search and the RN Library page
     /// can route back to content. Shared by the add-bookmark sheet, the tab
-    /// actions and "Bookmark All Tabs" so every entry point accepts exactly
+    /// actions and "Add All Tabs to Favorites" so every entry point accepts exactly
     /// the same schemes; an unsupported scheme would save a row that silently
     /// does nothing when tapped.
     static func canBookmark(_ url: URL?) -> Bool {

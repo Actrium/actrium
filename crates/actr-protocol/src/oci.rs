@@ -16,6 +16,7 @@ pub const MAX_HOST_REQUESTS: usize = 32;
 pub const MAX_STREAMS: usize = 128;
 pub const MAX_STREAM_DELIVERIES: usize = 32;
 pub const MAX_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+pub const DEFAULT_MAX_INFLIGHT: u32 = 64;
 pub const SESSION_BYTES: usize = 16;
 pub const SOCKET_ENV: &str = "ACTR_OCI_SOCKET";
 pub const GUEST_SOCKET_PATH: &str = "/run/actr/guest.sock";
@@ -69,6 +70,10 @@ pub struct Hello {
     pub actr: Option<ActrId>,
     #[prost(string, repeated, tag = "4")]
     pub capabilities: Vec<String>,
+    /// Maximum concurrent `Dispatch` invocations the Host can pipeline.
+    /// `0` preserves legacy single-slot serial dispatch (`1`).
+    #[prost(uint32, tag = "5")]
+    pub max_inflight: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -79,6 +84,10 @@ pub struct HelloAck {
     pub minor: u32,
     #[prost(string, repeated, tag = "3")]
     pub capabilities: Vec<String>,
+    /// Negotiated maximum concurrent `Dispatch` invocations accepted by the Guest.
+    /// `0` indicates a legacy single-slot Guest (`1`).
+    #[prost(uint32, tag = "4")]
+    pub max_inflight: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]

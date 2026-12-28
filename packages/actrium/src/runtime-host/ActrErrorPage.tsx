@@ -1,6 +1,33 @@
 import React from 'react';
 import { StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { describeActrError } from './actr-error';
+import { tabFailure, type Reporter } from './diagnostics';
+
+type BoundaryProps = React.PropsWithChildren<{
+  report: Reporter;
+  onFailure?: (code: string) => void;
+  fallback?: (code: string) => React.ReactNode;
+}>;
+
+export class TabErrorBoundary extends React.Component<BoundaryProps, { crashed: boolean; code?: string }> {
+  state: { crashed: boolean; code?: string } = { crashed: false };
+
+  static getDerivedStateFromError() {
+    return { crashed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    const { code } = tabFailure(this.props.report, 'GUEST_ROOT_CRASHED', error);
+    this.setState({ code });
+    this.props.onFailure?.(code);
+  }
+
+  render() {
+    if (!this.state.crashed) return this.props.children;
+    if (!this.state.code) return null;
+    return this.props.fallback?.(this.state.code) ?? <ActrErrorPage code={this.state.code} />;
+  }
+}
 
 export function ActrErrorPage({ code, detail }: { code: unknown; detail?: string }) {
   const error = describeActrError(code, detail);

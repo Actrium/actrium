@@ -138,6 +138,7 @@ pub async fn build_realm_profiles(
                 signaling,
                 ice,
                 apps_base: format!("{origin}/actr/apps/"),
+                observability_defaults: config.realm.observability.to_defaults(),
             },
             signer,
             config
@@ -351,11 +352,7 @@ pub async fn build_authority_router(
                 profiles,
                 packages.clone(),
                 &config.sqlite_path,
-                config
-                    .services
-                    .asp
-                    .as_ref()
-                    .map(|asp| super::verifier::asp_provider(asp.database.clone())),
+                super::binding_provider::asp_provider(config),
             )
             .await?,
         );

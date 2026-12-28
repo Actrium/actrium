@@ -193,6 +193,10 @@ impl actrium_runtime::ResourceQuota for TestPolicies {
 }
 
 fn service() -> InMemorySessionService {
+    service_with_clock(Arc::new(actrium_runtime::SystemClock))
+}
+
+fn service_with_clock(clock: Arc<dyn actrium_runtime::Clock>) -> InMemorySessionService {
     let config = ServiceConfig {
         service_actr_id: service_id().to_string_repr(),
         runtime_instance_id: "runtime-1".into(),
@@ -230,7 +234,7 @@ fn service() -> InMemorySessionService {
         privacy: Arc::new(TestPolicies),
         quota: Arc::new(TestPolicies),
     };
-    InMemorySessionService::new(config, policies).expect("valid test config")
+    InMemorySessionService::new_with_clock(config, policies, clock).expect("valid test config")
 }
 
 fn attach_request(channel: &VerifiedPeerContext) -> AttachRequest {
@@ -1352,4 +1356,329 @@ async fn concurrent_live_sessions_isolate_same_request_id_admissions_and_respons
         &second_verify_input,
         &second_proof
     ));
+}
+
+struct SubsecondManualClock {
+    millis: std::sync::atomic::AtomicU64,
+}
+
+impl SubsecondManualClock {
+    fn new(millis: u64) -> Arc<Self> {
+        Arc::new(Self {
+            millis: std::sync::atomic::AtomicU64::new(millis),
+        })
+    }
+
+    fn set_millis(&self, millis: u64) {
+        self.millis
+            .store(millis, std::sync::atomic::Ordering::Release);
+    }
+
+    fn advance_millis(&self, delta_ms: u64) {
+        self.millis
+            .fetch_add(delta_ms, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn duration(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.millis.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
+impl actrium_runtime::Clock for SubsecondManualClock {
+    fn now_epoch_secs(&self) -> u64 {
+        self.duration().as_secs()
+    }
+}
+
+#[derive(Debug)]
+struct StaticContextLane;
+
+#[async_trait]
+impl crate::transport::DataLane for StaticContextLane {
+    async fn send(&self, _data: Bytes) -> crate::transport::NetworkResult<()> {
+        Ok(())
+    }
+
+    async fn recv(&self) -> crate::transport::NetworkResult<Bytes> {
+        Err(crate::transport::NetworkError::InvalidOperation(
+            "unused".into(),
+        ))
+    }
+
+    fn lane_type(&self) -> &'static str {
+        "static-context-test"
+    }
+}
+
+#[derive(Debug)]
+struct StaticContextWire {
+    context: Arc<VerifiedPeerContext>,
+}
+
+#[async_trait]
+impl crate::transport::WireHandle for StaticContextWire {
+    fn secure_channel_state(&self) -> crate::transport::SecureChannelState {
+        crate::transport::SecureChannelState::Verified
+    }
+
+    fn verified_peer_context(&self) -> Option<Arc<VerifiedPeerContext>> {
+        Some(self.context.clone())
+    }
+
+    fn connection_type(&self) -> crate::transport::ConnType {
+        crate::transport::ConnType::WebSocket
+    }
+
+    fn priority(&self) -> u8 {
+        1
+    }
+
+    async fn connect(&self) -> crate::transport::NetworkResult<()> {
+        Ok(())
+    }
+
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    async fn close(&self) -> crate::transport::NetworkResult<()> {
+        Ok(())
+    }
+
+    async fn get_lane(
+        &self,
+        _payload_type: actr_protocol::PayloadType,
+    ) -> crate::transport::NetworkResult<Arc<dyn crate::transport::DataLane>> {
+        Ok(Arc::new(StaticContextLane))
+    }
+}
+
+struct StaticContextWireBuilder {
+    context: Arc<VerifiedPeerContext>,
+}
+
+#[async_trait]
+impl crate::transport::WireBuilder for StaticContextWireBuilder {
+    async fn create_connections(
+        &self,
+        _dest: &crate::transport::Dest,
+    ) -> crate::transport::NetworkResult<Vec<Arc<dyn crate::transport::WireHandle>>> {
+        Ok(vec![Arc::new(StaticContextWire {
+            context: self.context.clone(),
+        })])
+    }
+}
+
+/// Regression for PR #1000 review [P2]: starting a 2s request or stream chunk
+/// near the end of an epoch second (e.g. `100.949s`), waiting a small nonzero
+/// duration (`1ms`) on `submission_gate` before signing at `100.950s` with
+/// `1.999s` remaining, and delivering just across the next second (`101.050s`
+/// and `102.050s`) must preserve the monotonic caller `RpcDeadline` while
+/// rounding only the full-precision wall deadline (`102.949s -> 103s`) so
+/// `actrium-runtime` never rejects a valid message early.
+#[tokio::test(start_paused = true)]
+async fn signed_deadline_avoids_early_expiry_across_second_boundary_for_requests_and_stream_chunks()
+{
+    use super::peer::{ActriumAttachParams, ActriumPeerSession, PeerRuntime, signed_wall_timing};
+    use crate::outbound::PeerGate;
+    use crate::transport::{PeerTransport, RpcDeadline};
+    use std::time::Duration;
+
+    // Direct check of the exact reproduction numbers (`100.950s + 1.999s = 102.949s -> 103`).
+    assert_eq!(
+        signed_wall_timing(Duration::from_millis(100_950), Duration::from_millis(1_999)),
+        (100, 103)
+    );
+    // Exact integer second boundary adds no spurious extra second (`100.001s + 1.999s = 102.000s -> 102`).
+    assert_eq!(
+        signed_wall_timing(Duration::from_millis(100_001), Duration::from_millis(1_999)),
+        (100, 102)
+    );
+
+    // Full pipeline check for BOTH Request and StreamChunk paths with a
+    // deterministic sub-second clock starting at `100.949s` and a 1ms
+    // `submission_gate` wait before signing at `100.950s`.
+    let clock = SubsecondManualClock::new(100_949);
+    let service = service_with_clock(clock.clone());
+    let shared = Arc::new(PeerShared::default());
+    let (registry, guard) = ActriumServiceRegistry::new(service, shared.clone());
+
+    let service_ctx = service_context();
+    let front_ctx = front_context();
+    let attach_template = attach_request(&service_ctx);
+    let (attached, secret) = attach(&registry).await;
+
+    let peer_transport = Arc::new(PeerTransport::new(
+        front_id(),
+        Arc::new(StaticContextWireBuilder {
+            context: front_ctx.clone(),
+        }),
+    ));
+    let peer_gate = Arc::new(PeerGate::for_test(peer_transport.clone()));
+    let runtime = Arc::new(PeerRuntime::new(peer_gate, peer_transport, shared));
+    let clock_for_session = clock.clone();
+    let session = ActriumPeerSession::for_signing_test(
+        Arc::new(crate::topology::Topology::default()),
+        runtime,
+        service_id(),
+        front_id().to_string_repr(),
+        ActriumAttachParams {
+            program: attach_template.program,
+            package_digest: attach_template.package_digest,
+            guest_digest: attach_template.guest_digest,
+            protocol_fingerprint: attach_template.protocol_fingerprint,
+            runtime: attach_template.runtime,
+            requested_capabilities: attach_template.requested_capabilities,
+        },
+        front_key(),
+        attached.session_id.clone(),
+        attached.lease_epoch,
+        secret,
+        front_ctx,
+        attached.lease.expires_at_epoch_secs,
+        Arc::new(move || clock_for_session.duration()),
+    );
+
+    // 1. Request path: start at `100.949s` with a 2s budget, block 1ms on
+    // `submission_gate`, sign at `100.950s`, and deliver at `101.050s` and `102.050s`.
+    clock.set_millis(100_949);
+    let req_deadline = RpcDeadline::from_timeout_ms(2_000).unwrap();
+    let expected_req_instant = req_deadline.instant();
+    let gate_write = session
+        .submission_gate_for_test()
+        .clone()
+        .write_owned()
+        .await;
+    let release_clock = clock.clone();
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        release_clock.advance_millis(1);
+        drop(gate_write);
+    });
+    let (envelope, _pending, _ch, req_read_guard) = session
+        .business_envelope_for_test(ROUTE, READ, b"boundary-request".to_vec(), req_deadline)
+        .await
+        .expect("request signed after 1ms gate wait");
+    release_gate.await.unwrap();
+    drop(req_read_guard);
+
+    assert_eq!(
+        req_deadline.instant(),
+        expected_req_instant,
+        "monotonic caller RpcDeadline must remain unchanged"
+    );
+    assert_eq!(envelope.timeout_ms, 1_999);
+    let req_meta = IncomingMetadata::new(&envelope.metadata);
+    assert_eq!(req_meta.get_u64(metadata::ISSUED_AT).unwrap(), Some(100));
+    assert_eq!(req_meta.get_u64(metadata::DEADLINE).unwrap(), Some(103));
+
+    // Deliver just across the next second (`101.050s`) and across `102.050s`
+    // (still within the 2.000s budget ending at `102.949s`).
+    clock.set_millis(101_050);
+    guard
+        .check(dispatch_request(&envelope, Some(service_ctx.clone())))
+        .await
+        .expect("request delivered at 101.050s must not expire early");
+    // Dequeue recheck at `102.050s` (`1.101s` into the `2.000s` budget) also succeeds.
+    clock.set_millis(102_050);
+    guard
+        .check(dispatch_request(&envelope, Some(service_ctx.clone())))
+        .await
+        .expect("request dequeued at 102.050s must still be valid");
+
+    // 2. Stream chunk path: start at `100.949s` with a 2s budget, block 1ms on
+    // `submission_gate`, sign at `100.950s`, and deliver across `101.050s` and `102.050s`.
+    clock.set_millis(100_949);
+    let chunk_deadline = RpcDeadline::from_duration(Duration::from_secs(2));
+    let expected_chunk_instant = chunk_deadline.instant();
+    let gate_write = session
+        .submission_gate_for_test()
+        .clone()
+        .write_owned()
+        .await;
+    let release_clock = clock.clone();
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        release_clock.advance_millis(1);
+        drop(gate_write);
+    });
+    let raw_chunk = actr_protocol::DataChunk {
+        stream_id: "stream-boundary".into(),
+        sequence: 1,
+        payload: Bytes::from_static(b"boundary-chunk"),
+        metadata: Vec::new(),
+        ..Default::default()
+    };
+    let (signed_chunk, chunk_read_guard) = session
+        .prepare_data_chunk_with_graph(ROUTE, READ, raw_chunk, chunk_deadline, None)
+        .await
+        .expect("stream chunk signed after 1ms gate wait");
+    release_gate.await.unwrap();
+    drop(chunk_read_guard);
+
+    assert_eq!(
+        chunk_deadline.instant(),
+        expected_chunk_instant,
+        "monotonic stream caller RpcDeadline must remain unchanged"
+    );
+    let chunk_meta = IncomingMetadata::new(&signed_chunk.metadata);
+    assert_eq!(chunk_meta.get_u64(metadata::ISSUED_AT).unwrap(), Some(100));
+    assert_eq!(chunk_meta.get_u64(metadata::DEADLINE).unwrap(), Some(103));
+
+    let mut delivered_chunk = signed_chunk.clone();
+    clock.set_millis(101_050);
+    guard
+        .check_stream(
+            IncomingStreamChunk::new(&mut delivered_chunk, &front_id())
+                .with_peer_context(Some(service_ctx.clone())),
+        )
+        .await
+        .expect("stream chunk delivered at 101.050s must not expire early");
+
+    // Once the actual ceiling second (`103.000s`) passes, a fresh unseen chunk
+    // signed under the same `100.949s -> 100.950s` boundary is rejected as expired.
+    clock.set_millis(100_949);
+    let expired_chunk_deadline = RpcDeadline::from_duration(Duration::from_secs(2));
+    let gate_write = session
+        .submission_gate_for_test()
+        .clone()
+        .write_owned()
+        .await;
+    let release_clock = clock.clone();
+    let release_gate = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        release_clock.advance_millis(1);
+        drop(gate_write);
+    });
+    let second_raw_chunk = actr_protocol::DataChunk {
+        stream_id: "stream-boundary".into(),
+        sequence: 2,
+        payload: Bytes::from_static(b"boundary-chunk-2"),
+        metadata: Vec::new(),
+        ..Default::default()
+    };
+    let (mut expired_chunk, expired_read_guard) = session
+        .prepare_data_chunk_with_graph(ROUTE, READ, second_raw_chunk, expired_chunk_deadline, None)
+        .await
+        .expect("second stream chunk signed after 1ms gate wait");
+    release_gate.await.unwrap();
+    drop(expired_read_guard);
+
+    clock.set_millis(103_000);
+    let err = guard
+        .check_stream(
+            IncomingStreamChunk::new(&mut expired_chunk, &front_id())
+                .with_peer_context(Some(service_ctx)),
+        )
+        .await
+        .expect_err("stream chunk must expire once signed ceiling second is reached");
+    assert_eq!(err.code.as_str(), "revoked");
+    let actr_err = err.into_actr_error().to_string();
+    assert!(
+        actr_err.contains("replay retention window"),
+        "unexpected expiry error: {actr_err}"
+    );
 }

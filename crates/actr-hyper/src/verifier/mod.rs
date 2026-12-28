@@ -16,14 +16,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 mod facts;
-mod rpc_gate;
-#[cfg(all(
-    feature = "external-oci",
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-pub(crate) use rpc_gate::measured_inbound;
-pub(crate) use rpc_gate::{InboundPermit, OutboundPermit, RpcAuthContext, RpcAuthority, dispatch};
 mod possession;
 mod view;
 pub use facts::{
@@ -126,17 +118,11 @@ fn classify_transport_error(error: &(dyn std::error::Error + 'static)) -> Verifi
 }
 
 fn validate_response_headers(
-    path: &str,
     status: reqwest::StatusCode,
     content: Option<&str>,
 ) -> Result<(), VerifierError> {
     if status.is_redirection() {
         return Err(VerifierError(TRUST_INVALID));
-    }
-    // A received denial must terminate an active RPC immediately, even if the
-    // peer withholds its body. Other endpoints keep their detailed wire codes.
-    if path == rpc::PATH && status != reqwest::StatusCode::OK {
-        return Err(VerifierError(INVALID));
     }
     if status == reqwest::StatusCode::OK && content != Some(CONTENT_TYPE) {
         return Err(VerifierError(INVALID));
@@ -151,11 +137,11 @@ struct Identity {
     generation: u64,
 }
 
-async fn identity_with(
-    session_state: Option<&crate::lifecycle::session_state::SessionState>,
-    actr_signer: &crate::issuer_client::FileActrKeySigner,
-) -> Result<Identity, VerifierError> {
-    let session = session_state.ok_or(VerifierError(UNAVAILABLE))?;
+async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
+    let session = shared
+        .session_state
+        .as_ref()
+        .ok_or(VerifierError(UNAVAILABLE))?;
     if session.phase().await != crate::lifecycle::SessionPhase::Active {
         return Err(VerifierError(CHANGED));
     }
@@ -166,7 +152,8 @@ async fn identity_with(
     if session.phase().await != crate::lifecycle::SessionPhase::Active {
         return Err(VerifierError(CHANGED));
     }
-    if id != claims.actr_id || claims.actr_public_key.as_deref() != Some(&actr_signer.public_key())
+    if id != claims.actr_id
+        || claims.actr_public_key.as_deref() != Some(&shared.actr_signer.public_key())
     {
         return Err(VerifierError(TRUST_INVALID));
     }
@@ -176,10 +163,6 @@ async fn identity_with(
         credential: snapshot.credential.encode_to_vec(),
         claims,
     })
-}
-
-async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
-    identity_with(shared.session_state.as_ref(), shared.actr_signer.as_ref()).await
 }
 
 fn next_proof_expiry(
@@ -257,10 +240,9 @@ impl Client {
         next_proof_expiry(&self.latest_proof_expiry, now, credential_expiry)
     }
 
-    async fn send_with<M: Message + Default>(
+    async fn send<M: Message + Default>(
         &self,
-        session_state: Option<&crate::lifecycle::session_state::SessionState>,
-        actr_signer: &crate::issuer_client::FileActrKeySigner,
+        shared: &ActrRefShared,
         identity_before: &Identity,
         path: &'static str,
         payload: impl Message,
@@ -275,7 +257,8 @@ impl Client {
             now_ms(),
             identity_before.claims.expires_at.saturating_mul(1000),
         )?;
-        let signature = actr_signer
+        let signature = shared
+            .actr_signer
             .sign_payload(&proof_input(
                 &url,
                 &identity_before.credential,
@@ -302,7 +285,7 @@ impl Client {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
-        validate_response_headers(path, status, content)?;
+        validate_response_headers(status, content)?;
         let mut raw = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -320,7 +303,7 @@ impl Client {
                 code.as_ref().and_then(|v| v["code"].as_str()),
             )));
         }
-        let after = identity_with(session_state, actr_signer).await?;
+        let after = identity(shared).await?;
         if identity_before.id != after.id
             || identity_before.generation != after.generation
             || identity_before.credential != after.credential
@@ -328,23 +311,6 @@ impl Client {
             return Err(VerifierError(CHANGED));
         }
         M::decode(raw.as_slice()).map_err(|_| VerifierError(INVALID))
-    }
-
-    async fn send<M: Message + Default>(
-        &self,
-        shared: &ActrRefShared,
-        identity_before: &Identity,
-        path: &'static str,
-        payload: impl Message,
-    ) -> Result<M, VerifierError> {
-        self.send_with(
-            shared.session_state.as_ref(),
-            shared.actr_signer.as_ref(),
-            identity_before,
-            path,
-            payload,
-        )
-        .await
     }
 
     async fn report(
@@ -413,10 +379,35 @@ impl Client {
     }
 
     #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn report_state(
+        &self,
+        actor: &str,
+        generation: u64,
+    ) -> crate::actr_ref::VerifierState {
+        let Ok(report) = self.last_report.lock() else {
+            return crate::actr_ref::VerifierState::Invalid;
+        };
+        let Some((id, expires, issued_generation)) = report.as_ref() else {
+            return crate::actr_ref::VerifierState::Transient;
+        };
+        let now = now_ms();
+        if id != actor || now >= *expires || generation < *issued_generation {
+            return crate::actr_ref::VerifierState::Invalid;
+        }
+        if generation > *issued_generation {
+            return crate::actr_ref::VerifierState::Transient;
+        }
+        crate::actr_ref::VerifierState::Active(*expires)
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn report_deadline(&self, actor: &str, generation: u64) -> Option<u64> {
-        let report = self.last_report.lock().ok()?;
-        let (id, expires, issued_generation) = report.as_ref()?;
-        (id == actor && generation == *issued_generation && now_ms() < *expires).then_some(*expires)
+        match self.report_state(actor, generation) {
+            crate::actr_ref::VerifierState::Active(expires) => Some(expires),
+            crate::actr_ref::VerifierState::Transient | crate::actr_ref::VerifierState::Invalid => {
+                None
+            }
+        }
     }
 
     fn check_current(&self, state: &ActrStateRef, issued: u64) -> Result<(), VerifierError> {
@@ -544,7 +535,7 @@ pub(crate) fn start(
     let stop: CancellationToken = reference.shared.shutdown_token.clone();
     let directory = storage.join("verifier-revisions");
     let session = reference.shared.session_state.clone();
-    tokio::spawn(async move {
+    crate::observability::spawn_otel_scoped(async move {
         let mut readiness = session
             .as_ref()
             .map(|session| session.subscribe_readiness());
@@ -622,22 +613,24 @@ mod tests {
     }
 
     #[test]
-    fn rpc_rejection_is_decided_from_headers_without_waiting_for_a_body() {
+    fn verifier_response_headers_reject_redirects_and_invalid_ok_content_type() {
         use reqwest::StatusCode;
         for status in [
             StatusCode::UNAUTHORIZED,
             StatusCode::FORBIDDEN,
             StatusCode::INTERNAL_SERVER_ERROR,
         ] {
-            let error = validate_response_headers(rpc::PATH, status, None).unwrap_err();
-            assert!(!error.is_transport_interrupted());
-            assert_eq!(error.code(), INVALID);
-            assert!(validate_response_headers(STATE_PATH, status, None).is_ok());
+            assert!(validate_response_headers(status, None).is_ok());
         }
-        assert!(validate_response_headers(rpc::PATH, StatusCode::OK, Some(CONTENT_TYPE)).is_ok());
-        assert!(validate_response_headers(rpc::PATH, StatusCode::OK, None).is_err());
+        assert!(validate_response_headers(StatusCode::OK, Some(CONTENT_TYPE)).is_ok());
         assert_eq!(
-            validate_response_headers(rpc::PATH, StatusCode::FOUND, None)
+            validate_response_headers(StatusCode::OK, None)
+                .unwrap_err()
+                .code(),
+            INVALID
+        );
+        assert_eq!(
+            validate_response_headers(StatusCode::FOUND, None)
                 .unwrap_err()
                 .code(),
             TRUST_INVALID
@@ -793,5 +786,49 @@ mod tests {
                 .code(),
             "UNAUTHENTICATED"
         );
+    }
+
+    #[cfg(all(feature = "external-oci", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn report_state_classifies_pending_active_rebound_and_invalid_states() {
+        use crate::actr_ref::VerifierState;
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]).verifying_key();
+        let binding: VerifierBinding = serde_json::from_value(serde_json::json!({
+            "url": "https://example.test/verifier",
+            "public_key": hex::encode(key.as_bytes()),
+            "policy_digest": hex::encode([3; 32]),
+            "profile_sequence": 1,
+        }))
+        .unwrap();
+        let client = Client::new(binding).unwrap();
+        let actor = "1.service@example.test";
+        let now = now_ms();
+
+        // No report yet -> Transient.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Transient);
+
+        // Fresh report matching actor and generation -> Active(expires).
+        let expires = now + 60_000;
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), expires, 2));
+        assert_eq!(
+            client.report_state(actor, 2),
+            VerifierState::Active(expires)
+        );
+
+        // Advanced generation while previous report is still unexpired -> Transient.
+        assert_eq!(client.report_state(actor, 3), VerifierState::Transient);
+
+        // Regressed generation or mismatched actor -> Invalid.
+        assert_eq!(client.report_state(actor, 1), VerifierState::Invalid);
+        assert_eq!(
+            client.report_state("2.other@example.test", 2),
+            VerifierState::Invalid
+        );
+
+        // Expired report -> Invalid (even if generation advanced).
+        *client.last_report.lock().unwrap() = Some((actor.to_owned(), now, 2));
+        assert_eq!(client.report_state(actor, 2), VerifierState::Invalid);
+        assert_eq!(client.report_state(actor, 3), VerifierState::Invalid);
     }
 }

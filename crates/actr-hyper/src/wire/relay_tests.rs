@@ -229,7 +229,7 @@ impl Fixture {
             pending_closes: Arc::new(std::sync::Mutex::new(HashSet::new())),
             encryption_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
             cancel: shutdown.child_token(),
-            actr_identity: Arc::new(local_identity),
+            actr_identity: watch::channel(Arc::new(local_identity)).0,
         };
         client.status.send_replace(Status::Ready(transport.clone()));
         Self {
@@ -987,11 +987,14 @@ async fn retiring_channel_interrupts_a_blocked_socket_write() {
 async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     let mut fixture = Fixture::new().await;
     let remote_identity = actr_identity(&fixture.remote, "example/Service@1.0.0", fixture.now);
-    fixture.transport.actr_identity = Arc::new(actr_identity(
-        &fixture.local,
-        "example/Front@1.0.0",
-        fixture.now,
-    ));
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(Arc::new(actr_identity(
+            &fixture.local,
+            "example/Front@1.0.0",
+            fixture.now,
+        )));
     let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
     fixture.connected(Some(request)).await.unwrap();
 
@@ -1092,7 +1095,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     assert_eq!(context.peer_role, "editor");
     assert_eq!(
         context.local_actr_public_key,
-        fixture.transport.actr_identity.actr_public_key()
+        fixture.transport.actr_identity.borrow().actr_public_key()
     );
     assert_eq!(
         context.peer_actr_public_key,
@@ -1100,7 +1103,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     );
     assert_eq!(
         context.local_noise_public_key,
-        fixture.transport.actr_identity.noise_public_key()
+        fixture.transport.actr_identity.borrow().noise_public_key()
     );
     assert_eq!(
         context.peer_noise_public_key,
@@ -1166,11 +1169,14 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
 async fn actrium_service_channel_waits_for_front_proof_and_confirmation() {
     let mut fixture = Fixture::new().await;
     let remote_identity = actr_identity(&fixture.remote, "example/Front@1.0.0", fixture.now);
-    fixture.transport.actr_identity = Arc::new(actr_identity(
-        &fixture.local,
-        "example/Service@1.0.0",
-        fixture.now,
-    ));
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(Arc::new(actr_identity(
+            &fixture.local,
+            "example/Service@1.0.0",
+            fixture.now,
+        )));
     fixture
         .client
         .handle_control(
@@ -2250,3 +2256,313 @@ async fn receive_secure_distinguishes_budget_exhaustion_and_closed_queue() {
 
 #[path = "relay_actr_enrollment_tests.rs"]
 mod actr_enrollment;
+
+#[tokio::test]
+async fn hard_rebind_interrupts_pending_relay_io_and_retires_old_pins() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut fixture = Fixture::new().await;
+    // Keep discovery pending on an isolated listener. A hard rebind must
+    // interrupt the current attempt even if no incoming frames ever arrive.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut fixture.client).unwrap().signaling_url =
+        format!("ws://{}", listener.local_addr().unwrap());
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let _remote = fixture.handshake().await;
+    let (_, connection) = dial.await.unwrap().unwrap();
+    let old = connection.secure_cell().verified_peer().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let sender = RelayPinnedSender::new(42, &entry);
+    let task = fixture.client.start();
+    let _held = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sender.verified_channel_is_current(&old));
+    let mut next = fixture.client.session.snapshot().await;
+    next.generation += 1;
+    fixture.client.session.commit_hard_rebind(next).await;
+    tokio::time::timeout(Duration::from_secs(2), entry.cancel.cancelled())
+        .await
+        .unwrap();
+    assert!(!sender.verified_channel_is_current(&old));
+    fixture.shutdown.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn relay_rotation_rejects_unsolicited_commit_and_replayed_noise() {
+    let mut fixture = Fixture::new().await;
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let mut remote = fixture.handshake().await;
+    let (_, connection) = dial.await.unwrap().unwrap();
+    let old = connection.secure_cell().verified_peer().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let mut rotation = entry.rotation.lock().await;
+    rotation.enabled = true;
+    assert!(
+        rotation
+            .receive(&fixture.client, 42, &entry, &[0xf2])
+            .await
+            .is_err()
+    );
+    drop(rotation);
+    let ready = Bytes::from(one_record(remote.send(&[0xf0], fixture.now).unwrap()));
+    let budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
+    fixture
+        .client
+        .receive_secure(42, ready.clone(), &fixture.transport, &budget)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .client
+            .receive_secure(42, ready, &fixture.transport, &budget)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        connection.secure_cell().verified_peer().as_deref(),
+        Some(old.as_ref())
+    );
+}
+
+fn actr_identity_with_key(
+    actr_id: &ActrId,
+    now: u64,
+    expires_at: u64,
+    base: &ActrChannelIdentity,
+    actr_key: [u8; 32],
+) -> ActrChannelIdentity {
+    let noise = IdentityKey::generate().unwrap();
+    let actr = ActrIdentityKey::from_bytes(actr_key);
+    let endpoint = actr_id.to_string_repr();
+    let mut claims = base.claims().clone();
+    claims.actr_public_key = actr.public;
+    claims.noise_public_key = noise.public;
+    claims.expires_at = expires_at;
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let certificate = ActrChannelCertificate::issue(&claims, 1, &signer).unwrap();
+    ActrChannelIdentity::certify(
+        noise,
+        actr,
+        certificate,
+        IssuerKey {
+            key_id: 1,
+            public_key: signer.verifying_key().to_bytes(),
+            expires_at: expires_at + 600,
+        },
+        &actr_id.realm,
+        &endpoint,
+        now,
+    )
+    .unwrap()
+}
+
+fn local_identity_with_expiry(actr_id: &ActrId, now: u64, expires_at: u64) -> LocalIdentity {
+    use ed25519_dalek::Signer;
+    let key = IdentityKey::generate().unwrap();
+    let endpoint = actr_id.to_string_repr();
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let claims = actr_relay_security::IdentityClaims {
+        domain: actr_relay_security::CERTIFICATE_DOMAIN.into(),
+        endpoint: endpoint.clone(),
+        actr_type: "example/Client@1.0.0".into(),
+        client_key: "fixture-client".into(),
+        public_key: key.public,
+        admission_commitment: key.admission_commitment(),
+        expires_at,
+    };
+    let claim_bytes = serde_json::to_vec(&claims).unwrap();
+    let sig = signer.sign(&actr_relay_security::signing_bytes(&claim_bytes));
+    let certificate = actr_relay_security::Certificate {
+        key_id: 1,
+        claims: claim_bytes,
+        signature: sig.to_bytes().to_vec(),
+    };
+    let issued = IssuedIdentity {
+        certificate,
+        issuer: IssuerKey {
+            key_id: 1,
+            public_key: signer.verifying_key().to_bytes(),
+            expires_at: expires_at + 600,
+        },
+        actr_certificate: None,
+    };
+    key.certify(issued, &endpoint, now).unwrap()
+}
+
+#[tokio::test]
+async fn relay_rotation_tick_skips_when_sink_busy_and_receive_flushes_without_blocking() {
+    let mut fixture = Fixture::new().await;
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let mut remote = fixture.handshake().await;
+    let (_, _connection) = dial.await.unwrap().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let current = fixture.transport.actr_identity.borrow().clone();
+    let fresher = actr_identity_with_key(
+        &fixture.local,
+        fixture.now,
+        current.expires_at() + 120,
+        &current,
+        [9; 32],
+    );
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(Arc::new(fresher));
+
+    // Hold the channel sink to simulate an in-flight multi-fragment send.
+    let held_sink = entry.conn.sink().lock_owned().await;
+    {
+        let mut rotation = entry.rotation.lock().await;
+        rotation.enabled = true;
+        rotation.set_due_for_test(fixture.now);
+        tokio::time::timeout(Duration::from_millis(200), rotation.tick(42, &entry))
+            .await
+            .expect("tick must not block while sink is busy")
+            .unwrap();
+        assert!(!rotation.has_candidate_for_test());
+    }
+
+    // Releasing the sink lets the next tick start rotation and transmit [READY].
+    drop(held_sink);
+    entry.rotation.lock().await.tick(42, &entry).await.unwrap();
+    let Message::Binary(ready_wire) = fixture.next_message().await else {
+        panic!("expected encrypted [READY] frame");
+    };
+    let (chan, ready_record) = decode_data(ready_wire, MAX_FRAME).unwrap();
+    assert_eq!(chan, 42);
+    let ready_plain = remote
+        .receive(&ready_record, None, fixture.now)
+        .unwrap()
+        .application
+        .unwrap();
+    assert_eq!(ready_plain, vec![0xf0]);
+
+    // Hold the sink again when remote [READY] arrives: receive() must return
+    // immediately without blocking the shared read loop, then flush [EXCHANGE]
+    // once the sink is released.
+    let held_sink = entry.conn.sink().lock_owned().await;
+    let remote_ready = Bytes::from(one_record(remote.send(&[0xf0], fixture.now).unwrap()));
+    let budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
+    tokio::time::timeout(
+        Duration::from_millis(200),
+        fixture
+            .client
+            .receive_secure(42, remote_ready, &fixture.transport, &budget),
+    )
+    .await
+    .expect("receive_secure must not block on contended channel sink")
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), fixture.captured.recv())
+            .await
+            .is_err(),
+        "rotation exchange must wait behind the held sink"
+    );
+    drop(held_sink);
+    let Message::Binary(exchange_wire) = fixture.next_message().await else {
+        panic!("expected encrypted [EXCHANGE] frame after sink release");
+    };
+    let (chan, exchange_record) = decode_data(exchange_wire, MAX_FRAME).unwrap();
+    assert_eq!(chan, 42);
+    let exchange_plain = remote
+        .receive(&exchange_record, None, fixture.now)
+        .unwrap()
+        .application
+        .unwrap();
+    assert_eq!(exchange_plain.first(), Some(&0xf1));
+}
+
+#[tokio::test]
+async fn relay_rotation_times_out_stalled_handshake_behind_barrier() {
+    let mut fixture = Fixture::new().await;
+    let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
+    fixture.connected(Some(request)).await.unwrap();
+    let _remote = fixture.handshake().await;
+    let (_, _connection) = dial.await.unwrap().unwrap();
+    let entry = fixture.client.channels.read().await[&42].clone();
+    let writer = entry.conn.sink().lock_owned().await;
+    {
+        let mut rotation = entry.rotation.lock().await;
+        rotation.enabled = true;
+        rotation.set_barrier_for_test(writer);
+        rotation.set_started_at_for_test(
+            tokio::time::Instant::now()
+                .checked_sub(Duration::from_secs(11))
+                .unwrap(),
+        );
+        assert!(rotation.tick(42, &entry).await.is_err());
+        rotation.clear();
+    }
+    assert!(
+        entry.conn.sink().try_lock_owned().is_ok(),
+        "clearing timed-out rotation must release the sink barrier"
+    );
+}
+
+#[tokio::test]
+async fn admission_requires_both_routing_and_actr_expiry_to_advance() {
+    let mut fixture = Fixture::new().await;
+    let base = fixture.transport.actr_identity.borrow().clone();
+    let routing_exp = fixture.now + 300;
+    let actr_exp = base.expires_at();
+    let initial_actr = Arc::new(actr_identity_with_key(
+        &fixture.local,
+        fixture.now,
+        actr_exp,
+        &base,
+        [9; 32],
+    ));
+    fixture
+        .transport
+        .actr_identity
+        .send_replace(initial_actr.clone());
+    let mut admission = rotation::Admission::new(7, routing_exp, actr_exp);
+
+    // Actr cert extends past actr_exp, but routing cert does not extend past
+    // routing_exp: Admission must NOT submit Renew (server would close 1008).
+    let same_routing = Arc::new(local_identity_with_expiry(
+        &fixture.local,
+        fixture.now,
+        routing_exp,
+    ));
+    let newer_actr = Arc::new(actr_identity_with_key(
+        &fixture.local,
+        fixture.now,
+        actr_exp + 120,
+        &initial_actr,
+        [9; 32],
+    ));
+    admission
+        .submit(Ok((same_routing, newer_actr.clone())), &fixture.transport)
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), fixture.captured.recv())
+            .await
+            .is_err(),
+        "Renew must not be sent when routing expiry did not strictly increase"
+    );
+
+    // Once both routing and actr expiries strictly advance, Renew is submitted.
+    let newer_routing = Arc::new(local_identity_with_expiry(
+        &fixture.local,
+        fixture.now,
+        routing_exp + 120,
+    ));
+    admission
+        .submit(Ok((newer_routing, newer_actr)), &fixture.transport)
+        .await
+        .unwrap();
+    let Message::Text(text) = fixture.next_message().await else {
+        panic!("expected Renew control message");
+    };
+    assert!(matches!(
+        serde_json::from_str::<ClientControl>(&text).unwrap(),
+        ClientControl::Renew { .. }
+    ));
+}

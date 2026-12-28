@@ -212,6 +212,16 @@ final class RuntimeInstance {
         watchdogDeadlineUptime = uptime + Self.heartbeatWatchdogInterval
     }
 
+    /// Refreshes the watchdog deadline when the app returns to the active
+    /// foreground state after JS timers were paused while inactive/backgrounded.
+    func resetWatchdogDeadline(from uptime: TimeInterval) {
+        guard !isDestroyed else { return }
+        let interval = firstHeartbeatUptime == nil
+            ? Self.startupWatchdogInterval
+            : Self.heartbeatWatchdogInterval
+        watchdogDeadlineUptime = uptime + interval
+    }
+
     /// Tears the whole instance down without waiting for RN's asynchronous JS
     /// teardown. A blocked legacy JS thread cannot be forcibly terminated, but
     /// invalidating this bridge detaches its shell and lets the pool replace it.

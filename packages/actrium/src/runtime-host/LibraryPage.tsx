@@ -60,9 +60,9 @@ export function LibraryPage(props: LibraryPageProps) {
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
   const { compact, measureHistory } = useLibraryLayout(isHistory);
-  const title = isHistory ? 'History' : 'Bookmarks';
+  const title = isHistory ? 'History' : 'Favorites';
   const page = isHistory ? props.page : undefined;
-  const emptyMessage = props.search?.query ? 'No results found' : isHistory ? 'No history yet' : 'No bookmarks yet';
+  const emptyMessage = props.search?.query ? 'No results found' : isHistory ? 'No history yet' : 'No favorites yet';
   const card = { backgroundColor: colors.background, borderColor: colors.border };
   const formatTime = useVisitTimeFormatter(kind, items);
   const sections = useMemo(() => {

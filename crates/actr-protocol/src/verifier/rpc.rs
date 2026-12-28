@@ -1,8 +1,7 @@
-//! Short verifier grants for authenticated RPC transports.
+//! Verifier grants for authenticated RPC transports.
 use super::{RealmVerifier, hash_bytes};
 use prost::Message;
 pub const PATH: &str = "/rpc-authorization/query";
-pub const MAX_TTL_MS: u64 = 5000;
 #[derive(Clone, PartialEq, Eq, Message)]
 pub struct Request {
     #[prost(bytes = "vec", tag = "1")]
@@ -160,7 +159,7 @@ pub fn signing_input(c: &Claims) -> Result<Vec<u8>, String> {
         || !digest32(&c.authority_digest)
         || !digest32(&c.profile_digest)
         || c.issued_at_ms == 0
-        || !(1..=MAX_TTL_MS).contains(&c.not_after_ms.saturating_sub(c.issued_at_ms))
+        || c.not_after_ms <= c.issued_at_ms
     {
         return Err("invalid RPC authorization claims".into());
     }
@@ -300,6 +299,51 @@ mod tests {
             let mut changed = g.clone();
             change(changed.claims.as_mut().unwrap());
             assert!(changed.verify(&t, &r, 1500).is_err());
+        }
+    }
+
+    #[test]
+    fn rpc_authorization_accepts_long_lived_grants_and_rejects_invalid_lifetimes() {
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let (trust, request, base_grant) = fixture();
+        let base_claims = base_grant.claims.unwrap();
+
+        for ttl_ms in [3_600_000_u64, 86_400_000_u64] {
+            let mut claims = base_claims.clone();
+            claims.issued_at_ms = 10_000;
+            claims.not_after_ms = claims.issued_at_ms + ttl_ms;
+            let signature = key
+                .sign(&signing_input(&claims).unwrap())
+                .to_bytes()
+                .to_vec();
+            let grant = Grant {
+                claims: Some(claims.clone()),
+                signature,
+            };
+            assert!(grant.verify(&trust, &request, claims.issued_at_ms).is_ok());
+            assert!(
+                grant
+                    .verify(&trust, &request, claims.issued_at_ms + 60_000)
+                    .is_ok()
+            );
+            assert!(
+                grant
+                    .verify(&trust, &request, claims.not_after_ms - 1)
+                    .is_ok()
+            );
+            assert!(grant.verify(&trust, &request, claims.not_after_ms).is_err());
+            assert!(
+                grant
+                    .verify(&trust, &request, claims.issued_at_ms - 1_001)
+                    .is_err()
+            );
+        }
+
+        for (issued_at_ms, not_after_ms) in [(10_000, 10_000), (10_000, 9_999), (0, 60_000)] {
+            let mut invalid = base_claims.clone();
+            invalid.issued_at_ms = issued_at_ms;
+            invalid.not_after_ms = not_after_ms;
+            assert!(signing_input(&invalid).is_err());
         }
     }
 }

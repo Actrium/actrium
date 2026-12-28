@@ -209,6 +209,25 @@ timer_inventory! {
         success: "matching shutdown acknowledgement", interrupt: "Guest exit or teardown cancellation",
         expiry: "return a shutdown timeout", reset: "next operation only", external: false
     },
+    OCI_EXTERNAL_IPC_IO => {
+        id: "oci.external.ipc_io", owner: "oci_external", category: FailureDeadline,
+        duration: "30s", arm: "perform a startup handshake exchange or write an OCI IPC frame",
+        success: "frame read or write completes", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the external OCI Guest transport fail-closed", reset: "next frame only", external: false
+    },
+    OCI_EXTERNAL_DRAIN_TIMEOUT => {
+        id: "oci.external.drain_timeout", owner: "oci_external", category: FailureDeadline,
+        duration: "DRAIN_TIMEOUT (35s)", arm: "an in-flight external OCI invocation is abandoned by its caller",
+        success: "Guest returns the abandoned InvokeResult", interrupt: "gate revocation or driver shutdown",
+        expiry: "close the stalled external OCI Guest socket", reset: "next abandoned invocation", external: false
+    },
+    OCI_EXTERNAL_HOST_CALL => {
+        id: "oci.external.host_call", owner: "oci_external", category: FailureDeadline,
+        duration: "clamped remaining business deadline (up to 30s)",
+        arm: "forward an authorized HostRequest dependency call on the caller task",
+        success: "dependency call completes within budget", interrupt: "caller auth withdrawal or business deadline",
+        expiry: "return TimedOut to the Guest before the caller deadline expires", reset: "next HostRequest only", external: false
+    },
     WASM_RECOVERY_REPLY_DRAIN => {
         id: "wasm.node.recovery_reply_drain", owner: "node", category: FailureDeadline,
         duration: "5s", arm: "replacement Guest initialization fails and request intake closes",
@@ -462,12 +481,6 @@ timer_inventory! {
         duration: "payload retry policy", arm: "transient peer send fails",
         success: "backoff deadline", interrupt: "send future cancellation",
         expiry: "retry send", reset: "successful send or new request", external: false
-    },
-    PEER_RPC_AUTHORIZATION_RECHECK => {
-        id: "peer.rpc.authorization_recheck", owner: "peer_gate", category: FailureDeadline,
-        duration: "bounded by the current RPC grant", arm: "authenticated RPC pending",
-        success: "operation completed", interrupt: "caller or channel cancelled",
-        expiry: "recheck authorization or reject the operation", reset: "fresh authorization only", external: false
     },
     RTC_PINNED_SEND_DEADLINE => {
         id: "rtc.pinned_send_deadline", owner: "rtc", category: FailureDeadline,
@@ -847,6 +860,12 @@ timer_inventory! {
         duration: "WasmRuntimeLimits.epoch_tick", arm: "EpochTicker thread starts",
         success: "ticker thread wake", interrupt: "EpochTicker drop/unpark",
         expiry: "increment Wasmtime engine epoch", reset: "fixed configured schedule", external: true
+    },
+    OTLP_HTTP_EXPORT_DEADLINE => {
+        id: "observability.otlp_http_export", owner: "observability", category: FailureDeadline,
+        duration: "PROFILE_OTLP_HTTP_REQUEST_TIMEOUT (4s)", arm: "Profile OTLP HTTP export starts on background runtime",
+        success: "collector headers and bounded response body complete", interrupt: "OTel session shutdown cancellation",
+        expiry: "abort the in-flight HTTP request and fail the export", reset: "each OTLP HTTP request", external: false
     }
 }
 
@@ -1274,6 +1293,10 @@ mod tests {
             (
                 "wire/webrtc/rtc/fault.rs",
                 "the instrumented webrtc Runtime must preserve upstream std::time::Instant method signatures; PolicyClock owns Actr recovery deadlines",
+            ),
+            (
+                "wire/webrtc/rtc/runtime.rs",
+                "OtelScopedWebRtcRuntime forwards upstream webrtc::runtime::Runtime::now(std::time::Instant) to the inner runtime and never makes an Actr lifecycle decision",
             ),
             (
                 "wire/webrtc/rtc/media.rs",

@@ -392,7 +392,7 @@ impl MembershipController {
 pub fn spawn_membership_controller(
     controller: MembershipController,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(controller.run())
+    crate::observability::spawn_otel_scoped(controller.run())
 }
 
 #[cfg(test)]

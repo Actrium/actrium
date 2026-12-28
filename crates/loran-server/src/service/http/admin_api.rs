@@ -7,7 +7,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post, put},
 };
-use issuer::app_profile::{ConnectionDefaults, ConnectionOverrides, ProfileChange};
+use issuer::app_profile::{
+    ConnectionDefaults, ConnectionOverrides, ObservabilityDefaults, ObservabilityOverrides,
+    ProfileChange,
+};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use loran_sdk::control::{
     AdminApiService, ConfigType, CreateRealmRequest, NonceCredential, RealmInfo, UpdateRealmRequest,
@@ -52,6 +55,7 @@ pub struct AdminApiState {
     pub(super) verifier: verifier_status::VerifierAdmin,
     pub(super) provider: Option<String>,
     pub(super) connection_defaults: Option<ConnectionDefaults>,
+    pub(super) observability_defaults: Option<ObservabilityDefaults>,
     pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
     pub(super) app_domain: String,
     pub(super) asp: Option<loran_asp::server::Server>,
@@ -267,7 +271,10 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "superv_managed": !state.realm_writes_enabled,
             "provider_id":state.provider,
             "connection_defaults":state.connection_defaults,
+            "observability_defaults":state.observability_defaults,
             "managed_application_connection_overrides": state.realm_writes_enabled
+                && state.asp.is_some() && state.creation_endpoints.is_some(),
+            "managed_application_observability": state.realm_writes_enabled
                 && state.asp.is_some() && state.creation_endpoints.is_some(),
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
@@ -347,6 +354,8 @@ struct CreateAppBody {
     display_name: Option<String>,
     #[serde(default)]
     connection_overrides: ConnectionOverrides,
+    #[serde(default)]
+    observability: ObservabilityOverrides,
 }
 
 fn default_true() -> bool {
@@ -395,6 +404,7 @@ async fn create_app(
         display_name: body.display_name,
         application_template_id,
         connection_overrides: body.connection_overrides,
+        observability: body.observability,
         ..Default::default()
     };
     match state

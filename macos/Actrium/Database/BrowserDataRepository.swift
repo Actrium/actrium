@@ -461,14 +461,18 @@ final class BrowserDataRepository {
         }
     }
 
-    private static func databasePath() -> String {
+    static func appSupportDirectory() -> URL {
         let fileManager = FileManager.default
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let appFolder = appSupport.appendingPathComponent("Actro", isDirectory: true)
         if !fileManager.fileExists(atPath: appFolder.path) {
             try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
         }
-        return AppleBrowserStorageDatabase.databasePath(in: appFolder)
+        return appFolder
+    }
+
+    private static func databasePath() -> String {
+        return AppleBrowserStorageDatabase.databasePath(in: appSupportDirectory())
     }
 
     static func isBrowserPageURL(_ url: URL) -> Bool {

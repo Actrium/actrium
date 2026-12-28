@@ -107,6 +107,8 @@ const DIAG_BUFFER_LIMIT = 200;
 export class Engine implements IEngine {
   private runtime: JSEngineRuntime | null = null;
   private context: SandboxScope | null = null;
+  private guestInvoke?: KeelReconcilerGlobal['invokeCallback'];
+  private guestReconciler?: KeelReconcilerGlobal;
   private registry: ComponentRegistry;
   /**
    * Callback Registry - owned by this Engine instance
@@ -702,6 +704,8 @@ export class Engine implements IEngine {
    * Extracted from initializeRuntime for readability.
    */
   private _createBridge(): void {
+    this.guestInvoke = undefined;
+    this.guestReconciler = undefined;
     const debug = this.options.debug;
     const logger = this.options.logger;
 
@@ -719,12 +723,7 @@ export class Engine implements IEngine {
       onSerializedBatch: this.options.onSerializedBatch,
       // Guest callback releaser
       guestReleaseCallback: (fnId) => {
-        const reconciler = this.context?.extract('KeelReconciler') as
-          | { releaseCallback?: (fnId: string) => void }
-          | undefined;
-        if (reconciler?.releaseCallback) {
-          reconciler.releaseCallback(fnId);
-        }
+        this.getGuestReconciler()?.releaseCallback?.(fnId);
       },
       onGuestOperations: (batch: BridgeOperationBatch) => {
         const t0 = Date.now();
@@ -780,21 +779,31 @@ export class Engine implements IEngine {
     return this._invokeGuestCallback(fnId, args);
   }
 
+  // Extracting a namespace copies all its properties across JSI. Keep only
+  // live dispatchers for this runtime, never the result of resolving an ID.
+  private getGuestReconciler() {
+    if (this.guestReconciler) return this.guestReconciler;
+    const api = this.context?.extract('KeelReconciler') as KeelReconcilerGlobal | undefined;
+    if (typeof api?.invokeCallback === 'function') this.guestReconciler = api;
+    return api;
+  }
+
   private _invokeGuestCallback(fnId: string, args: ReviewedUnknown[]): ReviewedUnknown {
     // Fast path: node-vm / native JSI providers return live function references from
     // extract(), so the guest's invokeCallback can be called directly.
     if (/^fn_\d+$/.test(fnId)) {
+      const cachedInvoke = this.guestInvoke;
+      if (cachedInvoke) return cachedInvoke(fnId, args);
       const keelNs = this.context?.extract('__keel') as Record<string, unknown> | undefined;
       const invokeCallback = keelNs?.invokeCallback as
         | ((fnId: string, args: ReviewedUnknown[]) => ReviewedUnknown)
         | undefined;
       if (typeof invokeCallback === 'function') {
+        this.guestInvoke = invokeCallback;
         return invokeCallback(fnId, args);
       }
     }
-    const reconciler = this.context?.extract('KeelReconciler') as
-      | { invokeCallback?: (fnId: string, args: ReviewedUnknown[]) => ReviewedUnknown }
-      | undefined;
+    const reconciler = this.getGuestReconciler();
     if (typeof reconciler?.invokeCallback === 'function') {
       return reconciler.invokeCallback(fnId, args);
     }
@@ -2227,6 +2236,8 @@ ${assignments.join('\n')}
 
     this.context?.dispose();
     this.context = null;
+    this.guestInvoke = undefined;
+    this.guestReconciler = undefined;
     this.runtime?.dispose();
     this.runtime = null;
 
@@ -2301,6 +2312,8 @@ ${assignments.join('\n')}
       // Ignore errors during force dispose
     }
     this.context = null;
+    this.guestInvoke = undefined;
+    this.guestReconciler = undefined;
 
     try {
       this.runtime?.dispose();

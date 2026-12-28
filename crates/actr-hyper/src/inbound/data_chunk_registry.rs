@@ -222,7 +222,6 @@ struct RegistryInner {
     panic_count: Arc<AtomicU64>,
     dropped_count: Arc<AtomicU64>,
     incoming_guard: RwLock<Option<Arc<dyn IncomingGuard>>>,
-    rpc_authorizer: std::sync::OnceLock<Arc<dyn crate::outbound::OutboundRpcAuthorizer>>,
 }
 
 /// DataChunkRegistry - Stream chunk callback manager
@@ -279,7 +278,6 @@ impl DataChunkRegistry {
                 panic_count: Arc::new(AtomicU64::new(0)),
                 dropped_count: Arc::new(AtomicU64::new(0)),
                 incoming_guard: RwLock::new(None),
-                rpc_authorizer: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -290,16 +288,6 @@ impl DataChunkRegistry {
             .incoming_guard
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
-    }
-
-    pub(crate) fn install_rpc_authorizer(
-        &self,
-        authorizer: Arc<dyn crate::outbound::OutboundRpcAuthorizer>,
-    ) -> ActrResult<()> {
-        self.inner
-            .rpc_authorizer
-            .set(authorizer)
-            .map_err(|_| ActrError::InvalidArgument("RPC authorizer already installed".into()))
     }
 
     async fn authorize_chunk(
@@ -725,19 +713,6 @@ impl DataChunkRegistry {
         {
             return;
         }
-        if self
-            .inner
-            .rpc_authorizer
-            .get()
-            .is_some_and(|authorizer| !authorizer.allows_unbound_stream(&sender_id))
-        {
-            tracing::warn!(
-                stream_id = %chunk.stream_id,
-                sender = %sender_id.to_string_repr(),
-                "dropping unauthorized inbound unbound DataChunk"
-            );
-            return;
-        }
         let stream_id = self
             .inner
             .incoming_guard
@@ -1041,7 +1016,7 @@ impl DataChunkRegistry {
     ) -> (mpsc::Sender<QueuedChunk>, StreamWorker) {
         let (tx, rx) = mpsc::channel(self.inner.queue_depth);
         let done = Arc::new(WorkerDone::new());
-        let handle = tokio::spawn(Self::worker_loop(
+        let handle = crate::observability::spawn_otel_scoped(Self::worker_loop(
             stream_id.to_string(),
             generation,
             rx,

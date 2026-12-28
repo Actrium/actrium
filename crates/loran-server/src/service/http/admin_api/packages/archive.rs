@@ -185,6 +185,7 @@ mod tests {
                 publisher: "publisher.example".to_string(),
                 name: "echo-ui".to_string(),
                 version: "1.0.0".to_string(),
+                display_name: None,
             },
             workload: WorkloadDescriptor {
                 config: Default::default(),

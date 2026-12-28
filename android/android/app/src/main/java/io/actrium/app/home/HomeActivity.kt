@@ -1,9 +1,14 @@
 package io.actrium.app.home
 
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -16,9 +21,11 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
-import android.view.SurfaceView
+import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -34,7 +41,9 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -51,6 +60,7 @@ import io.actrium.app.data.repository.AppBookmarkRepository
 import io.actrium.app.data.repository.BrowserDataRepository
 import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.GuestPresentation
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererExitKind
 import io.actrium.app.renderer.RendererProcessPool
@@ -137,6 +147,7 @@ class HomeActivity : AppCompatActivity() {
         KeelCapabilityBroker(
             authorizer = permissionController,
             onTabTitle = viewModel::setGuestTitle,
+            onReportError = { DiagnosticLog.save(applicationContext, it) },
             fileExporter = guestFileExporter,
             serviceInvoker = realmServiceInvoker,
             clipboardWriter = KeelCapabilityBroker.ClipboardWriter { _, text, completion ->
@@ -187,7 +198,7 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererExited = { fingerprint, attachments, exitKind ->
+            onRendererExited = { _, attachments, exitKind ->
                 attachments.forEach(::closeInvalidatedGuestSession)
                 val now = SystemClock.elapsedRealtime()
                 lastSilentReloadAtMs.entries.removeIf { now - it.value >= SILENT_RELOAD_WINDOW_MS }
@@ -210,9 +221,11 @@ class HomeActivity : AppCompatActivity() {
                 val crashedTabIds = attachments.map { it.tabId }.filterNot { it in silentTabIds }
                 if (crashedTabIds.isNotEmpty()) {
                     presentError(
-                        "Renderer Crashed",
-                        "The renderer process for $fingerprint exited unexpectedly " +
-                            "(tabs: ${crashedTabIds.joinToString()}). Reload the address to retry.",
+                        "App temporarily unavailable",
+                        DiagnosticLog.failure(
+                            this, currentTabAddress(crashedTabIds.first()),
+                            "Renderer exited: $exitKind", "GUEST_ROOT_CRASHED",
+                        ),
                     )
                 }
             },
@@ -300,6 +313,8 @@ class HomeActivity : AppCompatActivity() {
     }
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
+    /** The page menu when it needs a window of its own (see [showPageMenu]). */
+    private var pageMenuDialog: Dialog? = null
     private var latestGuestAttachRevision: String? = null
     /** Reclaimed tabs mapped to the attachment whose renderer died. The
      *  active one reattaches on resume; the others restore lazily. */
@@ -311,10 +326,18 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var startPageView: StartPageView
     /** The address field owns focus: the bar is in its editing layout. */
     private var isEditingAddress = false
+
+    /** The window is temporarily marked as wanting the keyboard for the
+     *  address bar, until it holds the window focus again. */
+    private var restoreSoftInputModeWhenFocused = false
     /** Tracks the keyboard so dismissing it ends address editing. */
     private var addressKeyboardVisible = false
     /** Tallest content height seen, the baseline for keyboard detection. */
     private var addressRootHeight = 0
+    /** Pending confirmation that the keyboard really left address editing. */
+    private var addressKeyboardDismissalCheck: Runnable? = null
+    /** Whether the edge-to-edge status bar has been restyled for the shell. */
+    private var statusBarConfigured = false
     /** Whether the back circle was expanded into the back/forward pair. */
     private var navAreaExpanded = false
     private val guestFileExporter = GuestFileExporter(this, guestFileImporter, ::isFrontRevisionLive) { request, capability ->
@@ -394,21 +417,45 @@ class HomeActivity : AppCompatActivity() {
         setContentView(binding.root)
         configureKeyboardAvoidance()
 
-        // The content area hosts the renderer process's SurfacePackage.
-        val surfaceView = SurfaceView(this)
+        // The content area hosts the guest: on API 33+ the renderer's surface
+        // is embedded in a SurfaceView; below that the guest lives in a window
+        // of the renderer process over a placeholder view.
+        val guestHostView: View = if (GuestPresentation.useEmbeddedSurface) {
+            SurfaceView(this)
+        } else {
+            View(this)
+        }
         binding.flGuestContent.addView(
-            surfaceView,
+            guestHostView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool) { tabId ->
+        guestSurfaceController = GuestSurfaceController(guestHostView, rendererPool) { tabId ->
             guestFileImporter.showVideosFor(tabId)
             // The bar names whatever page the content area shows, so a surface
             // commit or a blank switch repaints it.
             renderAddressBarText()
         }
+        // The overview captures the tab it leaves behind only when it opens.
+        // A tab replaced by another page (a system page such as Discovery, a
+        // new tab, the WebView or the start page) must record its last frame
+        // here, or its card falls back to the black card background.
+        guestSurfaceController.onDisplayedGuestLeaving = ::captureGuestCard
+        // While the address bar is edited, the Guest's window is kept from
+        // taking focus (see onAddressFocusChanged). A touch on the Guest means
+        // the user is done with the address bar, so leave editing before the
+        // touch is handled: otherwise tapping a Guest field would only move
+        // the address bar's caret and typing would go to the address bar.
+        // Both listeners are no-ops on the embedded path.
+        guestSurfaceController.onGuestWindowTouched {
+            if (isEditingAddress) exitAddressEditing(hideKeyboard = false)
+        }
+        // The Guest's window holds the window focus while a Guest tab is
+        // displayed, so the system delivers Back to that window, not to this
+        // Activity. Run the usual Back handling in the host.
+        guestSurfaceController.onGuestWindowBack { onBackRequested() }
 
         // Web pages share the content area with the guest surface; exactly
         // one of the two is visible at a time.
@@ -717,6 +764,11 @@ class HomeActivity : AppCompatActivity() {
                             JSONObject()
                                 .put("reference", packageInfo.reference)
                                 .put("actrType", packageInfo.actrType)
+                                .apply {
+                                    packageInfo.displayName?.takeIf { it.isNotEmpty() }?.let {
+                                        put("displayName", it)
+                                    }
+                                }
                                 .put(
                                     "dependencies",
                                     JSONArray().apply {
@@ -859,7 +911,7 @@ class HomeActivity : AppCompatActivity() {
                 )
                 presentError(
                     "Could Not Open Guest",
-                    errorMessage ?: "The Guest renderer was invalidated",
+                    DiagnosticLog.failure(this, resolved.address, errorMessage ?: "The Guest renderer was invalidated"),
                 )
                 return@showGuestSurface
             }
@@ -894,24 +946,44 @@ class HomeActivity : AppCompatActivity() {
             )
             presentError(
                 "Could Not Open Guest",
-                errorMessage ?: "The Guest could not be attached",
+                DiagnosticLog.failure(this, resolved.address, errorMessage ?: "The Guest could not be attached"),
             )
         }
     }
 
-    /** Keeps both the native address bar and the embedded guest viewport above
-     *  the IME. Resizing the root also shrinks the SurfaceView, whose changed
-     *  callback forwards the new dimensions to the renderer process. */
+    /** The shell is white; once the window draws edge-to-edge, the status bar
+     *  is the padded window background and needs dark icons to stay readable. */
+    private fun configureStatusBar() {
+        if (statusBarConfigured) return
+        statusBarConfigured = true
+        // Android 15+ draws edge-to-edge and ignores statusBarColor, so the
+        // white background behind the padded status bar is what shows. Older
+        // edge-to-edge windows still paint this color.
+        window.statusBarColor = Color.WHITE
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
+    }
+
+    /** Applies the window insets: the top bar starts below the status bar, and
+     *  the content area above the IME/guest window. The renderer window
+     *  follows the content placeholder's layout, which shrinks with the
+     *  keyboard. */
     private fun configureKeyboardAvoidance() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val statusBar = insets.getInsets(WindowInsetsCompat.Type.statusBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             // Only the keyboard pushes the content up. The system navigation
-            // bar no longer reserves a bottom strip: pages and the start page
-            // extend behind it, so no black band sits under the bottom bar.
+            // bar does not reserve a bottom strip: pages and the start page
+            // extend behind it, so no black band sits under the content.
+            // The status bar is different: an edge-to-edge window (Android 15)
+            // would put the top bar under the clock and the battery, so the
+            // whole shell starts below it.
+            // A nonzero status bar inset is the edge-to-edge case: the bar is
+            // this window's own background, not a system-painted strip.
+            if (statusBar.top > 0) configureStatusBar()
             view.setPadding(
                 systemBars.left,
-                0,
+                statusBar.top,
                 systemBars.right,
                 ime.bottom,
             )
@@ -924,11 +996,44 @@ class HomeActivity : AppCompatActivity() {
             val height = view.height
             if (addressRootHeight == 0 || height > addressRootHeight) addressRootHeight = height
             val keyboardShowing = addressRootHeight - height > dp(120)
-            if (addressKeyboardVisible && !keyboardShowing && isEditingAddress) {
+            val hadKeyboard = addressKeyboardVisible
+            addressKeyboardVisible = keyboardShowing
+            if (keyboardShowing) {
+                cancelAddressKeyboardDismissalCheck()
+            } else if (hadKeyboard && isEditingAddress) {
+                if (GuestPresentation.useEmbeddedSurface) {
+                    // Embedded path: the keyboard is not shared with a second
+                    // window, so leaving editing can follow the keyboard at
+                    // once.
+                    exitAddressEditing()
+                } else {
+                    // Window focus moving between the Guest's window and the
+                    // address bar makes the IME drop the keyboard for a moment
+                    // before showing it again. Only a keyboard that stays down
+                    // means the user dismissed it.
+                    scheduleAddressKeyboardDismissalCheck()
+                }
+            }
+        }
+    }
+
+    /** Ends address editing once the keyboard has stayed down; a keyboard
+     *  that comes back before then (focus moving between windows) cancels. */
+    private fun scheduleAddressKeyboardDismissalCheck() {
+        if (addressKeyboardDismissalCheck != null) return
+        val check = Runnable {
+            addressKeyboardDismissalCheck = null
+            if (isEditingAddress && addressRootHeight - binding.root.height <= dp(120)) {
                 exitAddressEditing()
             }
-            addressKeyboardVisible = keyboardShowing
         }
+        addressKeyboardDismissalCheck = check
+        binding.root.postDelayed(check, KEYBOARD_DISMISSAL_CONFIRM_MS)
+    }
+
+    private fun cancelAddressKeyboardDismissalCheck() {
+        addressKeyboardDismissalCheck?.let { binding.root.removeCallbacks(it) }
+        addressKeyboardDismissalCheck = null
     }
 
     /** Grabs a thumbnail of the visible guest for the tab overview, then runs
@@ -959,7 +1064,7 @@ class HomeActivity : AppCompatActivity() {
             return
         }
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
-            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = bytes?.let(::decodeCard)
             if (bitmap != null) {
                 GuestTabStore.setSnapshot(tabId, bitmap)
             } else {
@@ -970,11 +1075,38 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    /** Records a guest's last frame as its overview card when the content
+     *  area moves on to another page. Fire-and-forget: the tab is already
+     *  leaving the screen, so the capture never delays the incoming page. */
+    private fun captureGuestCard(tabId: String) {
+        guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
+            val bitmap = bytes?.let(::decodeCard)
+            if (bitmap != null) {
+                GuestTabStore.setSnapshot(tabId, bitmap)
+            } else {
+                AppLog.w(TAG) { "guest card snapshot for $tabId unavailable" }
+            }
+        }
+    }
+
+    /** Decodes a renderer capture straight into the card's bitmap format.
+     *  A card is opaque page content, so RGB_565 halves what every tab holds
+     *  in memory compared with the decoder's ARGB default. */
+    private fun decodeCard(bytes: ByteArray): Bitmap? =
+        BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+        )
+
     /** The WebView renders in this process, so PixelCopy captures it directly
      *  (unlike the renderer's embedded surface). A software-Canvas draw can
      *  return blank pixels for hardware-accelerated WebView content. */
     private fun captureWebSnapshot(tabId: String, onDone: () -> Unit) {
-        if (webView.width <= 0 || webView.height <= 0 || !webView.isAttachedToWindow) {
+        if (webView.width <= 0 || webView.height <= 0 || webView.visibility != View.VISIBLE ||
+            !webView.isAttachedToWindow
+        ) {
             onDone()
             return
         }
@@ -990,13 +1122,37 @@ class HomeActivity : AppCompatActivity() {
             )
             PixelCopy.request(window, rect, bitmap, { result ->
                 if (result == PixelCopy.SUCCESS) {
-                    GuestTabStore.setSnapshot(tabId, bitmap)
+                    GuestTabStore.setSnapshot(tabId, cardThumbnail(bitmap))
                 } else {
                     AppLog.w(TAG) { "web snapshot for $tabId failed: $result" }
                 }
                 onDone()
             }, Handler(Looper.getMainLooper()))
         }.onFailure { onDone() }
+    }
+
+    /** Captures the web tab on screen as its card, when the WebView shows it. */
+    private fun captureDisplayedWebCard() {
+        currentWebTabId?.let { tabId -> captureWebSnapshot(tabId) {} }
+    }
+
+    /** Turns a web capture into the bitmap the overview card draws: scaled to
+     *  the card width and RGB_565, since a page snapshot is opaque. The card
+     *  is a few hundred pixels wide, so keeping a full-screen ARGB bitmap per
+     *  web tab would only cost memory. */
+    private fun cardThumbnail(bitmap: Bitmap): Bitmap {
+        val scale = minOf(1f, SNAPSHOT_MAX_WIDTH.toFloat() / bitmap.width)
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val card = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+        Canvas(card).drawBitmap(
+            bitmap,
+            Rect(0, 0, bitmap.width, bitmap.height),
+            Rect(0, 0, width, height),
+            Paint(Paint.FILTER_BITMAP_FLAG),
+        )
+        bitmap.recycle()
+        return card
     }
 
     private fun configureWebView() {
@@ -1029,6 +1185,20 @@ class HomeActivity : AppCompatActivity() {
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 updateWebAddress(url, isReload)
+            }
+
+            /** Keeps the tab's card current while the page is on screen. The
+             *  overview only captures the tab it finds displayed, and a
+             *  hidden or already replaced WebView cannot be copied, so a web
+             *  tab that leaves the content area would otherwise keep no
+             *  preview. Captured twice: the load event fires before some
+             *  pages swap their content (example.com replaces the plain
+             *  document with the localized one), and the host gets no
+             *  callback for that, so the settled frame is captured again
+             *  once the page has had time to change. */
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.post { captureDisplayedWebCard() }
+                view.postDelayed({ captureDisplayedWebCard() }, WEB_CARD_SETTLE_MS)
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -1556,6 +1726,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        dismissPageMenu()
         // The badge's Verifier polling only runs while the bar is on screen.
         assurancePoll?.cancel()
         assurancePoll = null
@@ -1569,6 +1740,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dismissPageMenu()
         HistoryStore.onChanged = null
         latestGuestAttachRevision = null
         reclaimedTabs.clear()
@@ -1589,6 +1761,16 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The menu window is sized and placed for the configuration it opened
+        // in. The manifest keeps this activity through resizes and UI-mode
+        // changes, so its fixed width and top margin can leave the card
+        // off-screen while its transparent overlay still takes touches.
+        // Close it; the next open measures the address bar again.
+        dismissPageMenu()
     }
 
     private fun hasLiveCommittedRegistration(tabId: String): Boolean {
@@ -1696,6 +1878,7 @@ class HomeActivity : AppCompatActivity() {
                     RealmDiscoverySession.Package(
                         reference = packageInfo.optString("reference"),
                         actrType = packageInfo.optString("actrType"),
+                        displayName = packageInfo.optString("displayName").takeIf { it.isNotEmpty() },
                         dependencies = (0 until dependencies.length()).mapNotNull { dependencyIndex ->
                             dependencies.optJSONObject(dependencyIndex)?.let { dependency ->
                                 RealmDiscoverySession.Dependency(
@@ -1727,19 +1910,6 @@ class HomeActivity : AppCompatActivity() {
             emptyList()
         }
 
-    /** Managed binding ids for [actrType]; a missing binding is an empty lookup. */
-    private suspend fun bindingCandidatesOf(
-        endpoint: RealmServiceInvoker.DiscoveryEndpoint,
-        actrType: String,
-    ): List<RealmDiscoverySession.Candidate> =
-        try {
-            endpoint.discoverProfileBinding(actrType).map {
-                RealmDiscoverySession.Candidate(it.serialNumber, it.realm)
-            }
-        } catch (e: ActrException.NotFound) {
-            emptyList()
-        }
-
     /** Opens (or reuses) the source tab's live Front/Service connection. */
     private suspend fun connectDiscoverySource(
         source: RealmDiscoverySession.Source,
@@ -1755,7 +1925,6 @@ class HomeActivity : AppCompatActivity() {
             serviceId = endpoint.serviceId,
             kind = endpoint.kind,
             discoverCandidates = { actrType -> candidatesOf(endpoint, actrType) },
-            discoverBinding = { actrType -> bindingCandidatesOf(endpoint, actrType) },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 endpoint.applicationAssurance(frontId, serviceId, dependencyIds).let {
                     RealmDiscoverySession.AssuranceResult(it.valueJson, it.unavailableCode)
@@ -1779,7 +1948,10 @@ class HomeActivity : AppCompatActivity() {
                 ) {
                     pendingRestore = null
                 }
-                presentError(effect.content.title, effect.content.message)
+                val message = effect.technicalFailureAddress?.let {
+                    DiagnosticLog.failure(this, it, effect.content.message, "ACTR_OPEN_FAILED")
+                } ?: effect.content.message
+                presentError(effect.content.title, message)
             }
             is HomeEffect.ShowInvitePrompt -> {
                 inviteBelongsToRestore = pendingRestore?.generation == effect.navigationGeneration
@@ -1940,8 +2112,9 @@ class HomeActivity : AppCompatActivity() {
         displayedContentTabId?.let { tabId -> GuestTabStore.tabs().firstOrNull { it.tabId == tabId } }
 
     /** The badge verdict for the tab on screen, with its cached Verifier answer. */
-    private fun displayedSecurityState(): TabSecurityState {
-        val tab = displayedTab() ?: return TabSecurityState.Unknown
+    private fun displayedSecurityState(): TabSecurityState? {
+        val tab = displayedTab() ?: return null
+        if (isStartPageVisible() || !TabSecurityPolicy.showsAddressSecurity(tab.address, tab.isLoaded)) return null
         val assurance = assuranceVerdicts[tab.tabId]
             ?.takeIf { it.frontRevision == tab.frontRevision }
             ?.assurance
@@ -2017,11 +2190,7 @@ class HomeActivity : AppCompatActivity() {
      */
     private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
-        val style = if (isEditingAddress || isStartPageVisible()) {
-            null
-        } else {
-            securityStyle(displayedSecurityState())
-        }
+        val style = if (isEditingAddress) null else displayedSecurityState()?.let(::securityStyle)
         val symbol = style?.symbol
         if (style == null || symbol == null) {
             badge.visibility = View.GONE
@@ -2178,8 +2347,6 @@ class HomeActivity : AppCompatActivity() {
                 packages = dependencies,
                 realm = source.realm,
                 discover = { actrType -> candidatesOf(endpoint, actrType) },
-                discoverBinding = { actrType -> bindingCandidatesOf(endpoint, actrType) },
-                managedTypes = source.managedTypes(),
             )
             val dependencyIds = instances
                 .flatMap { it.actrIds }
@@ -2218,6 +2385,12 @@ class HomeActivity : AppCompatActivity() {
     private fun onAddressFocusChanged(focused: Boolean) {
         if (focused == isEditingAddress) return
         isEditingAddress = focused
+        if (!GuestPresentation.useEmbeddedSurface) {
+            // The Guest lives in a window of its own. While the address bar
+            // is edited, that window must not hold window focus, or the
+            // keyboard would stay with the Guest instead of the address bar.
+            guestSurfaceController.setGuestFocusable(!focused)
+        }
         if (focused) {
             // The resting bar names the page on screen; editing needs the
             // address itself. Rendered here, not from the resting text, so the
@@ -2227,10 +2400,49 @@ class HomeActivity : AppCompatActivity() {
                 binding.etAddress.setText(address)
                 binding.etAddress.setSelection(address.length)
             }
+            if (!GuestPresentation.useEmbeddedSurface) {
+                // The IME shows itself for a window that gains focus with a
+                // focused field, but only when that window does not ask it to
+                // stay hidden, and it treats a window that was not its client
+                // as asking exactly that. Mark the window as wanting the
+                // keyboard until it has regained the focus; the IME reads this
+                // when the focus arrives and the window then goes back to
+                // normal.
+                window.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                )
+                restoreSoftInputModeWhenFocused = true
+                if (binding.root.hasWindowFocus()) restoreAddressSoftInputMode()
+            }
         } else {
+            if (!GuestPresentation.useEmbeddedSurface) restoreAddressSoftInputMode()
             renderAddressBarText()
         }
         updateAddressBarMode()
+    }
+
+    /** Returns the window's keyboard behaviour to normal once the IME has
+     *  had the chance to show the keyboard for the address bar. */
+    private fun restoreAddressSoftInputMode() {
+        if (!restoreSoftInputModeWhenFocused) return
+        restoreSoftInputModeWhenFocused = false
+        // Keep adjustResize: setSoftInputMode() replaces the whole field, and
+        // dropping the adjust bits would stop the window shrinking for the
+        // keyboard.
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Window focus comes back here from the Guest's window when the
+        // address bar starts being edited (see onAddressFocusChanged).
+        if (hasFocus && restoreSoftInputModeWhenFocused) {
+            binding.root.post { restoreAddressSoftInputMode() }
+        }
     }
 
     /** Paints the bar for its current mode: the address while the field is
@@ -2320,8 +2532,14 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun exitAddressEditing() {
+    /** Leaves address editing. [hideKeyboard] is off when the keyboard is
+     *  about to be used elsewhere, such as by a Guest field the user just
+     *  tapped: hiding it there would close the keyboard between the two
+     *  fields and the user would have to tap again to keep typing. */
+    private fun exitAddressEditing(hideKeyboard: Boolean = true) {
+        cancelAddressKeyboardDismissalCheck()
         binding.etAddress.clearFocus()
+        if (!hideKeyboard) return
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         imm?.hideSoftInputFromWindow(binding.etAddress.windowToken, 0)
     }
@@ -2404,7 +2622,7 @@ class HomeActivity : AppCompatActivity() {
             restorePreviousRegistration(previousRegistration)
             presentError(
                 "Could Not Refresh Guest",
-                errorMessage ?: "The Guest could not be refreshed.",
+                DiagnosticLog.failure(this, tab.address, errorMessage ?: "The Guest could not be refreshed."),
             )
         }
     }
@@ -2415,9 +2633,10 @@ class HomeActivity : AppCompatActivity() {
             // from the navigation state rather than the field's text.
             ?: viewModel.state.value.addressBarText.takeIf { it.isNotEmpty() }
 
-    /** The page menu, opening upward from the capsule: bookmark/unbookmark,
+    /** The page menu, opening downward from the capsule: bookmark/unbookmark,
      *  open in a new tab, copy the URL. It never covers the address field. */
     private fun showPageMenu() {
+        dismissPageMenu()
         val address = pageAddress() ?: return
         // Favorites never persist invite arguments, so the toggle resolves the
         // same stripped address the bookmark sheet saves.
@@ -2425,6 +2644,9 @@ class HomeActivity : AppCompatActivity() {
         val anchor = binding.etAddress.parent as? View ?: return
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            // The card fills the width of its window; taps between its rows
+            // belong to the card, not to the overlay that closes the menu.
+            isClickable = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
@@ -2433,23 +2655,25 @@ class HomeActivity : AppCompatActivity() {
             }
         }
         val favorited = FavoriteStore.contains(favoriteAddress)
-        var popup: PopupWindow? = null
+        var dismissMenu: () -> Unit = {}
 
-        val source = displayedTab()?.takeIf(::canOpenDiscovery)
-        val jump = source?.let { tab ->
-            {
-                popup?.dismiss()
-                openDiscovery(tab)
+        displayedSecurityState()?.let { state ->
+            val source = displayedTab()?.takeIf(::canOpenDiscovery)
+            val jump = source?.let { tab ->
+                {
+                    dismissMenu()
+                    openDiscovery(tab)
+                }
             }
+            menu.addView(securityMenuRow(state, jump))
+            menu.addView(menuDivider())
         }
-        menu.addView(securityMenuRow(displayedSecurityState(), jump))
-        menu.addView(menuDivider())
 
         // System pages (`about:`) and other non-addressable targets cannot be
-        // bookmarked, so they never offer an action that would do nothing.
+        // added to Favorites, so they never offer an action that would do nothing.
         if (FavoriteStore.canBookmark(favoriteAddress)) {
-            menu.addView(menuRow(if (favorited) "Remove Bookmark" else "Add Bookmark") {
-                popup?.dismiss()
+            menu.addView(menuRow(if (favorited) "Remove from Favorites" else "Add to Favorites") {
+                dismissMenu()
                 if (favorited) {
                     FavoriteStore.remove(favoriteAddress)
                 } else {
@@ -2469,7 +2693,7 @@ class HomeActivity : AppCompatActivity() {
             })
         }
         menu.addView(menuRow("Open in New Tab") {
-            popup?.dismiss()
+            dismissMenu()
             PageMenuPolicy.openInNewTab(
                 address,
                 clearActiveTab = { GuestTabStore.setActive(null) },
@@ -2477,22 +2701,114 @@ class HomeActivity : AppCompatActivity() {
             )
         })
         menu.addView(menuRow("Copy URL") {
-            popup?.dismiss()
+            dismissMenu()
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("url", address))
         })
 
         val width = anchor.width
-        val window = PopupWindow(menu, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
-        window.isOutsideTouchable = true
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        window.elevation = dp(8).toFloat()
-        popup = window
         menu.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
-        window.showAsDropDown(anchor, 0, -(anchor.height + menu.measuredHeight + dp(8)))
+        if (GuestPresentation.useEmbeddedSurface) {
+            val window = PopupWindow(menu, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+            window.isOutsideTouchable = true
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window.elevation = dp(8).toFloat()
+            dismissMenu = { window.dismiss() }
+            window.showAsDropDown(anchor, 0, dp(8))
+        } else {
+            dismissMenu = showPageMenuWindow(menu, anchor, width)
+        }
+    }
+
+    /**
+     * Presents the page menu in a window of its own on the renderer-window
+     * path. Below API 33 the Guest lives in a renderer-owned Activity window
+     * stacked above this Activity. A PopupWindow is a sub-window of this
+     * Activity and is therefore drawn below that Guest window, so the menu
+     * would be hidden under the Guest. A Dialog is another Activity window
+     * created after the Guest's, so it stacks on top.
+     * Its transparent full-screen content closes the menu on an outside tap,
+     * and the card keeps the popup's width and 8dp gap below the capsule.
+     */
+    private fun showPageMenuWindow(menu: LinearLayout, anchor: View, width: Int): () -> Unit {
+        val menuHeight = menu.measuredHeight
+        val gap = dp(8)
+        menu.elevation = dp(8).toFloat()
+        val overlay = FrameLayout(this).apply {
+            isClickable = true
+            setOnClickListener { dismissPageMenu() }
+        }
+        // The dialog's window starts below the status bar, so the menu is
+        // placed from the overlay's own screen origin once it is laid out;
+        // display coordinates alone would shift the card down by that inset.
+        menu.visibility = View.INVISIBLE
+        overlay.addView(menu, FrameLayout.LayoutParams(width, menuHeight))
+        overlay.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int,
+            ) {
+                if (overlay.width <= 0 || overlay.height <= 0) return
+                overlay.removeOnLayoutChangeListener(this)
+                overlay.post {
+                    val anchorLocation = IntArray(2)
+                    val overlayLocation = IntArray(2)
+                    anchor.getLocationOnScreen(anchorLocation)
+                    overlay.getLocationOnScreen(overlayLocation)
+                    val leftMargin = (anchorLocation[0] - overlayLocation[0])
+                        .coerceIn(0, (overlay.width - width).coerceAtLeast(0))
+                    val topMargin = (anchorLocation[1] - overlayLocation[1] + anchor.height + gap)
+                        .coerceIn(0, (overlay.height - menuHeight).coerceAtLeast(0))
+                    menu.layoutParams = FrameLayout.LayoutParams(width, menuHeight).apply {
+                        this.leftMargin = leftMargin
+                        this.topMargin = topMargin
+                    }
+                    menu.visibility = View.VISIBLE
+                }
+            }
+        })
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(overlay)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // A transparent window across the app area: taps outside the
+            // card land on the overlay and close the menu. The card is
+            // placed from the overlay's own laid-out screen origin.
+            addFlags(
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            )
+            setGravity(Gravity.TOP or Gravity.START)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            WindowCompat.setDecorFitsSystemWindows(this, false)
+            @Suppress("DEPRECATION")
+            setWindowAnimations(0)
+        }
+        dialog.setOnDismissListener {
+            if (pageMenuDialog === dialog) pageMenuDialog = null
+        }
+        pageMenuDialog = dialog
+        dialog.show()
+        return { dialog.dismiss() }
+    }
+
+    private fun dismissPageMenu() {
+        pageMenuDialog?.dismiss()
+        pageMenuDialog = null
     }
 
     /**
@@ -2595,6 +2911,13 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun navigateBack() {
+        // Editing the address bar is the innermost state: Back leaves it and
+        // does nothing else. The keyboard normally consumes that press, but
+        // it is not up when the field is focused without it.
+        if (isEditingAddress) {
+            exitAddressEditing()
+            return
+        }
         // A restore in flight owns the next completion; ignore extra taps.
         if (pendingRestore != null) return
         // The WebView owns in-page history within the current web stretch.
@@ -2715,13 +3038,20 @@ class HomeActivity : AppCompatActivity() {
         val web = currentWebTabId != null
         val backEnabled = (web && webView.canGoBack()) || history?.backStack?.isNotEmpty() == true
         val forwardEnabled = (web && webView.canGoForward()) || history?.forwardStack?.isNotEmpty() == true
-        // The glyphs keep the bar's black tint while available. A direction
-        // with no history entry fades to the same 35% the iOS and macOS
-        // toolbars use, so it reads as unavailable instead of swallowing taps.
+        val anyNavEnabled = backEnabled || forwardEnabled
+        val enabledColor = Color.parseColor("#1D1D1F")
+        val disabledColor = Color.parseColor("#C7C7CC")
+
+        binding.ivBack.isEnabled = anyNavEnabled
+        binding.ivBack.setColorFilter(if (anyNavEnabled) enabledColor else disabledColor)
+        binding.ivBack.alpha = 1f
+
         binding.ivNavBack.isEnabled = backEnabled
         binding.ivNavForward.isEnabled = forwardEnabled
-        binding.ivNavBack.alpha = if (backEnabled) 1f else DISABLED_NAV_ALPHA
-        binding.ivNavForward.alpha = if (forwardEnabled) 1f else DISABLED_NAV_ALPHA
+        binding.ivNavBack.setColorFilter(if (backEnabled) enabledColor else disabledColor)
+        binding.ivNavForward.setColorFilter(if (forwardEnabled) enabledColor else disabledColor)
+        binding.ivNavBack.alpha = 1f
+        binding.ivNavForward.alpha = 1f
         syncAssurance()
     }
 
@@ -2729,6 +3059,12 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+        /** Delay before a finished page's card is captured a second time.
+         *  Pages can swap their content after the load event without telling
+         *  the host, so the settled frame replaces the first capture. */
+        private const val WEB_CARD_SETTLE_MS = 500L
+        /** How long the keyboard must stay down before leaving address editing. */
+        private const val KEYBOARD_DISMISSAL_CONFIRM_MS = 300L
         private const val HISTORY_PAGE_SIZE = 200
         /** One silent reload per tab within this window; a second exit shows
          *  the crash dialog instead of reloading a crash loop forever. */

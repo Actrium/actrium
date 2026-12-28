@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use loran_asp::{
     protocol::{
         Package,
-        accelerator::{Lease, MAX_LEASE_MS, Observation, Owner},
+        accelerator::{Lease, Observation, Owner},
     },
     store::{
         Store,
@@ -169,7 +169,7 @@ impl Slots {
         Ok(())
     }
 
-    /// Re-read the current ASP token, including any authoritative renewal.
+    /// Re-read the current active ASP token.
     pub(super) async fn current(&self, owner: &Owner, generation: u64) -> Result<Lease> {
         self.check_owner(owner)?;
         let owner = *owner;
@@ -179,10 +179,7 @@ impl Slots {
                 accelerator::status(&slots.store, slots.pool_id, owner.slot, now_ms())?
                     .context("missing accelerator assignment")?;
             ensure!(
-                state == State::Active
-                    && lease.owner == owner
-                    && lease.generation == generation
-                    && now_ms() < lease.expires_at_ms,
+                state == State::Active && lease.owner == owner && lease.generation == generation,
                 "inactive accelerator generation"
             );
             Ok(lease)
@@ -258,7 +255,7 @@ impl Slots {
             challenge: request.challenge,
         };
         let lease = match (op, request.lease) {
-            ("acquire", None) => accelerator::acquire(store, request.owner, now, MAX_LEASE_MS)?,
+            ("acquire", None) => accelerator::acquire(store, request.owner, now)?,
             ("status", Some(lease)) => accelerator::current_generation(store, lease, now)?,
             ("revoke", Some(lease)) => {
                 accelerator::revoke(store, lease, now, proof)?;
@@ -282,10 +279,6 @@ impl Slots {
             }
             _ => anyhow::bail!("invalid accelerator operation or token"),
         };
-        ensure!(
-            revoked || now_ms() < lease.expires_at_ms,
-            "expired accelerator token"
-        );
         let observation = Observation {
             lease,
             observed_at_ms: now,
@@ -437,7 +430,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observe_a_combined_renewal_without_a_second_renewal() -> Result<()> {
+    async fn startup_once_slot_stays_active_across_admission_observation() -> Result<()> {
         let Fixture {
             slots,
             owner,
@@ -453,7 +446,6 @@ mod tests {
         assert!(!first.revoked);
         let lease = first.lease;
         assert_eq!(retry?.lease, lease);
-        assert_eq!(lease.expires_at_ms - lease.issued_at_ms, 1_800_000);
         let request = body(owner, Some(lease));
         assert!(!slots.handle("status", &request).await?.revoked);
         sqlx::query("UPDATE services SET document=json_set(document,'$.state','running')")
@@ -465,27 +457,20 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let issued = now_ms();
-        loran_asp::store::runtime_projection::renew_with_admission(
+        loran_asp::store::runtime_projection::record_admission(
             &mut tx,
             lease,
             issued,
-            issued + 60_000,
             i64::try_from(issued)?,
         )
         .await?;
         tx.commit().await?;
-        let renewed = slots.handle("status", &request).await?;
-        assert!(!renewed.revoked);
-        assert_eq!(renewed.lease.expires_at_ms, issued + 60_000);
-        assert!(renewed.lease.expires_at_ms < lease.expires_at_ms);
-        assert_eq!(
-            slots.current(&owner, lease.generation).await?,
-            renewed.lease
-        );
+        let observed = slots.handle("status", &request).await?;
+        assert!(!observed.revoked);
+        assert_eq!(observed.lease, lease);
+        assert_eq!(slots.current(&owner, lease.generation).await?, lease);
         assert!(slots.current(&owner, lease.generation + 1).await.is_err());
-        for op in ["renew", "revoke", "quarantine"] {
-            assert!(slots.handle(op, &request).await.is_err());
-        }
+        assert!(slots.handle("renew", &request).await.is_err());
         assert!(
             slots
                 .handle(
@@ -709,7 +694,7 @@ mod tests {
             );
         }
         let lease = slots.handle("acquire", &request).await?.lease;
-        sqlx::query("UPDATE accelerator_leases SET issued_ms=1, expires_ms=2, observed_ms=1")
+        sqlx::query("UPDATE accelerator_leases SET state='fenced'")
             .execute(&mut db)
             .await?;
         assert!(slots.current(&owner, lease.generation).await.is_err());

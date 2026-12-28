@@ -218,7 +218,7 @@ internal sealed class BrowserBookmarkStore
             : title.Trim();
         if (string.IsNullOrWhiteSpace(normalizedTitle))
         {
-            normalizedTitle = "Bookmarked Page";
+            normalizedTitle = "Favorite Page";
         }
 
         return normalizedTitle.Length <= MaxTitleLength

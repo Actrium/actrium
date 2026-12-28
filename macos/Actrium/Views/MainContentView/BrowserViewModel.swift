@@ -89,6 +89,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     @Published private(set) var addressBarFocusPresentation: AddressBarFocusPresentation = .immediate
 
+    /// Monotonic counter incremented on every address bar focus request so
+    /// back-to-back `addNewTab()` calls never coalesce away a focus trigger.
+    @Published private(set) var addressBarFocusRequestID: UInt64 = 0
+
     /// Flag to trigger address bar focus (set by addNewTab, consumed by view).
     @Published var shouldAutoFocusAddressBar: Bool = false {
         didSet {
@@ -327,8 +331,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// whole application and closing every other window).
     var onRequestWindowClose: (() -> Void)?
 
+    /// Invoked whenever this window's restorable tab state changes so
+    /// AppDelegate can update the macOS multi-window session snapshot.
+    var onWindowSessionMutated: (() -> Void)?
+
     private func persistBrowserPageSession() {
-        guard ownsSessionPersistence, !restoringSession else { return }
+        guard !restoringSession else { return }
+        onWindowSessionMutated?()
+        guard ownsSessionPersistence else { return }
         saveBrowserSession(tabs, currentTabId)
     }
 
@@ -344,6 +354,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         presentation: AddressBarFocusPresentation = .immediate
     ) {
         addressBarFocusPresentation = presentation
+        addressBarFocusRequestID &+= 1
         shouldAutoFocusAddressBar = true
     }
 
@@ -381,7 +392,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     func openDiscovery(for source: UUID) {
         guard let tab = currentTab, tab.id == source, canOpenDiscovery(for: tab) else { return }
-        addNewTab(focusAddressBar: false)
+        if let existing = tabs.first(where: { $0.systemTabType == .actrDiscovery }) {
+            shouldAutoFocusAddressBar = false
+            currentTabId = existing.id
+            actriumMode = .focus(tabId: existing.id)
+        } else {
+            addNewTab(focusAddressBar: false)
+        }
         navigateCurrentTab(to: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(source.uuidString)")
     }
 
@@ -479,9 +496,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func closeTab(id: UUID) {
-        releaseTabRuntime(id)
         // Get the slot position of the tab being closed
         guard let closedPosition = tabSlotPositions[id] else {
+            releaseTabRuntime(id)
             logger.warning(" Cannot find tab slot position")
             return
         }
@@ -493,9 +510,18 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if ownsSessionPersistence {
                 saveBrowserSession([], nil)
             }
-            onRequestWindowClose?()
+            if let onRequestWindowClose {
+                // Close the window before releasing runtime/snapshots (windowWillClose
+                // invokes releaseRuntimeForWindowClose) so the last Overview card does
+                // not flash its fallback placeholder while the window is dismissing.
+                onRequestWindowClose()
+            } else {
+                releaseTabRuntime(id)
+            }
             return
         }
+
+        releaseTabRuntime(id)
 
         // Switch to the adjacent label if the current tab is closed
         if currentTabId == id {
@@ -1552,7 +1578,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             logger.error("Package download failed: \(error)")
             activePackageDownload = nil
             showPackageImportFailure(.init(error, fallback: .downloadFailed), at: active.pending.url,
-                                     replacingTabId: nil, download: active.pending)
+                                     replacingTabId: nil, download: active.pending, cause: error)
         }
     }
 
@@ -2373,7 +2399,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 logger.warning("Realm \(realmName): Front refresh failed: \(error)")
                 let failure = ActrOpenFailure(error)
                 if failure == .realmRetired || !hasRunningRealmFront(tabs[index], address: address) {
-                    showActrOpenFailure(failure, at: index, address: address, title: deferredTitle ?? title)
+                    showActrOpenFailure(failure, at: index, address: address, title: deferredTitle ?? title, cause: error)
                 }
             }
         }
@@ -2735,9 +2761,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return data
     }
 
-    private func showActrOpenFailure(_ failure: ActrOpenFailure, at index: Int, address: URL?, title: String? = nil) {
+    private func showActrOpenFailure(
+        _ failure: ActrOpenFailure, at index: Int, address: URL?, title: String? = nil, cause: Error? = nil
+    ) {
         unloadRealmFront(at: index)
         tabs[index].actrOpenFailure = failure
+        if [.unknown, .storageFailed, .downloadFailed, .invalidPackage].contains(failure) {
+            tabs[index].actrErrorId = DiagnosticLog.shared.record(
+                code: failure.rawValue, message: cause.map { String(describing: $0) } ?? failure.rawValue,
+                address: address?.absoluteString ?? ""
+            )
+        }
         tabs[index].url = address
         tabs[index].title = title ?? NSLocalizedString("Could Not Open Application", comment: "ACTR error tab title")
         objectWillChange.send()
@@ -2947,7 +2981,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 }
             } catch {
                 logger.error(" [reloadCurrentTab] Depression failed:\(error.localizedDescription)")
-                showActrOpenFailure(.init(error, fallback: .invalidPackage), at: index, address: sourceURL)
+                showActrOpenFailure(.init(error, fallback: .invalidPackage), at: index, address: sourceURL, cause: error)
                 return
             }
         }
@@ -3008,7 +3042,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         } catch {
             logger.error(" [reloadCurrentTab] Synchronising: \(error.localizedDescription)")
-            showActrOpenFailure(.init(error, fallback: .invalidPackage), at: index, address: sourceURL)
+            showActrOpenFailure(.init(error, fallback: .invalidPackage), at: index, address: sourceURL, cause: error)
         }
     }
 
@@ -3049,7 +3083,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - .actr Apply Load
 
     private func schedulePackageCacheEviction() {
-        guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        guard let appDelegate = AppDelegate.shared else { return }
         let protectedDigests = appDelegate.protectedPackageDigests()
         let cacheRootOverride = ActrPackageCache.rootOverrideForTesting
         Task.detached(priority: .utility) {
@@ -3133,7 +3167,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 logger.error(" .actr Loading failed:\(error.localizedDescription)")
                 if reportFailure {
                     showPackageImportFailure(.init(error, fallback: .invalidPackage), at: failureAddress,
-                                             replacingTabId: replacingTabId, download: download)
+                                             replacingTabId: replacingTabId, download: download, cause: error)
                 }
                 return nil
             }
@@ -3306,7 +3340,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             logger.error("ACTR package could not be loaded: \(error)")
             if reportFailure {
                 showPackageImportFailure(.init(error, fallback: .invalidPackage), at: failureAddress,
-                                         replacingTabId: replacingTabId, download: download)
+                                         replacingTabId: replacingTabId, download: download, cause: error)
             }
             return nil
         }
@@ -3316,7 +3350,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         _ failure: ActrOpenFailure,
         at source: URL,
         replacingTabId: UUID?,
-        download: PendingPackageDownload?
+        download: PendingPackageDownload?,
+        cause: Error? = nil
     ) {
         let tabId: UUID
         if let download {
@@ -3328,7 +3363,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabId = addNewTab(focusAddressBar: false).id
         }
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        showActrOpenFailure(failure, at: index, address: download?.url ?? source)
+        showActrOpenFailure(failure, at: index, address: download?.url ?? source, cause: cause)
     }
 
     // MARK: - Restart Restore (15-B B7)
@@ -3505,7 +3540,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 persistBrowserPageSession()
             case .failure(let error):
                 logger.error("Could not recover local instance \(actrId): \(error)")
-                showActrOpenFailure(.init(error), at: index, address: address, title: title)
+                showActrOpenFailure(.init(error), at: index, address: address, title: title, cause: error)
             }
         }
         realmRefreshes[tabId] = (restoreId, task, nil, LocalInstanceRecovery(address: address, recordVisit: recordRealmVisit))

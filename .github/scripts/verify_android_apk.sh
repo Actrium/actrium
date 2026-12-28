@@ -143,16 +143,18 @@ require_entry() {
 }
 
 forbid_entry() {
-    if grep -Fxq "$1" <<<"$entries"; then
-        echo "error: APK contains $1, which must be merged into libreactnative.so" >&2
+    local entry="$1"
+    local reason="${2:-which must be merged into libreactnative.so}"
+    if grep -Fxq "$entry" <<<"$entries"; then
+        echo "error: APK contains $entry, $reason" >&2
         exit 1
     fi
 }
 
 require_entry "assets/index.android.bundle"
 require_entry "lib/arm64-v8a/libactr.so"
-require_entry "lib/arm64-v8a/libactrium_core.so"
-require_entry "lib/arm64-v8a/libactrium_vault.so"
+require_entry "lib/arm64-v8a/libuniffi_actrium_core.so"
+require_entry "lib/arm64-v8a/libuniffi_actrium_vault.so"
 require_entry "lib/arm64-v8a/libkeelsandbox.so"
 require_entry "lib/arm64-v8a/libreactnative.so"
 require_entry "lib/arm64-v8a/libhermes.so"
@@ -161,6 +163,8 @@ require_entry "lib/arm64-v8a/libjsi.so"
 
 forbid_entry "lib/arm64-v8a/libreact_featureflagsjni.so"
 forbid_entry "lib/arm64-v8a/librninstance.so"
+forbid_entry "lib/arm64-v8a/libactrium_core.so" "which duplicates libuniffi_actrium_core.so"
+forbid_entry "lib/arm64-v8a/libactrium_vault.so" "which duplicates libuniffi_actrium_vault.so"
 
 has_apk_signing_block() {
     python3 - "$1" <<'PY'

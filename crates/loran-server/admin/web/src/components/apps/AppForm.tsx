@@ -1,5 +1,5 @@
 import { useState, type FormEvent, useEffect } from "react";
-import { api, type AppConnectionSettings, type ApplicationTemplate, type PackageSelection, type AppMutationResponse, type AppJoinPolicy } from "../../lib/api";
+import { api, type AppConnectionSettings, type AppObservabilityDefaults, type ApplicationTemplate, type PackageSelection, type AppMutationResponse, type AppJoinPolicy } from "../../lib/api";
 import { X, Copy, Download, CheckCircle, AlertTriangle } from "lucide-react";
 
 import { copyText } from "../../lib/utils";
@@ -7,12 +7,14 @@ import { PackageCheck } from "./PackageCheck";
 import { emptyPackageSelection, PackageSelectionFields, parseSelection, selectionComplete, validLocalFrontPath } from "./PackageSelectionFields";
 import { RealmAdmissionFields } from "./AppAdmission";
 import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
+import { AppObservabilityFields, observabilityDraft, observabilityOverrides, validateObservabilityDraft } from "./AppObservabilityFields";
 
 interface AppFormProps {
   onSubmit: (data: Parameters<typeof api.createApp>[0]) => Promise<AppMutationResponse>;
   onClose: () => void;
   provider?: string | null;
   connectionDefaults?: AppConnectionSettings | null;
+  observabilityDefaults?: AppObservabilityDefaults | null;
   relayUrl?: string | null;
   limit: number;
   packageVerifierAvailable: boolean;
@@ -23,7 +25,7 @@ interface AppFormProps {
  * Loran assigns the App ID and signs the first App Profile for an app under
  * the Provider domain. The Profile names its Service and Front packages.
  */
-export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, relayUrl, limit, packageVerifierAvailable }: AppFormProps) {
+export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, observabilityDefaults, relayUrl, limit, packageVerifierAvailable }: AppFormProps) {
   const [policy, setPolicy] = useState<AppJoinPolicy>({ membership: "invite-only" });
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
@@ -42,6 +44,8 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
   const [loading, setLoading] = useState(false);
   const [connections, setConnections] = useState(() => connectionDefaults ? connectionDraft(connectionDefaults) : null);
   const overrides = connections && connectionDefaults ? connectionOverrides(connections, connectionDefaults) : undefined;
+  const [observability, setObservability] = useState(() => observabilityDefaults ? observabilityDraft(observabilityDefaults) : null);
+  const otelOverrides = observability && observabilityDefaults ? observabilityOverrides(observability, observabilityDefaults) : undefined;
 
   // Wizard state
   const [step, setStep] = useState<"input" | "success">("input");
@@ -108,6 +112,10 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
+      if (observability) {
+        const observabilityError = validateObservabilityDraft(observability);
+        if (observabilityError) throw Error(observabilityError);
+      }
       let selectedTemplateId = templateId;
       if (provider && !selectedTemplateId) {
         const savedTemplate = await api.saveApplicationTemplate({ name: templateName, selection: activeSelection });
@@ -121,6 +129,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
         display_name: trimmedDisplayName,
         ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
         ...(overrides ? { connection_overrides: overrides } : {}),
+        ...(otelOverrides ? { observability: otelOverrides } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
       if (!resp.success || !resp.app?.app_id) throw Error(resp.error_message || "App creation failed");
@@ -376,6 +385,14 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
               onChange={setConnections}
               defaults={connectionDefaults}
               relayUrl={relayUrl}
+              disabled={loading}
+            />
+          )}
+          {observability && observabilityDefaults && (
+            <AppObservabilityFields
+              value={observability}
+              onChange={setObservability}
+              defaults={observabilityDefaults}
               disabled={loading}
             />
           )}

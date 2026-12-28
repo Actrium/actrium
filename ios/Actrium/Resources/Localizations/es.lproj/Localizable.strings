@@ -17,14 +17,14 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* 起始页 */
 "activity" = "Actividad";
 "preferences" = "Preferencias";
-"bookmarks" = "Marcadores";
+"bookmarks" = "Favoritos";
 "search" = "Buscar";
 "goback" = "Volver";
 "blackTab" = "New Tab";
 
 /* Menú de pulsación larga */
-"bookmark" = "Marcador";
-"unbookmark" = "Quitar marcador";
+"bookmark" = "Añadir a favoritos";
+"unbookmark" = "Quitar de favoritos";
 "closeTab" = "Cerrar pestaña";
 "closeOtherTabs" = "Cerrar otras pestañas";
 

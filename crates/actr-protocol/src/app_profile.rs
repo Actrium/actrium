@@ -19,8 +19,12 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 mod connections;
+mod observability;
 mod selection;
 pub use connections::ConnectionOverrides;
+pub use observability::{
+    AppObservability, ObservabilityDefaults, ObservabilityOverrides, check_otlp_endpoint_url,
+};
 pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
 pub const MAX_APP_PROFILE_BYTES: usize = 64 * 1024;
 
@@ -63,6 +67,8 @@ pub struct AppProfile {
     pub policy: RealmPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier: Option<crate::verifier::RealmVerifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observability: Option<AppObservability>,
     /// RFC 3339 signing time, informational only.
     pub issued_at: String,
     pub signature: DetachedSignature,
@@ -116,6 +122,9 @@ pub struct AppProfilePackage {
     pub sha256: String,
     /// Actr type of the package manifest, `publisher/program@version`.
     pub r#type: String,
+    /// Optional human-readable display name for this Actr component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Dependency alias in this package's signed manifest -> selected package reference.
     /// Omitted bindings continue to use the package's normal dependency resolution.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -195,6 +204,17 @@ impl AppProfilePackage {
         {
             return Err(
                 "measured_rpc needs an explicit boolean and a fixed Service package".into(),
+            );
+        }
+        if let Some(display_name) = &self.display_name
+            && (display_name.is_empty()
+                || display_name.trim() != display_name
+                || display_name.chars().count() > 128
+                || display_name.chars().any(char::is_control))
+        {
+            return Err(
+                "package.display_name must be a non-empty trimmed string of at most 128 characters without control characters"
+                    .into(),
             );
         }
         let actr = self.actr_type()?;
@@ -760,6 +780,9 @@ impl AppProfile {
         }
         if let Some(verifier) = &self.verifier {
             verifier.validate()?;
+        }
+        if let Some(observability) = &self.observability {
+            observability.validate()?;
         }
         check_endpoint_url(&self.issuer.url, "https")
             .map_err(|error| format!("issuer.url: {error}"))?;
@@ -1654,5 +1677,61 @@ mod tests {
         assert_eq!(es_number(123e18), "123000000000000000000");
         assert_eq!(es_number(1e-7), "1e-7");
         assert_eq!(es_number(0.000001), "0.000001");
+    }
+
+    #[test]
+    fn verifies_signed_observability_and_rejects_malformed_endpoints() {
+        let key = signing_key();
+        let realm_keys = keys(&[("k1", &key, KeyStatus::Active)]);
+        let mut document = unsigned(1);
+        document["observability"] = json!({
+            "endpoint": "otlp+https://otel.example.com",
+            "logs_enabled": true
+        });
+        sign_document(&mut document, "k1", &key);
+        let verified = AppProfile::verify(document.to_string().as_bytes(), NAME, &realm_keys)
+            .expect("valid observability member verifies");
+        assert_eq!(
+            verified.observability,
+            Some(AppObservability {
+                endpoint: "otlp+https://otel.example.com".into(),
+                logs_enabled: true,
+            })
+        );
+
+        for invalid in [
+            json!({"endpoint": "http://otel.example.com:4317"}),
+            json!({"endpoint": "https://127.0.0.1:4317"}),
+            json!({"endpoint": "https://otel.example.com", "unknown": true}),
+        ] {
+            let mut bad = unsigned(1);
+            bad["observability"] = invalid;
+            sign_document(&mut bad, "k1", &key);
+            assert!(AppProfile::verify(bad.to_string().as_bytes(), NAME, &realm_keys).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_optional_package_display_name() {
+        let valid: AppProfilePackage = serde_json::from_value(json!({
+            "href": "https://publisher.example/llm.actr",
+            "sha256": "a".repeat(64),
+            "type": "publisher.example/llm-service@0.1.2",
+            "display_name": "AI Assistant"
+        }))
+        .unwrap();
+        valid.check().unwrap();
+        assert_eq!(valid.display_name.as_deref(), Some("AI Assistant"));
+
+        for invalid in ["", " untrimmed", "ctrl\nchar"] {
+            let bad: AppProfilePackage = serde_json::from_value(json!({
+                "href": "https://publisher.example/llm.actr",
+                "sha256": "a".repeat(64),
+                "type": "publisher.example/llm-service@0.1.2",
+                "display_name": invalid
+            }))
+            .unwrap();
+            assert!(bad.check().is_err(), "expected {invalid:?} to be rejected");
+        }
     }
 }

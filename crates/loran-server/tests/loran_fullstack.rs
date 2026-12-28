@@ -1660,6 +1660,7 @@ async fn query_route_candidates(
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -3852,6 +3853,7 @@ async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_
                     tracing_service_name: "standalone-test".into(),
                     logs_enabled: false,
                     ca_cert_path: None,
+                    enforce_public_destination: false,
                 },
                 config_dir: dir.clone(),
                 trust: vec![],
@@ -4002,6 +4004,20 @@ async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_
     .await
     .expect("Front discovers standalone Service");
     assert_eq!(discovered, service_id);
+    // Topology discovery uses the accepted Profile even without a Verifier.
+    assert_eq!(
+        front
+            .discover_profile_candidates(&service_type, 8, 1, &service_id)
+            .await
+            .unwrap(),
+        std::slice::from_ref(&service_id)
+    );
+    assert!(
+        front
+            .discover_profile_candidates(&service_type, 8, 2, &service_id)
+            .await
+            .is_err()
+    );
     let response = tokio::time::timeout(
         Duration::from_secs(45),
         front.call_remote::<EchoRequest>(
@@ -4200,6 +4216,7 @@ async fn signaling_route_candidates_with_acl() {
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -4279,6 +4296,7 @@ async fn signaling_route_candidates_acl_denied() {
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -4390,6 +4408,7 @@ async fn signaling_route_candidates_respects_limit_and_sorting() {
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -4516,6 +4535,7 @@ async fn signaling_route_candidates_prefers_exact_fingerprint() {
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -4928,6 +4948,7 @@ async fn signaling_route_candidates_compatibility_cache_hit() {
                     },
                 ),
                 client_location: None,
+                ..Default::default()
             },
         )),
     };
@@ -4973,6 +4994,7 @@ async fn signaling_route_candidates_compatibility_cache_hit() {
                     },
                 ),
                 client_location: None,
+                ..Default::default()
             },
         )),
     };
@@ -5063,6 +5085,7 @@ async fn signaling_concurrent_registration_keeps_unique_route_candidates() {
                         },
                     ),
                     client_location: None,
+                    ..Default::default()
                 },
             ),
         ),
@@ -5288,6 +5311,7 @@ async fn signaling_unregister_removes_actr_from_route_candidates() {
                             },
                         ),
                         client_location: None,
+                        ..Default::default()
                     },
                 ),
             ),

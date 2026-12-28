@@ -39,6 +39,22 @@ pub enum SessionPhase {
     RealmUnavailable,
 }
 
+/// Classification of session identity readiness for verifier report monitoring.
+#[cfg(any(
+    test,
+    all(feature = "external-oci", target_os = "linux", target_arch = "x86_64")
+))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifierIdentityState {
+    Active {
+        actr_id: ActrId,
+        generation: u64,
+        credential_expiry_ms: u64,
+    },
+    Transient,
+    Invalid,
+}
+
 /// Readiness projection used by outbound callers that need to wait for a
 /// hard-rebind to finish.  The generation is part of the projection so an
 /// old context can be invalidated even when the replacement session is still
@@ -187,6 +203,37 @@ impl SessionState {
             .map(|guard| guard.current_generation)
     }
 
+    /// Async read of the active identity and signed credential expiry,
+    /// distinguishing transient rebinding from invalid or denied sessions.
+    #[cfg(any(
+        test,
+        all(feature = "external-oci", target_os = "linux", target_arch = "x86_64")
+    ))]
+    pub(crate) async fn verifier_identity(
+        &self,
+        expected_public_key: &[u8; 32],
+    ) -> VerifierIdentityState {
+        let guard = self.inner.read().await;
+        classify_verifier_identity(&guard, expected_public_key)
+    }
+
+    /// Non-blocking snapshot classification of verifier identity readiness.
+    /// Returns [`VerifierIdentityState::Transient`] on write-lock contention or
+    /// [`SessionPhase::Rebinding`].
+    #[cfg(any(
+        test,
+        all(feature = "external-oci", target_os = "linux", target_arch = "x86_64")
+    ))]
+    pub(crate) fn verifier_identity_status_sync(
+        &self,
+        expected_public_key: &[u8; 32],
+    ) -> VerifierIdentityState {
+        let Ok(guard) = self.inner.try_read() else {
+            return VerifierIdentityState::Transient;
+        };
+        classify_verifier_identity(&guard, expected_public_key)
+    }
+
     /// Read the active identity and signed credential expiry in one snapshot.
     #[cfg(any(
         test,
@@ -196,24 +243,14 @@ impl SessionState {
         &self,
         expected_public_key: &[u8; 32],
     ) -> Option<(ActrId, u64, u64)> {
-        let guard = self.inner.try_read().ok()?;
-        if guard.phase != SessionPhase::Active {
-            return None;
+        match self.verifier_identity_status_sync(expected_public_key) {
+            VerifierIdentityState::Active {
+                actr_id,
+                generation,
+                credential_expiry_ms,
+            } => Some((actr_id, generation, credential_expiry_ms)),
+            VerifierIdentityState::Transient | VerifierIdentityState::Invalid => None,
         }
-        let claims = <actr_protocol::IdentityClaims as actr_protocol::prost::Message>::decode(
-            guard.snapshot.credential.claims.as_ref(),
-        )
-        .ok()?;
-        if claims.actr_id != guard.snapshot.actr_id.to_string_repr()
-            || claims.actr_public_key.as_deref() != Some(expected_public_key.as_slice())
-        {
-            return None;
-        }
-        Some((
-            guard.snapshot.actr_id.clone(),
-            guard.current_generation,
-            claims.expires_at.saturating_mul(1000),
-        ))
     }
 
     /// Check whether the given generation is still current.
@@ -378,6 +415,36 @@ impl SessionState {
     /// Transition to `RealmUnavailable` — no further renewal attempts.
     pub(crate) async fn set_realm_unavailable(&self) {
         self.set_phase(SessionPhase::RealmUnavailable).await;
+    }
+}
+
+#[cfg(any(
+    test,
+    all(feature = "external-oci", target_os = "linux", target_arch = "x86_64")
+))]
+fn classify_verifier_identity(
+    guard: &SessionStateInner,
+    expected_public_key: &[u8; 32],
+) -> VerifierIdentityState {
+    match guard.phase {
+        SessionPhase::Active => {}
+        SessionPhase::Rebinding => return VerifierIdentityState::Transient,
+        SessionPhase::RealmUnavailable => return VerifierIdentityState::Invalid,
+    }
+    let Ok(claims) = <actr_protocol::IdentityClaims as actr_protocol::prost::Message>::decode(
+        guard.snapshot.credential.claims.as_ref(),
+    ) else {
+        return VerifierIdentityState::Invalid;
+    };
+    if claims.actr_id != guard.snapshot.actr_id.to_string_repr()
+        || claims.actr_public_key.as_deref() != Some(expected_public_key.as_slice())
+    {
+        return VerifierIdentityState::Invalid;
+    }
+    VerifierIdentityState::Active {
+        actr_id: guard.snapshot.actr_id.clone(),
+        generation: guard.current_generation,
+        credential_expiry_ms: claims.expires_at.saturating_mul(1000),
     }
 }
 

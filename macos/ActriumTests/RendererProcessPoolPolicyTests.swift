@@ -1,3 +1,7 @@
+import ActriumCore
+import ActriumIPC
+import AppKit
+import Darwin
 import Foundation
 import Testing
 @testable import Actrium
@@ -206,5 +210,57 @@ struct RendererProcessPoolPolicyTests {
             userInfo: ["tabId": tabId, "title": "Stale", "reloadKey": 0]
         )
         #expect(viewModel.tabs[0].title == "example.com")
+    }
+
+    @Test func colorSchemeMapsAquaAndDarkAquaAppearances() {
+        #expect(RendererProcessPool.colorScheme(for: NSAppearance(named: .darkAqua)) == "dark")
+        #expect(RendererProcessPool.colorScheme(for: NSAppearance(named: .aqua)) == "light")
+        #expect(RendererProcessPool.colorScheme(for: nil) == "light")
+    }
+
+    @Test @MainActor func syncAppearanceForwardsSchemeChangesOnlyToReadyWorkers() async throws {
+        var fds: [Int32] = [-1, -1]
+        #expect(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let hostConnection = IPCConnection(tabId: "renderer-appearance-test", connectedSocket: fds[0])
+        let helperConnection = IPCHelperConnection(tabId: "renderer-appearance-test", connectedSocket: fds[1])
+        defer {
+            helperConnection.disconnect()
+            hostConnection.stop()
+        }
+
+        var receivedEvents: [(name: String, json: String)] = []
+        helperConnection.onHostEvent = { name, json, _ in
+            receivedEvents.append((name, json))
+        }
+        try hostConnection.start()
+        try helperConnection.connect()
+
+        let pool = RendererProcessPool(localStorage: RendererLocalStorage(database: GuestLocalStorage(path: ":memory:")))
+        let worker = RendererProcessPool.Worker(
+            id: "renderer-appearance-test",
+            fingerprint: nil,
+            connection: hostConnection,
+            process: Process(),
+            appliedColorScheme: "light"
+        )
+        pool.workers[worker.id] = worker
+
+        // Starting worker is skipped until it becomes ready.
+        #expect(!pool.syncAppearance(to: worker, scheme: "dark"))
+        #expect(worker.appliedColorScheme == "light")
+
+        worker.isReady = true
+        #expect(pool.syncAppearance(to: worker, scheme: "dark"))
+        #expect(worker.appliedColorScheme == "dark")
+        // Duplicate sync for the same scheme is suppressed.
+        #expect(!pool.syncAppearance(to: worker, scheme: "dark"))
+
+        let deadline = Date().addingTimeInterval(2)
+        while receivedEvents.isEmpty && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(receivedEvents.count == 1)
+        #expect(receivedEvents.first?.name == RendererProcessPool.hostAppearanceChangedEvent)
+        #expect(receivedEvents.first?.json == "dark")
     }
 }

@@ -87,7 +87,7 @@ impl SchedulerHandle {
         let slots = Arc::new(Semaphore::new(queue_cap));
         let cancel = CancellationToken::new();
         let task = SchedulerTask::new(intake_rx, budget, cancel.clone());
-        let join = tokio::spawn(task.run());
+        let join = crate::observability::spawn_otel_scoped(task.run());
         let abort = join.abort_handle();
         SchedulerHandle {
             intake_tx,

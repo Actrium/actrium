@@ -210,6 +210,7 @@ struct RealmDiscoveryTests {
         let snapshot = result.snapshot
         let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
         #expect(snapshot.app?.displayName == profile.displayName)
+        #expect(snapshot.app?.applicationTemplateId == profile.applicationTemplateId)
         #expect(snapshot.app?.providerId == profile.providerId)
         #expect(snapshot.app?.profileSequence == String(profile.sequence))
         #expect(snapshot.app?.verifierUrl == profile.verifier?.url)
@@ -233,7 +234,7 @@ struct RealmDiscoveryTests {
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
     }
 
-    @Test func bindingLookupFallsBackOnlyWhenUnsupported() async throws {
+    @Test func topologyIncludesIndirectInstancesWithOrWithoutVerifier() async throws {
         let realm = "demo@example.test"
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
@@ -247,31 +248,14 @@ struct RealmDiscoveryTests {
                 RealmServiceBinding.DiscoveryConnection(
                     front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
                     kind: .rpc, prepareService: { _ in }, lookup: { try await lookup.discover($0) },
-                    lookupBinding: { type in
-                        switch type.name {
-                        case "worker": return []
-                        case "nested": throw ActrError.NotImplemented(msg: "PROFILE_BINDING_UNSUPPORTED")
-                        case "cache": throw ActrError.NotFound(msg: "VERIFIER_NOT_CONFIGURED")
-                        case "blocked": throw ActrError.Unavailable(msg: "VERIFIER_UNAVAILABLE")
-                        default: throw ActrError.PermissionDenied(msg: "unexpected indirect lookup")
-                        }
-                    }, validate: {}
+                    validate: {}
                 )
             }
             let rows = Dictionary(uniqueKeysWithValues: result.snapshot.instances.map { ($0.actrType, $0) })
             let requests = await lookup.requests.sorted()
             #expect(rows["example.test/nested@1.0.0"]?.actrIds == ["2c.\(realm)"])
             #expect(rows["example.test/nested@1.0.0"]?.managedBinding != true)
-            if configured {
-                #expect(requests == ["front", "nested", "service"])
-                #expect(rows["example.test/worker@1.0.0"]?.actrIds == [])
-                #expect(rows["example.test/worker@1.0.0"]?.managedBinding == true)
-                #expect(rows["example.test/cache@1.0.0"]?.managedBinding == true)
-                #expect(rows["example.test/cache@1.0.0"]?.errorMessage == nil)
-                #expect(rows["example.test/blocked@1.0.0"]?.errorMessage == "Managed binding lookup unavailable")
-            } else {
-                #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
-            }
+            #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
         }
     }
 
@@ -424,6 +408,55 @@ struct RealmDiscoveryTests {
         #expect(enabled != refreshed)
     }
 
+    @Test func projectsSignedObservabilityIntoRuntimeConfigurationAndRejectsInsecureEndpoints() throws {
+        let profileValue = profile(dependencies: [], sequence: 1, verifier: nil)
+        let signedBody = Data(#"""
+        {
+          "provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},
+          "observability":{"endpoint":"otlp+https://otel.example.test","logs_enabled":true}
+        }
+        """#.utf8)
+        let binding = try RealmServiceBinding(
+            profile: profileValue,
+            verifiedProfileBody: signedBody,
+            front: Data(),
+            metadata: ActriumSessionMetadata(
+                program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+                packageDigest: Data(),
+                guestDigest: Data(),
+                protocolFingerprint: Data(),
+                runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+                programCapabilities: [],
+                routes: []
+            ),
+            trustedFrontKey: Data(),
+            capabilitiesJSON: #"{"hostModules":{}}"#,
+            permissions: []
+        )
+        #expect(binding.connection.observability == .init(endpoint: "otlp+https://otel.example.test", logsEnabled: true))
+        #expect(binding.configuration.contains("[observability]"))
+        #expect(binding.configuration.contains("tracing_enabled = true"))
+        #expect(binding.configuration.contains(#"tracing_endpoint = "otlp+https://otel.example.test""#))
+        #expect(binding.configuration.contains(#"tracing_service_name = "actrium-client""#))
+        #expect(binding.configuration.contains("logs_enabled = true"))
+        #expect(binding.configuration.contains("enforce_public_destination = true"))
+
+        for badEndpoint in [
+            "http://otel.example.test:4318",
+            "https://localhost:4317",
+            "https://127.0.0.1:4317",
+            "https://10.0.0.8:4317",
+            "https://user:secret@otel.example.test",
+        ] {
+            let badBody = Data("""
+            {"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},"observability":{"endpoint":"\(badEndpoint)"}}
+            """.utf8)
+            #expect(throws: (any Error).self) {
+                try RealmServiceBinding.Connection(profile: profileValue, verifiedProfileBody: badBody)
+            }
+        }
+    }
+
     private func profile(
         dependencies: [RealmDependencyInfo], realm: String = "demo@example.test", sequence: UInt64 = 1,
         verifier: RealmVerifierInfo? = nil
@@ -445,10 +478,13 @@ struct RealmDiscoveryTests {
         )
     }
 
-    private func package(_ reference: String, dependencies: [RealmDependencyInfo] = []) -> RealmPackageInfo {
+    private func package(
+        _ reference: String, dependencies: [RealmDependencyInfo] = [], displayName: String? = nil
+    ) -> RealmPackageInfo {
         RealmPackageInfo(
             reference: reference, href: "https://example.test/\(reference).actr",
-            sha256: "", actrType: "example.test/\(reference)@1.0.0", dependencies: dependencies, localPath: nil
+            sha256: "", actrType: "example.test/\(reference)@1.0.0", displayName: displayName,
+            dependencies: dependencies, localPath: nil
         )
     }
 }

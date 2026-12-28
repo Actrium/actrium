@@ -376,6 +376,16 @@ final class RealmService: RCTEventEmitter {
         return try? JSONSerialization.jsonObject(with: data)
     }
 
+    static func discoveryTabPayload(_ tab: RealmDiscoveryTab) -> [String: Any] {
+        [
+            "tabId": tab.tabId.uuidString,
+            "bindingId": tab.bindingId.uuidString,
+            "title": tab.title,
+            "realm": tab.realm,
+            "initialSource": tab.initialSource,
+        ]
+    }
+
     private static func discoveryProgress(_ update: RealmDiscoveryProgress) -> [String: Any] {
         switch update {
         case .profile(let snapshot):
@@ -409,14 +419,7 @@ final class RealmService: RCTEventEmitter {
                 }
                 switch reply.payload {
                 case .tabs(let tabs):
-                    resolve(tabs.map {
-                        [
-                            "tabId": $0.tabId.uuidString,
-                            "bindingId": $0.bindingId.uuidString,
-                            "title": $0.title,
-                            "realm": $0.realm,
-                        ]
-                    })
+                    resolve(tabs.map(Self.discoveryTabPayload))
                 case .snapshot(let snapshot):
                     resolve(Self.assuranceObject(snapshot))
                 case .assurance(let review):

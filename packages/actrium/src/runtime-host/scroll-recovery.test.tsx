@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import React, { act } from 'react';
+
+mock.module('react-native', () => ({ Platform: { OS: 'windows' } }));
 
 type Offset = { x: number; y: number };
 type ScrollInstance = {
   props: {
     contentOffset?: Offset;
-    onScroll: (event: { nativeEvent: { contentOffset: Offset } }) => void;
+    onScroll: (event: { nativeEvent: { contentOffset: Offset; layoutMeasurement: { height: number } } }) => void;
   };
 };
 type Renderer = {
@@ -71,7 +73,7 @@ test('a stable recovery key restores the saved offset after a remount', async ()
 
   const scrollView = first.root.findByType('scroll-view');
   act(() => {
-    scrollView.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 180 } } });
+    scrollView.props.onScroll({ nativeEvent: { layoutMeasurement: { height: 400 }, contentOffset: { x: 0, y: 180 } } });
   });
   act(() => first.unmount());
   expect(reports).toEqual([
@@ -118,7 +120,7 @@ test('repeated test IDs do not restore or report a shared offset', async () => {
 
   expect(scrollViews.map((view) => view.props.contentOffset)).toEqual([undefined, undefined]);
   act(() => {
-    scrollViews[0].props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 160 } } });
+    scrollViews[0].props.onScroll({ nativeEvent: { layoutMeasurement: { height: 400 }, contentOffset: { x: 0, y: 160 } } });
   });
   act(() => renderer.unmount());
   expect(reports).toEqual([]);

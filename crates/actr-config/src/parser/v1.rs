@@ -92,9 +92,26 @@ impl ParserV1 {
 
         let workload = raw.workload.unwrap_or_default();
 
+        let display_name = match raw.package.display_name {
+            Some(name) => {
+                if name.is_empty()
+                    || name.trim() != name
+                    || name.chars().count() > 128
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(ConfigError::InvalidConfig(
+                        "[package].display_name must be a non-empty trimmed string of at most 128 characters without control characters".to_string(),
+                    ));
+                }
+                Some(name)
+            }
+            None => None,
+        };
+
         // 7. Build manifest config — runtime fields are NOT included
         Ok(ManifestConfig {
             package,
+            display_name,
             exports,
             dependencies,
             acl,
@@ -165,6 +182,10 @@ impl ParserV1 {
                 .observability
                 .ca_cert_path
                 .map(|path| self.resolve_manifest_path(&path)),
+            enforce_public_destination: raw
+                .observability
+                .enforce_public_destination
+                .unwrap_or(false),
         };
 
         // Parse ACL

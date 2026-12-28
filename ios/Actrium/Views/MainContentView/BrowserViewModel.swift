@@ -173,6 +173,14 @@ class BrowserViewModel: ObservableObject {
 
     /// Mark next time. onDisappear Whether to skip the screenshot (if any)RN Pre-screened when exiting)
     var skipNextDisappearSnapshot = false
+    #if DEBUG
+    /// Test seam for verifying pre-switch snapshot capture without a live UIWindow.
+    var captureTabSnapshotOverride: ((UUID) -> Bool)?
+    #endif
+    private static let snapshotIOQueue = DispatchQueue(
+        label: "io.actrium.ios.snapshot-io",
+        qos: .utility
+    )
 
     // MARK: - Address / Navigation
     // The macOS shell owns a per-tab notion of back/forward; the iOS shell
@@ -650,16 +658,19 @@ class BrowserViewModel: ObservableObject {
         return imagesDirectoryURL.appendingPathComponent("\(tabId.uuidString).jpg")
     }
 
-    /// Save a tab snapshot to disk — Thumbnails use lower compression quality to reduce disk occupancy
+    /// Save a tab snapshot to disk on a serial utility queue so programmatic
+    /// tab switches never block the main thread on JPEG encoding or file I/O.
     private func saveSnapshot(_ image: UIImage, for tabId: UUID) {
         let fileURL = snapshotURL(for: tabId)
-        // Thumbnail size is small,0.5 The compression quality is not significantly different in visual terms, but smaller in size.
-        if let jpegData = image.jpegData(compressionQuality: 0.5) {
-            do {
-                try jpegData.write(to: fileURL)
-                logger.debug("💾 [BrowserViewModel] Saved amplitude(Samples down): \(tabId.uuidString.prefix(8)), Size: \(jpegData.count) bytes")
-            } catch {
-                logger.error("❌ [BrowserViewModel] Failed to save the screenshot: \(error)")
+        let shortId = String(tabId.uuidString.prefix(8))
+        Self.snapshotIOQueue.async {
+            if let jpegData = image.jpegData(compressionQuality: 0.5) {
+                do {
+                    try jpegData.write(to: fileURL, options: .atomic)
+                    logger.debug("💾 [BrowserViewModel] Saved snapshot: \(shortId), Size: \(jpegData.count) bytes")
+                } catch {
+                    logger.error("❌ [BrowserViewModel] Failed to save the screenshot: \(error)")
+                }
             }
         }
     }
@@ -693,13 +704,16 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
-    /// Delete a tab snapshot from disk
+    /// Delete a tab snapshot from disk on the same serial queue as `saveSnapshot`
+    /// so a delete immediately after a save never races with the pending write.
     private func deleteSnapshot(for tabId: UUID) {
         let fileURL = snapshotURL(for: tabId)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        let shortId = String(tabId.uuidString.prefix(8))
+        Self.snapshotIOQueue.async {
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
             do {
                 try FileManager.default.removeItem(at: fileURL)
-                logger.debug("🗑️ [BrowserViewModel] Deleted: \(tabId.uuidString.prefix(8))")
+                logger.debug("🗑️ [BrowserViewModel] Deleted: \(shortId)")
             } catch {
                 logger.error("❌ [BrowserViewModel] Failed to delete screenshot: \(error)")
             }
@@ -831,6 +845,9 @@ class BrowserViewModel: ObservableObject {
         logger.debug("🆕 Start New Tab...")
 
         let resolvedGroupId = resolvedGroupId(groupId)
+        if let previousTabId = currentTabId, tabs.contains(where: { $0.id == previousTabId }) {
+            captureTabSnapshot(for: previousTabId)
+        }
 
         // Create Default RN Tab (same as when application started)
         let newTab = Tab(
@@ -888,6 +905,9 @@ class BrowserViewModel: ObservableObject {
             tabs[index] = tab
             tabSlotPositions[tab.id] = index
         } else {
+            if let previousTabId = currentTabId, tabs.contains(where: { $0.id == previousTabId }) {
+                captureTabSnapshot(for: previousTabId)
+            }
             tabs.append(tab)
             tabSlotPositions[tab.id] = tabs.count - 1
         }
@@ -1112,6 +1132,11 @@ class BrowserViewModel: ObservableObject {
 
     func switchToTab(id: UUID) {
         let previousTabId = currentTabId
+        if let previousTabId,
+           previousTabId != id,
+           tabs.contains(where: { $0.id == previousTabId }) {
+            captureTabSnapshot(for: previousTabId)
+        }
         let targetTab = tabs.first(where: { $0.id == id })
 
         if let tab = targetTab {
@@ -2172,7 +2197,9 @@ class BrowserViewModel: ObservableObject {
             let fallbackHTML = renderACTRInfoHTML(
                 name: resolvedURL.deletingPathExtension().lastPathComponent,
                 version: "unknown",
-                description: "Loading failed:\(error.localizedDescription)",
+                description: DiagnosticLog.unavailable(DiagnosticLog.shared.record(
+                    code: "PACKAGE_INVALID", message: String(describing: error), address: resolvedURL.absoluteString
+                )),
                 sourcePath: resolvedURL.path
             )
             appendRuntimeTab(
@@ -2350,7 +2377,9 @@ class BrowserViewModel: ObservableObject {
                 let fallbackHTML = self.renderACTRInfoHTML(
                     name: resolvedURL.deletingPathExtension().lastPathComponent,
                     version: "unknown",
-                    description: "Loading failed:\(error.localizedDescription)",
+                    description: DiagnosticLog.unavailable(DiagnosticLog.shared.record(
+                        code: "PACKAGE_INVALID", message: String(describing: error), address: resolvedURL.absoluteString
+                    )),
                     sourcePath: resolvedURL.path
                 )
                 self.appendRuntimeTab(
@@ -3177,10 +3206,19 @@ extension BrowserViewModel {
 
     func openDiscovery(for sourceTabId: UUID) {
         guard let tab = currentTab, tab.id == sourceTabId, canOpenDiscovery(for: tab) else { return }
-        let newTab = addNewTab()
         let discoveryURL = URL(string: "\(SystemTabType.actrDiscovery.aboutURL.absoluteString)/\(sourceTabId.uuidString)")!
-        recordVisitedURL(discoveryURL, for: newTab.id)
-        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: newTab.id)
+        let targetGroupId = resolvedGroupId(tab.groupId)
+        let targetTabId: UUID
+        if let existing = tabs.first(where: {
+            $0.systemTabType == .actrDiscovery && resolvedGroupId($0.groupId) == targetGroupId
+        }) {
+            targetTabId = existing.id
+            switchToTab(id: existing.id)
+        } else {
+            targetTabId = addNewTab(groupId: tab.groupId).id
+        }
+        recordVisitedURL(discoveryURL, for: targetTabId)
+        navigateCurrentTabToSystemPage(.actrDiscovery, url: discoveryURL, tabId: targetTabId)
     }
 
     /// Converts the tab in place into a tab-backed `about:` system page,
@@ -3288,6 +3326,11 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
+        #if DEBUG
+        if let captureTabSnapshotOverride {
+            return captureTabSnapshotOverride(tabId)
+        }
+        #endif
         // Web tabs snapshot their WKWebView asynchronously; there is no
         // synchronous UIKit view to draw here.
         if isWebTab(tabId) {
@@ -3304,14 +3347,19 @@ extension BrowserViewModel {
             tabId: tabId,
             windowId: windowId
         ),
+              view.window != nil,
               view.bounds.width > 0,
               view.bounds.height > 0 else {
             return false
         }
 
+        var drew = false
         let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
         let image = renderer.image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+            drew = view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        guard drew else {
+            return false
         }
         setTabSnapshot(image, for: tabId)
         return true
@@ -3736,7 +3784,7 @@ extension BrowserViewModel {
             } catch {
                 guard !Task.isCancelled else { return }
                 logger.warning("Realm \(realmName): navigation failed: \(error)")
-                presentRealmLinkError(error)
+                presentRealmLinkError(error, address: address.absoluteString)
             }
         }
         realmNavigations[replacingTabId] = (navigationId, task)
@@ -3893,7 +3941,7 @@ extension BrowserViewModel {
         guard let http = response as? HTTPURLResponse,
               (200 ..< 300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw RealmServiceError(message: "The request failed (HTTP \(status)).")
+            throw ActrPackageDownloadError.failed(reason: "HTTP \(status)")
         }
         guard response.url?.scheme?.lowercased() == "https" else {
             throw RealmServiceError(message: insecureMessage)
@@ -3906,7 +3954,7 @@ extension BrowserViewModel {
     }
 
     /// Surface a rejected actr:// link with variant-specific copy.
-    private func presentRealmLinkError(_ error: Error) {
+    private func presentRealmLinkError(_ error: Error, address: String = "") {
         let message: String
         switch error {
         case CoreError.AuthorityDescriptorInvalid:
@@ -3927,8 +3975,14 @@ extension BrowserViewModel {
             message = "This local Realm belongs to a different installation."
         case let error as RealmServiceError:
             message = error.localizedDescription
-        default:
+        case let join as NSError where join.domain == "ActrJoin" && join.code != 2:
             message = "\(error)"
+        case ActrBindings.RealmMembershipError.Rejected, ActrBindings.RealmMembershipError.Uncertain,
+             ActrBindings.RealmMembershipError.InvalidInput, ActrPackageDownloadError.sizeExceeded:
+            message = "\(error)"
+        default:
+            let id = DiagnosticLog.shared.record(code: "ACTR_OPEN_FAILED", message: String(describing: error), address: address)
+            message = DiagnosticLog.unavailable(id)
         }
         realmLinkError = RealmLinkError(message: message)
     }

@@ -48,15 +48,16 @@ deployment grant. The bundled policy treats this capability as
 container.
 
 An independently approved confidential OCI runtime may receive a controlled
-Service assurance when its current signed execution binds a verified closed
-network and disabled Guest log capture. The Verifier rechecks its signed
-release, Publisher key, selected Profile, Host report, active GPU lease and OS
-baseline before signing and again after signing. The configured release
-attestation must explicitly sign the non-Debug mode of an independently
+Service assurance in Discovery when its current signed execution binds a
+verified closed network and disabled Guest log capture. The Verifier rechecks
+its signed release, Publisher key, selected Profile, Host report, active GPU
+lease and OS baseline before signing and again after signing. The configured
+release attestation must explicitly sign the non-Debug mode of an independently
 reviewed image. Missing,
 expired or mismatched evidence never grants a controlled result. The GPU is
 handled by this hardware-appraised path and remains unclassified by generic
-OCI precheck.
+OCI precheck. This controlled assessment applies to Discovery only and does not
+gate business communication.
 
 For this projection, `controlled_oci.operator_public_key` is the independent
 operator verification key approved for the measured OS, encoded as lowercase
@@ -162,40 +163,54 @@ only their signed lifetime.
 The bundled OCI catalog includes `gpu.cuda`. Its precheck classification
 remains unknown. Runtime GPU assurance comes from an authenticated grant.
 
-When the selected Actor has no ordinary state report, the query can return an
-ActrAssurance carrying the signed `CONFIDENTIAL_RUNTIME_VERIFIED` finding. The
-commitment covers the current instance, deployment revision and GPU lease
-generation. The query verifies the original runtime grant and the current Realm
-Profile, rechecks the registration and lease after signing, and caps the result
-at 15 seconds and at the underlying grant and lease deadlines. A revoked,
-expired or replaced grant is unavailable on the next query. The result keeps
-the package's egress verdict unknown.
+When the selected Actor has no ordinary state report, the Discovery query can
+return an ActrAssurance carrying the signed `CONFIDENTIAL_RUNTIME_VERIFIED`
+finding. The commitment covers the current instance, deployment revision and
+GPU lease generation. The query verifies the startup-once runtime admission and
+the current Realm Profile, rechecks the registration and active lease after
+signing, and caps the Discovery result by the configured policy TTL and any
+release-baseline or state-report deadline. A revoked, fenced or replaced
+admission is unavailable on the next Discovery query. Without verified closed
+egress, the result keeps the package's egress verdict unknown.
+
+Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
+generation fencing, and explicit cleanup stay enforced at startup. After
+admission, Verifier results are decoupled from business communication for both
+ordinary and confidential-compute Actrs: the Verifier collects and verifies
+evidence and informs users via Discovery. Verdict changes, expired reports, or
+Verifier outages have no effect on connection setup, `Call`/`Tell`, in-flight
+calls, reply delivery, reconnection, or `DataStream`/`MediaStream`.
+Communication relies on existing identity, Noise + `AIdCredential` secure
+channels, Realm ACL, signed dependencies, Host permissions, and Tab topology
+enforcement. OCI Guests (`SessionGate` / `ExternalGuest`) enforce startup-once
+admission and explicit shutdown/fencing or real transport failures, never
+interrupting calls or closing `guest.sock` due to report expiry or per-call
+Verifier grants.
 
 `POST /verifier/v1/rpc-authorization/query` signs an authorization for one
-already authenticated physical channel and route. Either endpoint can request
-its own result using its Issuer credential. The Verifier checks both registered
-Actr keys, the signed Profile's direct dependency and the current target ACL.
-It signs the entire request, including the requester, both channel keys, the
-handshake, transport binding, channel generation, route, invocation digest and
-request nonce. Each recipient
-must compare the signed request against its own current physical connection;
-an authorization alone does not authenticate that connection. A nonce can be
-used only once within the replay window.
+already authenticated physical channel and route when queried directly;
+business communication does not require online Verifier RPC authorization.
+Either endpoint can request its own result using its Issuer credential. The
+Verifier checks both registered Actr keys, the signed Profile's direct
+dependency and the current target ACL. It signs the entire request, including
+the requester, both channel keys, the handshake, transport binding, channel
+generation, route, invocation digest and request nonce. Each recipient must
+compare the signed request against its own current physical connection; an
+authorization alone does not authenticate that connection. A nonce can be used
+only once within the replay window. Grant validity is bounded solely by the
+caller credential's expiry (`caller.claims.expires_at`).
 
-A Service package can require a measured runtime with the signed Profile
-extension `"measured_rpc": true`. In a Realm with a configured
-runtime-assurance Service, ordinary authorization is disabled and the target
-must be the configured Service with an explicit `"measured_rpc": true` flag.
-Previously admitted Actrs remain fenced when an instance is stopped or
-replaced. A measured grant requires the current ready runtime admission,
-Service key and instance, active GPU lease and approved release baseline. Its
-signature binds the admission, lease generation, launch, deployment and Guest
-signing-key digest. It also binds the independently read current authority
-state. Authority, identities and ACL are rechecked after signing.
-Grants last at most five seconds and no longer than their underlying runtime or
-requester credential. Debug releases cannot receive measured grants under the
-current production policy. An ordinary grant carries no runtime assurance;
-its `debug` field does not establish a release mode.
+A Service package can declare `"measured_rpc": true` in its signed Profile. In
+a Realm with a configured runtime-assurance Service, querying RPC authorization
+for that target requires the explicit `"measured_rpc": true` flag, and
+previously admitted Actrs remain fenced when an instance is stopped or
+replaced. A measured grant reads only the current startup-once runtime
+admission (non-revoked admission, active non-fenced GPU lease, Service key and
+instance, launch and deployment digests, Guest signing-key digest, and signed
+admission authority digest). It does not require Discovery's `controlled`
+verdict, contact `release-baseline-status`, read `actr-state`, or perform a
+post-sign TOCTOU recheck. An ordinary grant carries no runtime assurance; its
+`debug` field does not establish a release mode.
 
 After successful publication, Loran records the verified manifest, Keel components
 and exact signing public key in SQLite under the archive SHA-256. Reports and

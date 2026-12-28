@@ -119,6 +119,7 @@ struct WebViewMultiProcessTabView: View {
     let url: URL
     let containerSize: CGSize
     var isFocused: Bool = false
+    var snapshot: NSImage? = nil
 
     @State private var webTitle: String = ""
     @State private var isLoading: Bool = true
@@ -130,8 +131,10 @@ struct WebViewMultiProcessTabView: View {
             Color.white
 
             if !isFocused {
-                // Try to show cached snapshot first
-                if let snapshot = WebViewHolderManager.shared.snapshot(for: tab.id) {
+                // Prefer the snapshot passed by the parent grid so a closing card
+                // keeps its image during the removal animation instead of flashing
+                // the globe placeholder after WebViewHolderManager.remove(tabId:).
+                if let snapshot = snapshot ?? WebViewHolderManager.shared.snapshot(for: tab.id) {
                     Image(nsImage: snapshot)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -1421,22 +1424,32 @@ struct PersistentWebView: NSViewRepresentable {
             let permissionLabel: String
             switch type {
             case .camera:
-                permissionLabel = "camera"
+                permissionLabel = NSLocalizedString("permission.media.camera", value: "camera", comment: "Camera permission label")
             case .microphone:
-                permissionLabel = "microphone"
+                permissionLabel = NSLocalizedString("permission.media.microphone", value: "microphone", comment: "Microphone permission label")
             case .cameraAndMicrophone:
-                permissionLabel = "camera and microphone"
+                permissionLabel = NSLocalizedString("permission.media.cameraAndMicrophone", value: "camera and microphone", comment: "Camera and microphone permission label")
             @unknown default:
-                permissionLabel = "media device"
+                permissionLabel = NSLocalizedString("permission.media.mediaDevice", value: "media device", comment: "Media device permission label")
             }
 
             DispatchQueue.main.async {
                 let alert = NSAlert()
-                alert.messageText = "\"\(domain)\" Would Like to Access Your \(permissionLabel.capitalized)"
-                alert.informativeText = "This website is requesting permission to use your \(permissionLabel)."
+                let titleFormat = NSLocalizedString(
+                    "permission.media.title",
+                    value: "Allow \"%@\" to use your %@?",
+                    comment: "Title for website media capture permission prompt"
+                )
+                let messageFormat = NSLocalizedString(
+                    "permission.media.message",
+                    value: "This website wants to access your %@.",
+                    comment: "Message for website media capture permission prompt"
+                )
+                alert.messageText = String(format: titleFormat, domain, permissionLabel)
+                alert.informativeText = String(format: messageFormat, permissionLabel)
                 alert.alertStyle = .informational
-                alert.addButton(withTitle: "Allow")
-                alert.addButton(withTitle: "Deny")
+                alert.addButton(withTitle: NSLocalizedString("permission.button.allow", value: "Allow", comment: "Allow website permission"))
+                alert.addButton(withTitle: NSLocalizedString("permission.button.dontAllow", value: "Don't Allow", comment: "Deny website permission"))
 
                 let response = alert.runModal()
                 decisionHandler(response == .alertFirstButtonReturn ? .grant : .deny)

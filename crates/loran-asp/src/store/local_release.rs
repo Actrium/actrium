@@ -1413,8 +1413,8 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
             super::super::save_service(tx, &service)?;
             tx.execute(
                 "INSERT INTO accelerator_leases
-                 (pool_id,slot,operation_id,instance_id,owner,initial_ttl_ms,issued_ms,expires_ms,observed_ms,state)
-                 VALUES (?1,0,?2,?3,?4,1,1,2,1,'active')",
+                 (pool_id,slot,operation_id,instance_id,owner,issued_ms,observed_ms,state)
+                 VALUES (?1,0,?2,?3,?4,1,1,'active')",
                 params![
                     pool.to_string(),
                     operation.id.to_string(),

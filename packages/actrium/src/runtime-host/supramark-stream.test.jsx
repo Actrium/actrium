@@ -5,7 +5,9 @@ import { createMarkdownParseScheduler } from './markdown-parse-scheduler.mjs';
 
 // Exercise the patched renderer and scheduler with only the platform and parser stubbed.
 mock.module('react-native', () => ({
-  UIManager: {}, findNodeHandle: () => null,
+  AccessibilityInfo: { addEventListener: () => ({ remove() {} }), isScreenReaderEnabled: async () => false },
+  NativeModules: { SettingsManager: { settings: { AppleLanguages: ['en-US'] } } },
+  I18nManager: { isRTL: false }, UIManager: {}, findNodeHandle: () => null,
   Text: 'text', View: 'view', Pressable: 'pressable', Image: 'image', ScrollView: 'scroll',
   ActivityIndicator: 'spinner', TouchableOpacity: 'touchable', Linking: { openURL: mock(async () => {}) }, Dimensions: {},
   StyleSheet: { create: styles => styles, flatten: style => style },
@@ -48,6 +50,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   schedule = createMarkdownParseScheduler()();
   parse.mockReset();
+  renderDiagram.mockClear();
   Linking.openURL.mockClear();
 });
 
@@ -115,6 +118,94 @@ test('the default video renderer loads the poster and opens the source only on p
   expect(Linking.openURL).not.toHaveBeenCalled();
   await act(async () => tree.root.findByType('pressable').props.onPress());
   expect(Linking.openURL).toHaveBeenCalledWith(src);
+});
+
+test.each([
+  ['left', 'flex-start'],
+  ['center', 'center'],
+  ['right', 'flex-end'],
+])('guest diagrams reserve height and align %s while streaming in LTR', async (diagramAlign, alignSelf) => {
+  const code = 'flowchart LR\nA --> C';
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ type: 'diagram', engine: 'mermaid', code, fence_closed: false }],
+  });
+  await act(async () => {
+    tree = create(<GuestMarkdown markdown={'```mermaid\n' + code} diagramHeight={240} diagramAlign={diagramAlign} />);
+  });
+  const { style } = tree.root.findByProps({ testID: 'supramark-diagram-receiving' }).props;
+  expect(Object.assign({}, ...[style].flat()))
+    .toMatchObject({ height: 240, alignSelf });
+});
+
+test.each(hosts)('%s waits for a closed PlantUML fence and isolates a denial while streaming', async (_, Host) => {
+  const code = '@startuml\n!include private.puml\n@enduml';
+  const prefix = '```plantuml\n' + code;
+  const diagram = { type: 'diagram', engine: 'plantuml', code };
+  parse.mockResolvedValueOnce({ type: 'root', children: [{ ...diagram, fence_closed: false }] });
+  await act(async () => { tree = create(<Host markdown={prefix} sourceState="streaming" />); });
+  expect(renderDiagram).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({ testID: 'supramark-diagram-receiving' })).toBeDefined();
+
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ ...diagram, fence_closed: true }, ...doc('Reply continues').children],
+  });
+  renderDiagram.mockResolvedValueOnce({
+    success: false,
+    error: { code: 'render_error', message: 'PlantUML resource access denied', details: 'native FFI' },
+  });
+  await act(async () => {
+    tree.update(<Host markdown={prefix + '\n```\nReply continues'} sourceState="streaming" />);
+  });
+  expect(renderDiagram).toHaveBeenCalledTimes(1);
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('For your privacy');
+  expect(output).toContain('Reply continues');
+  expect(output).not.toMatch(/private\.puml|native FFI|PlantUML resource access denied/);
+});
+
+test('Guest Markdown replaces native PlantUML diagnostics without exposing source or blaming permissions', async () => {
+  const code = '@startuml\n!include private.puml\n@enduml';
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ type: 'diagram', engine: 'plantuml', code, fence_closed: true }],
+  });
+  renderDiagram.mockResolvedValueOnce({
+    success: false, error: { message: 'supramark_plantuml_render returned 2', details: 'native FFI' },
+  });
+  await act(async () => {
+    tree = create(<GuestMarkdown markdown={'```plantuml\n' + code + '\n```'} sourceState="complete" diagramHeight={300} diagramAlign="right" />);
+  });
+  const box = tree.root.findByProps({ testID: 'supramark-diagram-error' });
+  expect(Object.assign({}, ...[box.props.style].flat())).toMatchObject({ height: 300, alignSelf: 'flex-end' });
+  expect(box.findByType('scroll')).toBeDefined();
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('Rendering failed');
+  expect(output).not.toMatch(/private\.puml|native FFI|supramark_plantuml_render|privacy|Copy source/);
+});
+
+test.each(hosts)('%s isolates a failed Mermaid diagram from adjacent text and SVG', async (_, Host) => {
+  const code = 'flowchart LR\nA -->';
+  parse.mockResolvedValueOnce({
+    type: 'root',
+    children: [
+      ...doc('Before').children,
+      { type: 'diagram', engine: 'mermaid', code, fence_closed: true },
+      { type: 'diagram', engine: 'd2', code: 'a -> b', fence_closed: true },
+      ...doc('After').children,
+    ],
+  });
+  const svg = await import('react-native-svg');
+  svg.parse.mockReturnValueOnce({ tag: 'svg', children: [] });
+  renderDiagram.mockResolvedValueOnce({ success: false, payload: 'No native engine in tests' })
+    .mockResolvedValueOnce({ success: true, format: 'svg', payload: '<svg viewBox="0 0 10 10"><rect/></svg>' });
+  await act(async () => {
+    tree = create(<Host markdown={'```mermaid\n' + code + '\n```'} sourceState="complete" />);
+  });
+  const output = JSON.stringify(tree.toJSON());
+  expect(output).toContain('Before');
+  expect(output).toContain('After');
+  expect(output).toContain('View source');
+  expect(output).toContain('supramark-diagram-svg');
+  expect(output).not.toContain('No native engine in tests');
 });
 
 test('an open diagram waits for its own completed revision before rendering', async () => {
@@ -267,4 +358,22 @@ test.each(hosts)('%s passes image URLs and custom links to native components', a
   const link = tree.root.findAllByType('text').find(node => node.props.onPress);
   await act(async () => link.props.onPress({}));
   expect(Linking.openURL.mock.calls).toEqual([[href]]);
+});
+
+test.each(hosts)('%s reuses completed history across remounts but never caches a live prefix', async (_, Host) => {
+  clearSupramarkRenderCache();
+  parse.mockImplementation(async text => doc(text));
+  const markdown = '# History\n\n|x|y|\n|-|-|\n|1|2|\n\n```ts\nconst x = 1\n```';
+  const mount = async state => {
+    await act(async () => {
+      tree = create(<Host markdown={markdown} sourceState={state} />);
+    });
+    await act(async () => tree.unmount());
+  };
+  await mount('streaming');
+  await mount('complete');
+  await mount('complete');
+  expect(parse).toHaveBeenCalledTimes(2);
+  await mount('streaming');
+  expect(parse).toHaveBeenCalledTimes(3);
 });

@@ -44,8 +44,10 @@ class CiTargetsTest(unittest.TestCase):
             "macos/scripts/sign-app.sh",
             "macos/scripts/build-app.sh",
             "macos/scripts/tests/test_sign_app.py",
+            "macos/scripts/tests/test_run_macos.py",
             "package.json",
             "scripts/actrium/filter-xcodebuild-output.sh",
+            "scripts/actrium/run-macos.sh",
         ):
             with self.subTest(path=path):
                 targets, reasons = ci_targets.detect_targets([path], full_run=False)

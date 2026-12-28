@@ -7,6 +7,7 @@ import { createHostModuleDispatch } from 'keel/contract';
 import { Engine } from 'keel/host';
 import { type V1Linkage, createV1CapabilityManifest, v1ServiceDispatchId, writeV1Bundle } from 'keel/v1';
 import { contract } from './contract';
+import { createReporter, type Incident } from './diagnostics';
 import { GuestTTS } from './guest-tts';
 import { createHostModules } from './host-modules';
 import { createTestServiceEventSource } from './service-events.test-utils';
@@ -221,12 +222,13 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
         .then(({ status }) => writeText({ text: 'Echo received, speech ' + status }));
       export default function App() {
         return <>
-          <View onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
+          <View onPress={() => echo({ payloadBase64: 'AQ==' }).catch(error => writeText({ text: error.message }))}
+                onMouseEnter={() => writeText({ text: 'hover-in' })} onMouseLeave={() => writeText({ text: 'hover-out' })}>
             Hello
           </View>
-          {'Standalone text'}<Supramark markdown="# Hello"
+          {'Standalone text'}<Supramark markdown="# Hello" diagramHeight={300} diagramAlign="center"
             onOpenHtmlPage={({ title, html }) => writeText({ text: title + html })} />
-          <Select value="zh" options={[{ value: 'zh', label: 'Chinese' }]} onValueChange={(text) => writeText({ text })} />
+          <Select value="zh" theme="dark" options={[{ value: 'zh', label: 'Chinese' }]} onValueChange={(text) => writeText({ text })} />
           <Menu title="More" items={[{ value: 'rename', label: 'Rename' }]} onSelect={(text) => writeText({ text })} />
           <Svg width={48} height={32} viewBox="0 0 24 16" paths={[{ d: 'M2 2 L22 14', stroke: '#123456' }]} />
         </>;
@@ -262,10 +264,15 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     const clipboard = Promise.withResolvers<string>();
     const selections: string[] = [];
     const authorize = async () => {};
+    const reports: Incident[] = [];
     const implementations = createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: true,
-      callActr: async ({ route: sentRoute }) => {
+      report: createReporter('chat', 'actr://chat.example', {
+        reportError: (_, json) => { reports.push(JSON.parse(json)); },
+      }),
+      callActr: async ({ route: sentRoute, payloadBase64 }) => {
+        if (payloadBase64 === 'AQ==') throw new Error('Transport disconnected');
         calls.push(sentRoute);
         return { success: true, payloadBase64: '' };
       },
@@ -309,6 +316,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     // Check rendered children, since protocol text nodes can exist without a renderer.
     type GuestCallbacks = {
       onOpenHtmlPage?: (page: { title: string; html: string }) => Promise<void>;
+      onPress?: () => Promise<void>;
       onMouseEnter?: () => Promise<void>;
       onMouseLeave?: () => Promise<void>;
       onValueChange?: (value: string) => Promise<void>;
@@ -320,8 +328,8 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
         children: [
           { props: { children: { type: ProtocolText, props: { children: 'Hello' } } } },
           { type: ProtocolText, props: { children: 'Standalone text' } },
-          { type: HostSupramark, props: { markdown: '# Hello' } },
-          { type: HostSelect, props: { value: 'zh', options: [{ value: 'zh', label: 'Chinese' }] } },
+          { type: HostSupramark, props: { markdown: '# Hello', diagramHeight: 300, diagramAlign: 'center' } },
+          { type: HostSelect, props: { value: 'zh', theme: 'dark', options: [{ value: 'zh', label: 'Chinese' }] } },
           { type: HostMenu, props: { title: 'More', items: [{ value: 'rename', label: 'Rename' }] } },
           { type: HostSvg, props: { width: 48, height: 32, viewBox: '0 0 24 16', paths: [{ d: 'M2 2 L22 14', stroke: '#123456' }] } },
         ],
@@ -348,6 +356,10 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     const hover = rendered.props.children[0]?.props;
     expect(hover?.onMouseEnter).toBeFunction();
     expect(hover?.onMouseLeave).toBeFunction();
+    await hover?.onPress?.();
+    expect(reports).toHaveLength(1);
+    expect(reports[0].message).toBe('Transport disconnected');
+    expect(selections.pop()).toBe('Service temporarily unavailable. Please try again later. ' + reports[0].errorId);
     await hover?.onMouseEnter?.();
     await hover?.onMouseLeave?.();
     expect(selections).toEqual(['Echo received, speech finished', 'Demo<p>\u4f60\u597d</p>', 'zh', 'rename', 'hover-in', 'hover-out']);
