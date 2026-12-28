@@ -251,6 +251,7 @@ dependencies = [
  "base64",
  "chrono",
  "ed25519-dalek",
+ "libc",
  "rand 0.8.6",
  "rusqlite",
  "rustix 1.1.6",
@@ -261,6 +262,7 @@ dependencies = [
  "uniffi 0.29.5",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
