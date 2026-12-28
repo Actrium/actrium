@@ -11,11 +11,15 @@ struct PhoneSafariToolbar: View {
     let tab: Tab?
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject private var realmBindings = RealmServiceBindings.shared
+    /// Whether the top address bar is currently in editing mode.
+    @Binding var isEditingAddress: Bool
+    /// Global frame of the address capsule so window-level outside-touch
+    /// detection ignores taps inside the editor itself.
+    @Binding var addressCapsuleFrame: CGRect
     /// Opens the tab switcher (the view-switching button).
     var onTabs: () -> Void
 
     @State private var isNavigationExpanded = false
-    @State private var isEditingAddress = false
     /// The page menu is a hand-placed card below the top bar, not a system menu:
     /// the system presentation covered the address field it belongs to.
     @State private var isMenuPresented = false
@@ -94,6 +98,26 @@ struct PhoneSafariToolbar: View {
         }
         .onChange(of: currentSecurityState) { _, newState in
             badgeStabilizer.update(source: securityBadgeSource, state: newState)
+        }
+        .onChange(of: isEditingAddress) { _, editing in
+            if !editing {
+                // Only clear this TextField's own focus rather than broadcasting
+                // a global resignFirstResponder, so tapping a Realm or WebView
+                // input transfers focus on the first tap without dismissing its
+                // keyboard.
+                isAddressFocused = false
+                draftAddress = ""
+            }
+        }
+        .onChange(of: isAddressFocused) { wasFocused, isFocused in
+            if wasFocused && !isFocused && isEditingAddress {
+                exitEditingAddress()
+            }
+        }
+        .onChange(of: tab?.id) { _, _ in
+            if isEditingAddress {
+                exitEditingAddress()
+            }
         }
         .sheet(isPresented: $isAddBookmarkPresented) {
             PhoneAddBookmarkSheet(
@@ -245,6 +269,11 @@ struct PhoneSafariToolbar: View {
         .frame(height: controlHeight)
         .asGlassEffect(in: Capsule())
         .contentShape(Capsule())
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { newFrame in
+            addressCapsuleFrame = newFrame
+        }
         .onTapGesture(perform: beginEditingAddress)
     }
 
@@ -498,7 +527,9 @@ struct PhoneSafariToolbar: View {
         draftAddress = tab.url?.absoluteString ?? ""
         isEditingAddress = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            isAddressFocused = true
+            if isEditingAddress {
+                isAddressFocused = true
+            }
         }
     }
 
