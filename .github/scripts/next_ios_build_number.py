@@ -93,6 +93,17 @@ def read_pbxproj_build_floor(pbxproj_path: Path | None) -> int:
     return max(values, default=0)
 
 
+CF_BUNDLE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){0,2}$")
+
+
+def parse_build_major(raw_build: str) -> int | None:
+    """Parse a valid Apple CFBundleVersion (1-3 dot-separated integers) into its major component."""
+    cleaned = raw_build.strip()
+    if not CF_BUNDLE_VERSION_RE.fullmatch(cleaned):
+        return None
+    return int(cleaned.split(".", 1)[0])
+
+
 def compute_next_build_number(
     builds: list[tuple[str | None, str]],
     app_version: str,
@@ -105,9 +116,9 @@ def compute_next_build_number(
     sequential_max = max(floor, 0)
     same_version_max = 0
     for marketing_version, raw_build in builds:
-        if not raw_build.isdigit():
+        build_num = parse_build_major(raw_build)
+        if build_num is None:
             continue
-        build_num = int(raw_build)
         if marketing_version == app_version:
             same_version_max = max(same_version_max, build_num)
         if build_num < LEGACY_RUN_ID_THRESHOLD:

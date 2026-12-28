@@ -1771,6 +1771,15 @@ def test_ios_next_build_number_continues_sequentially() -> None:
     assert mod.compute_next_build_number(builds, app_version="0.16.0", floor=119) == 5196524772003
     # When no builds exist yet, starts at floor + 1.
     assert mod.compute_next_build_number([], app_version="0.17.0", floor=119) == 120
+    # Valid dotted CFBundleVersion values (1-3 dot-separated integers) advance using the first component.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.1")], app_version="0.17.0", floor=119) == 124
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.0")], app_version="0.17.0", floor=119) == 124
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "123.1.2")], app_version="0.18.0", floor=119) == 124
+    # Dotted legacy run-ID values preserve the legacy run-ID rule across versions.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.16.0", "5196524772002.1")], app_version="0.17.0", floor=119) == 123
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.16.0", "5196524772002.1")], app_version="0.16.0", floor=119) == 5196524772003
+    # Malformed build strings are ignored.
+    assert mod.compute_next_build_number([("0.15.0", "122"), ("0.17.0", "999.1.2.3"), ("0.17.0", "bad")], app_version="0.17.0", floor=119) == 123
 
     # fetch_builds merges /v1/builds and /v1/apps/{id}/buildUploads so recently uploaded
     # builds not yet visible in /v1/builds still advance the high-water mark.
