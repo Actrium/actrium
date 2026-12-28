@@ -24,8 +24,8 @@ class SignedApkTests(unittest.TestCase):
             for name in (
                 "assets/index.android.bundle",
                 "lib/arm64-v8a/libactr.so",
-                "lib/arm64-v8a/libactrium_core.so",
-                "lib/arm64-v8a/libactrium_vault.so",
+                "lib/arm64-v8a/libuniffi_actrium_core.so",
+                "lib/arm64-v8a/libuniffi_actrium_vault.so",
                 "lib/arm64-v8a/libkeelsandbox.so",
                 "lib/arm64-v8a/libreactnative.so",
                 "lib/arm64-v8a/libhermes.so",
@@ -53,6 +53,13 @@ class SignedApkTests(unittest.TestCase):
     def test_standard_signer(self):
         result = self.verify(f"Signer #1 certificate SHA-256 digest: {DIGEST}", DIGEST)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_duplicate_canonical_uniffi_library_is_rejected(self):
+        with zipfile.ZipFile(self.apk, "a") as apk:
+            apk.writestr("lib/arm64-v8a/libactrium_core.so", "fixture")
+        result = self.verify(f"Signer #1 certificate SHA-256 digest: {DIGEST}", DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicates libuniffi_actrium_core.so", result.stderr)
 
     def test_rotated_signer_format(self):
         output = f"Signer (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-256 digest: {DIGEST}"
