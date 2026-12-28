@@ -56,6 +56,15 @@ export function useContentWidth(layout: HistoryLayout, mounted: ReadonlySet<stri
   };
 }
 
+// Coalesced scroll samples must not overwrite a layout-driven follow request.
+// Revalidate ownership and read the newest dimensions at the frame boundary.
+export function consumeFollow(props: RowsFlatListProps, size: ListSize) {
+  if (!size.recheckEnd) return;
+  size.recheckEnd = false;
+  if (size.animation || size.scrolledAway || !props.scrollToEndOnLayout) return;
+  return Math.max(0, size.content - size.viewport);
+}
+
 export function historyLayoutEvents(
   props: RowsFlatListProps,
   size: ListSize,
@@ -196,28 +205,42 @@ export function useHistoryWindow(
   };
 }
 
-// Several native drag samples can arrive before React commits the next render.
-// The first accepted position owns completion, whether it came from input or a command.
+// Taking a native position and delivering it to the Guest are independent.
+// A retired Receiver can reject delivery, but it cannot keep a drag active.
 export function useInitialPosition(props: RowsFlatListProps, size: ListSize) {
   const phase = React.useRef<'waiting' | 'dragging' | 'ready'>('waiting');
+  const notification = React.useRef<number | undefined>(undefined);
   const [, redraw] = React.useReducer((n: number) => n + 1, 0);
   const empty = !props.rowIds.length;
+
+  function deliver() {
+    const y = notification.current;
+    if (y === undefined) return;
+    const result = props.onInitialScrollComplete?.({ x: 0, y });
+    if (!Object.is(result, skippedRowCallback)) notification.current = undefined;
+  }
   React.useLayoutEffect(() => {
-    if (!empty) return;
+    if (!empty) return deliver();
     phase.current = 'waiting';
+    notification.current = undefined;
     size.contentReady = false;
     size.observed = undefined;
     size.animation = undefined;
-  }, [empty, size]);
+    size.handoff = undefined;
+    size.recheckEnd = false;
+  });
+
   function complete(y: number) {
-    if (phase.current === 'ready') return true;
-    const result = props.onInitialScrollComplete?.({ x: 0, y });
-    if (Object.is(result, skippedRowCallback)) return false;
+    if (phase.current === 'ready') return;
     phase.current = 'ready';
+    notification.current = y;
+    deliver();
     redraw();
-    return true;
   }
-  return { phase, complete, ready: !empty && phase.current === 'ready' };
+  function record(y: number) {
+    if (notification.current !== undefined) notification.current = y;
+  }
+  return { phase, complete, record, ready: !empty && phase.current === 'ready' };
 }
 
 // Start with the last pair before layout. Once the viewport is known, mount

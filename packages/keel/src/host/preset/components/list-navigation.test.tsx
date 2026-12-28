@@ -530,3 +530,218 @@ test.each(['ios', 'android'] as const)('%s respects a drag ending before the fir
     expect(list.initial).toEqual([280]);
   })
 );
+
+async function jumpToTwenty(list: ReturnType<typeof renderList>, flush: () => Promise<void>) {
+  list.ref.current!.scrollToIndex({ index: 20, animated: true });
+  await flush();
+  await list.update(list.requests.at(-1)!);
+  await list.measure();
+  await flush();
+  expect(list.moves).toEqual([17550, 3600]);
+}
+
+for (const os of ['macos', 'windows'] as const) {
+  test.each([{steps: []}, {steps: [12000]}, {steps: [12000, 7000, 3600]}])(`${os} keeps the latest request through old animation samples $steps`, ({steps}) =>
+    check({ os }, 18000, async (list, flush) => {
+      await jumpToTwenty(list, flush);
+      await moveReader(list, 15000);
+      await flush();
+      list.ref.current!.scrollToIndex({ index: 50, animated: false });
+      await flush();
+      const requested = list.requests.at(-1)!;
+      expect(requested).toContain('50');
+      for (const y of steps) {
+        await moveReader(list, y);
+        await flush();
+      }
+      await list.update(requested);
+      await list.measure();
+      await flush();
+      expect(list.moves).toEqual([17550, 3600, 9000]);
+    })
+  );
+
+  test(`${os} still accepts a reversal while the replacement is pending`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await jumpToTwenty(list, flush);
+      await moveReader(list, 15000);
+      await flush();
+      list.ref.current!.scrollToIndex({ index: 50, animated: false });
+      await flush();
+      const requested = list.requests.at(-1)!;
+      await moveReader(list, 15400);
+      await flush();
+      await list.update(requested);
+      await list.measure();
+      await flush();
+      expect(list.moves).toEqual([17550, 3600]);
+    })
+  );
+}
+
+async function returnToTail(list: ReturnType<typeof renderList>, flush: () => Promise<void>) {
+  await moveReader(list, 3600);
+  await flush();
+  await list.update(list.requests.at(-1)!, { id: 1, target: 'end', animated: true }, ids, true);
+  await flush();
+  await list.update(list.requests.at(-1)!, undefined, ids, true);
+  await list.measure();
+  await flush();
+  expect(list.moves).toEqual([17550, 17550]);
+  await moveReader(list, 9000);
+  await flush();
+}
+
+for (const os of ['ios','android'] as const) {
+  test.each(['scroll', 'momentum', 'both'])(`${os} rechecks a growing tail on %s`, signal =>
+    check({ os }, 18000, async (list, flush) => {
+      await returnToTail(list, flush);
+      await act(async () => list.content(18200));
+      await act(async () => list.content(18600));
+      await flush();
+      expect(list.moves).toHaveLength(2);
+      if (signal !== 'momentum') await moveReader(list, 17550, 18600);
+      if (signal !== 'scroll') await act(async () => list.native().onMomentumScrollEnd({nativeEvent:{
+        contentOffset: {y:17550}, contentSize: {height:18600}, layoutMeasurement: {height:450}
+      }}));
+      await flush();
+      await flush();
+      expect(list.moves).toEqual([17550, 17550, 18150]);
+    })
+  );
+
+  test(`${os} never resumes a disabled follow after an animation`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await returnToTail(list, flush);
+      await list.update(list.requests.at(-1)!, undefined, ids, false);
+      await act(async () => list.content(18600));
+      await moveReader(list, 17550, 18600);
+      await flush();
+      expect(list.moves).toEqual([17550, 17550]);
+    })
+  );
+}
+
+for (const os of ['ios', 'android'] as const) {
+  test(`${os} coalesces repeated tail arrival samples with the latest growth`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await returnToTail(list, flush);
+      await act(async () => list.content(18600));
+      await moveReader(list, 17550, 18600);
+      await moveReader(list, 17550, 18600);
+      await flush();
+      expect(list.moves).toEqual([17550, 17550, 18150]);
+    })
+  );
+
+  test(`${os} drag takes priority over a queued correction for new content`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await returnToTail(list, flush);
+      await act(async () => list.content(18600));
+      await moveReader(list, 17550, 18600);
+      await act(async () => list.native().onScrollBeginDrag());
+      await flush();
+      expect(list.moves).toEqual([17550, 17550]);
+    })
+  );
+}
+
+for (const os of ['macos', 'windows'] as const) {
+  test(`${os} keeps the replacement after its command but before native acknowledgement`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await jumpToTwenty(list, flush);
+      await moveReader(list, 7500);
+      await flush();
+      list.ref.current!.scrollToIndex({ index: 50, animated: true });
+      await flush();
+      await list.update(list.requests.at(-1)!);
+      await list.measure();
+      await flush();
+      expect(list.moves.at(-1)).toBe(9000);
+      await moveReader(list, 5300);
+      await flush();
+      await moveReader(list, 4200);
+      await flush();
+      expect(list.requests.at(-1)).toContain('50');
+      await moveReader(list, 9000);
+      await flush();
+      await moveReader(list, 13000);
+      await flush();
+      expect(list.requests.at(-1)).not.toContain('50');
+    })
+  );
+
+  test(`${os} an older momentum end does not cancel a pending replacement`, () =>
+    check({ os }, 18000, async (list, flush) => {
+      await jumpToTwenty(list, flush);
+      list.ref.current!.scrollToIndex({ index: 50, animated: false });
+      await flush();
+      const requested = list.requests.at(-1)!;
+      await act(async () => list.native().onMomentumScrollEnd({nativeEvent:{
+        contentOffset:{y:3600}, contentSize:{height:18000}, layoutMeasurement:{height:450}
+      }}));
+      await flush();
+      await list.update(requested);
+      await list.measure();
+      await flush();
+      expect(list.moves.at(-1)).toBe(9000);
+    })
+  );
+}
+
+test.each(['macos','windows'] as const)('%s keeps the next destination through overlapping animation paths', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await jumpToTwenty(list, flush);
+    await moveReader(list, 15000);
+    await flush();
+    list.ref.current!.scrollToIndex({ index: 50, animated: true });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    expect(list.moves.at(-1)).toBe(9000);
+    // 12000 is on both paths. The following two samples only fit the old one.
+    for (const offset of [12000, 5400, 3600]) {
+      await moveReader(list, offset);
+      await flush();
+      const live = list.requests.at(-1)!;
+      expect(live).toContain('20');
+      expect(live).toContain('50');
+      expect(live).not.toContain('35');
+    }
+    await moveReader(list, 9000);
+    await flush();
+    expect(list.requests.at(-1)).not.toContain('20');
+    await moveReader(list, 15000);
+    await flush();
+    expect(list.requests.at(-1)).not.toContain('50');
+  })
+);
+
+test.each(['ios','android'] as const)('%s lets a new request win over an arriving tail', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await returnToTail(list, flush);
+    await act(async () => list.content(18600));
+    await moveReader(list, 17550, 18600);
+    await list.update(list.requests.at(-1)!, { id: 2, target: 3600 }, ids, true);
+    await flush();
+    await list.update(list.requests.at(-1)!, { id: 2, target: 3600 }, ids, true);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 17550, 3600]);
+  })
+);
+
+test.each(['ios', 'android'] as const)('%s keeps following through a late duplicate of the old tail', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await returnToTail(list, flush);
+    await act(async () => list.content(18600));
+    await moveReader(list, 17550, 18600);
+    await flush();
+    expect(list.moves.at(-1)).toBe(18150);
+    await moveReader(list, 17550, 18600);
+    await act(async () => list.content(18900));
+    await flush();
+    expect(list.moves).toEqual([17550, 17550, 18150, 18450]);
+  })
+);

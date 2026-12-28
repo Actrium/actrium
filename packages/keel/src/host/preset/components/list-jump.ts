@@ -31,7 +31,9 @@ export function createJump(
   target: JumpTarget,
   animated: boolean
 ): RowJump {
+  // Until the new rows are ready the previous native command can still move.
   const origin = layout.visible(size.offset, size.viewport);
+  if (size.animation) origin.push(...size.animation.rows);
   if (typeof target !== 'number') return { target, origin, animated };
   const top = Math.max(0, Math.min(target, layout.end(size.viewport)));
   const index = layout.indexAt(top);
@@ -78,6 +80,7 @@ export type ScrollAnimation = {
   offset: number;
   direction: number;
   target: number;
+  end: boolean;
   rows: string[];
 };
 
@@ -89,21 +92,52 @@ export function startAnimation(
   from: number,
   destination: NonNullable<ReturnType<typeof resolveJump>>
 ) {
-  const { y, top, animated } = destination;
+  const { y, top, animated, end } = destination;
+  // Only the native command replaces the previous animation. While the Guest
+  // is still preparing rows, the old command continues to own native motion.
+  size.handoff = size.animation;
+  size.animation = undefined;
   if (!animated || y === from) return;
   size.animation = {
     offset: from,
     direction: Math.sign(y - from),
     target: y,
+    end,
     rows: layout.visible(top, size.viewport),
   };
   size.offset = from;
 }
 
+function between(offset: number, from: number, to: number) {
+  return offset >= Math.min(from, to) && offset <= Math.max(from, to);
+}
+
+// Native samples carry no command ID. Until the new command is observed, discard
+// only samples that still progress along the old path and cannot belong to the new one.
+export function previousSample(size: ListSize, offset: number) {
+  const prior = size.handoff;
+  if (!prior) return false;
+  const current = size.animation;
+  const target = current?.target ?? size.offset;
+  if (Math.abs(offset - target) > 0.5 && between(offset, prior.offset, prior.target)) {
+    prior.offset = offset;
+    // The shared portion of both paths cannot acknowledge the new command.
+    return !current || !between(offset, current.offset, current.target);
+  }
+  size.handoff = undefined;
+  return false;
+}
+
 export function retainDestination(size: ListSize, layout: HistoryLayout, rows: string[]) {
-  if (!size.animation) return rows;
-  const keep = size.animation.rows.filter((id) => layout.positions.has(id));
-  return [...new Set([...rows, ...keep])];
+  // At most one retiring command can overlap the active native command.
+  const { animation, handoff } = size;
+  if (!animation && !handoff) return rows;
+  const next = new Set(rows);
+  for (const command of [animation, handoff]) {
+    if (!command) continue;
+    for (const id of command.rows) if (layout.positions.has(id)) next.add(id);
+  }
+  return [...next];
 }
 
 function distanceToTarget(animation: ScrollAnimation, event: NativeScrollEvent) {
@@ -129,10 +163,18 @@ export function observeMovement(size: ListSize, event: NativeScrollEvent) {
   // A wheel event may also arrive while the tail is still growing.
   const moved = offset !== size.offset && delta !== 0 && Math.abs(delta - extent) > 0.5;
   const animation = size.animation;
-  if (!animation) return { delta, moved };
+  if (!animation) return { delta, moved, reachedEnd: false };
   const remaining = distanceToTarget(animation, event);
   const reversing = (offset - animation.offset) * animation.direction < 0;
   animation.offset = offset;
-  if (remaining <= 0.5 || (moved && reversing)) size.animation = undefined;
-  return { delta, moved: moved && (reversing || remaining < -0.5) };
+  if (remaining <= 0.5 || (moved && reversing)) {
+    size.animation = undefined;
+    size.handoff = undefined;
+  }
+  const interrupted = moved && (reversing || remaining < -0.5);
+  return {
+    delta,
+    moved: interrupted,
+    reachedEnd: animation.end && remaining <= 0.5 && !interrupted,
+  };
 }
