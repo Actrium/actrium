@@ -8,7 +8,6 @@
 //
 
 import SwiftUI
-import Kingfisher
 
 private enum ChromeTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
@@ -444,11 +443,19 @@ struct ChromeTabCardView: View {
                                 Image("service_stop")
                                     .font(.system(size: iconWidth))
                             } else if let icon = tab.icon, let url = URL(string: icon) {
-                                KFImage(url)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: iconWidth, height: iconWidth)
-                                    .cornerRadius(iconWidth / 2)
+                                AsyncImage(url: url) { phase in
+                                    if let image = phase.image {
+                                        image
+                                            .resizable()
+                                            .scaledToFit()
+                                    } else {
+                                        Image(systemName: "plus.viewfinder")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.white.opacity(0.9))
+                                    }
+                                }
+                                .frame(width: iconWidth, height: iconWidth)
+                                .cornerRadius(iconWidth / 2)
                             } else {
                                 Image(systemName: "plus.viewfinder")
                                     .font(.system(size: 14))
