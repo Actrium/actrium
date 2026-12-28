@@ -23,6 +23,7 @@ import {
 import { guestLoadingColors } from './guest-loading';
 import { GuestTextInput } from './GuestTextInput';
 import { GuestFlatList } from './GuestFlatList';
+import { createReporter, serviceFailure, tabFailure } from './diagnostics';
 import { ActrErrorPage } from './ActrErrorPage';
 import { describeActrError } from './actr-error';
 import { hasDeclaredCapability } from './capabilities';
@@ -425,9 +426,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     setPreview(null);
     setVoiceNotice(null);
 
+    const report = createReporter(tab.id, tab.appUrl ?? tab.url, nativeModules?.NativeLogger ?? NativeModules.NativeLogger);
     const fail = (code: string, diagnostic: unknown, detail?: string) => {
-      logToNative(`[StandaloneGuestApp] ${code}: ${String(diagnostic)}`);
-      setError({ code, detail });
+      setError(tabFailure(report, code, diagnostic, detail));
     };
     const failMissingFeature = (detail: string) => fail('ACTR_HOST_FEATURE_MISSING', detail, detail);
     if (!guestScript) {
@@ -591,7 +592,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
           const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
           return () => listener.remove();
-        }, tab.windowId)
+        }, tab.windowId, report)
       : undefined;
     let stopEngine: (() => void) | undefined;
     const dispose = () => {
@@ -620,6 +621,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceCapability,
       hasServiceOnCapability,
       callActr: callServiceActr,
+      report,
       setActiveTopology: (tab.windowId && streamBridge?.setActiveTopologyInWindow) || streamBridge?.setActiveTopology
         ? async edges => {
           if (disposed) throw new Error('The application tab has closed.');
@@ -824,7 +826,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
               requestId,
               success: response.success,
               payloadBase64: response.payloadBase64,
-              error: response.message,
+              error: response.success ? undefined : serviceFailure(report, response.message ?? 'Service call failed'),
             };
           },
         },
@@ -870,6 +872,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     tab.id,
     tab.windowId,
     tab.legacyActrBridge,
+    tab.appUrl,
+    tab.url,
     tab.serviceCallUrl,
     tab.serviceEventsUrl,
     tab.reloadKey,

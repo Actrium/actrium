@@ -1,3 +1,4 @@
+import { serviceFailure, ReportedStreamError, StreamRegistrationCancelled, type Reporter } from './diagnostics';
 import { contract, type ServiceStreamChunk } from './contract';
 
 export interface NativeServiceStreamModule {
@@ -36,6 +37,7 @@ export class NativeServiceStreams {
     private readonly native: NativeServiceStreamModule,
     private readonly listen: (listener: (event: unknown) => void) => () => void,
     private readonly windowId?: string,
+    private readonly report?: Reporter,
   ) {}
 
   private subscribeNative(streamId: string): Promise<string> {
@@ -67,13 +69,13 @@ export class NativeServiceStreams {
       const stopWatching = watchRevocation?.(() => this.unregisterRegistration(streamId, registration));
       if (this.streams.get(streamId) !== registration) {
         stopWatching?.();
-        throw new Error('Service DataStream registration was cancelled.');
+        throw new StreamRegistrationCancelled();
       }
       registration.stopWatching = stopWatching;
       const previous = this.pendingNative.get(streamId);
       if (previous) await previous;
       if (this.streams.get(streamId) !== registration) {
-        throw new Error('Service DataStream registration was cancelled.');
+        throw new StreamRegistrationCancelled();
       }
       this.startListening();
       const pending = this.registerNative(streamId, registration);
@@ -97,7 +99,7 @@ export class NativeServiceStreams {
     const id = await this.subscribeNative(streamId);
     if (this.streams.get(streamId) !== registration) {
       this.unsubscribeNative(id);
-      throw new Error('Service DataStream registration was cancelled.');
+      throw new StreamRegistrationCancelled();
     }
     registration.id = id;
     if (!registration.early) {
@@ -105,10 +107,10 @@ export class NativeServiceStreams {
     }
     for (const frame of this.takeEarlyFrames(registration)) {
       if (frame.subscriptionId !== id) continue;
-      this.dispatchFrame(registration, frame);
-      if (frame.chunk.error !== undefined) throw new Error(frame.chunk.error);
+      const failure = this.dispatchFrame(registration, frame);
+      if (failure !== undefined) throw new ReportedStreamError(failure);
       if (this.streams.get(streamId) !== registration) {
-        throw new Error('Service DataStream registration was cancelled.');
+        throw new StreamRegistrationCancelled();
       }
     }
   }
@@ -189,7 +191,7 @@ export class NativeServiceStreams {
     return true;
   }
 
-  private dispatchFrame(registration: StreamRegistration, frame: EarlyFrame): void {
+  private dispatchFrame(registration: StreamRegistration, frame: EarlyFrame): string | undefined {
     let { chunk, releaseNative } = frame;
     const listeners = frame.listeners.filter((listener) => this.listeners.has(listener));
     const recipients = listeners.length ? listeners : [...this.listeners];
@@ -201,6 +203,9 @@ export class NativeServiceStreams {
       };
       releaseNative = true;
     }
+    if (this.report && chunk.error !== undefined) {
+      chunk = { ...chunk, error: serviceFailure(this.report, chunk.error, chunk.errorCode) };
+    }
     this.deliver(chunk, recipients, registration);
     if (chunk.error === undefined) return;
     if (recipients.length === 0) {
@@ -209,6 +214,7 @@ export class NativeServiceStreams {
       this.deferredFailures.set(chunk.streamId, { ...chunk, payloadBase64: '', error: chunk.error.slice(0, 1024) });
     }
     this.unregisterRegistration(chunk.streamId, registration, releaseNative === true);
+    return chunk.error;
   }
 
   private deliver(chunk: ServiceStreamChunk, listeners: ChunkHandler[], registration?: StreamRegistration): void {

@@ -492,6 +492,20 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(document.Contains("NameNotResolved<script>", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
+    ("matches a renderer incident to its error page and redacts credentials", () =>
+    {
+        using var payload = JsonDocument.Parse("""
+            {"errorId":"TAB_002_A3F82B91","source":"renderer","code":"GUEST_ROOT_CRASHED","message":"socket closed. Bearer secret"}
+            """);
+        var line = DiagnosticLog.RendererLine(payload.RootElement, "actr://chat.example/app?token=secret");
+        AssertFalse(line.Contains("secret", StringComparison.Ordinal));
+        AssertTrue(line.Contains("socket closed", StringComparison.Ordinal));
+        var document = BrowserActrErrorPolicy.BuildErrorDocument("TAB_002_A3F82B91");
+        AssertTrue(document.Contains("TAB_002_A3F82B91", StringComparison.Ordinal));
+        AssertTrue(document.Contains("App temporarily unavailable", StringComparison.Ordinal));
+        AssertFalse(BrowserActrErrorPolicy.BuildErrorDocument("TAB_002_<script>").Contains("TAB_002_", StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }),
     ("renders typed ACTR failures with the shared user-facing copy", () =>
     {
         var failure = new ActrOpenException(ActrOpenFailure.SignatureInvalid, "Internal signature detail");

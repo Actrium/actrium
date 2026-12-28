@@ -92,6 +92,8 @@ internal static class BrowserStrings
             ["menu.restoreSession"] = "Restore Previous Session at Start&up",
             ["menu.blockAds"] = "Bloc&k Ads and Trackers",
             ["menu.sync"] = "Browser Data S&ync",
+            ["menu.exportLogs"] = "Export Logs...",
+            ["status.exportLogsFailed"] = "Could not export logs",
             ["menu.configureSync"] = "&Configure Browser Data Sync...",
             ["menu.syncNow"] = "Sync &Now",
             ["menu.syncStatus"] = "Show Sync &Status",

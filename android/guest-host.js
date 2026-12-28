@@ -24,6 +24,8 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
+import { TabErrorBoundary } from './actrium-runtime/src/runtime-host/ActrErrorPage';
+import { appUnavailable, createReporter, tabFailure } from './actrium-runtime/src/runtime-host/diagnostics';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
@@ -142,7 +144,7 @@ function nativeServiceEmitter(frontRevision) {
 /** Native adapters shared with the macOS Host implementation. Each operation
  *  crosses the origin-scoped broker; no guest capability is implemented by a
  *  local echo or a synthetic success response. */
-function createAndroidHostAdapters(tabId, frontRevision, profile) {
+function createAndroidHostAdapters(tabId, frontRevision, profile, report) {
   const invoke = (moduleId, method, input) =>
     invokeHostCapability(tabId, frontRevision, moduleId, method, input);
   const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
@@ -181,6 +183,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       const subscription = nativeServiceEmitter(frontRevision).addListener('realmServiceEvent', listener);
       return () => subscription.remove();
     },
+    undefined, report,
   );
   const tts = new GuestTTS({
     bridge: {
@@ -423,10 +426,32 @@ function createDiscoveryBridge(tabId, frontRevision) {
   };
 }
 
-function ActriumGuestHost({ tabId, frontRevision }) {
+function GuestRoot({ tabId, frontRevision }) {
+  const report = useMemo(() => createReporter(tabId, undefined, {
+    reportError: (_, json) => invokeHostCapability(tabId, frontRevision, 'host:tab', 'reportError', JSON.parse(json)),
+  }), [tabId, frontRevision]);
+  return (
+    <TabErrorBoundary report={report} fallback={code => (
+      <View style={styles.center}>
+        <Text style={styles.errorText}>{appUnavailable} {code}</Text>
+      </View>
+    )}>
+      <ActriumGuestHost tabId={tabId} frontRevision={frontRevision} report={report} />
+    </TabErrorBoundary>
+  );
+}
+
+function ActriumGuestHost({ tabId, frontRevision, report }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
+  const failed = useRef(false);
+  const fail = (code, cause) => {
+    if (failed.current) return;
+    failed.current = true;
+    const failure = tabFailure(report, code, cause);
+    setError(appUnavailable + ' ' + failure.code);
+  };
   const [preview, setPreview] = useState(null);
   const [previewRequests] = useState(createFilePreviewRequests);
   const colorScheme = useColorScheme();
@@ -451,10 +476,11 @@ function ActriumGuestHost({ tabId, frontRevision }) {
 
   const engineBundle = useMemo(() => {
     if (!source || !profile || !verification?.ok) return null;
-    const native = createAndroidHostAdapters(tabId, frontRevision, profile);
+    const native = createAndroidHostAdapters(tabId, frontRevision, profile, report);
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
+      report,
       openFilePreview: async (fileId, reference, name) => {
         await previewRequests.open(
           fileId,
@@ -505,6 +531,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const engine = new Engine({
       sandbox: 'quickjs',
       debug: __DEV__,
+      reportRootRenderErrors: true,
       ...bindV1HostModules(
         verification.linkage,
         hostModules,
@@ -515,6 +542,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       textNodeRenderer: DefaultComponents.Text,
     });
     engine.register(registeredComponents(verification.manifest, tabId));
+    const stopErrors = engine.on('rootRenderError', cause => fail('GUEST_ROOT_CRASHED', cause));
     let settleTimer = null;
     engine.on('update', () => {
       if (settleTimer !== null) clearTimeout(settleTimer);
@@ -526,6 +554,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     return {
       engine,
       cleanup: () => {
+        stopErrors();
         if (settleTimer !== null) clearTimeout(settleTimer);
         previewRequests.invalidate();
         setPreview(null);
@@ -534,7 +563,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
         native.cleanup();
       },
     };
-  }, [source, profile, tabId, frontRevision, verification, previewRequests]);
+  }, [source, profile, tabId, frontRevision, verification, previewRequests, report]);
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 
@@ -581,7 +610,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
         .catch((e) => {
           attempts += 1;
           if (attempts >= MAX_PULL_ATTEMPTS) {
-            if (mounted) setError(String(e));
+            if (mounted) fail('GUEST_START_FAILED', e);
           } else {
             setTimeout(pull, PULL_INTERVAL_MS);
           }
@@ -625,10 +654,10 @@ function ActriumGuestHost({ tabId, frontRevision }) {
             initialProps={initialGuestPropsRef.current}
             style={styles.blank}
             onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
-            onError={(e) => setError(String(e))}
-            renderError={(e) => (
+            onError={(e) => fail('GUEST_ROOT_CRASHED', e)}
+            renderError={() => (
               <View style={styles.center}>
-                <Text style={styles.errorText}>{String(e)}</Text>
+                <Text style={styles.errorText}>{error ?? appUnavailable}</Text>
               </View>
             )}
           />
@@ -657,4 +686,4 @@ const styles = StyleSheet.create({
   systemPlaceholderSubtitle: { fontSize: 14 },
 });
 
-AppRegistry.registerComponent('ActriumGuestHost', () => ActriumGuestHost);
+AppRegistry.registerComponent('ActriumGuestHost', () => GuestRoot);

@@ -785,6 +785,12 @@ final class RendererProcessPool: ObservableObject {
                 )
                 return
             }
+            if name == "diagnostics.error" {
+                guard let self, let worker, let id = UUID(uuidString: tab),
+                      self.worker(for: id) === worker else { return }
+                DiagnosticLog.shared.receive(userInfoJSON)
+                return
+            }
             if name == GuestLocalStorageCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }

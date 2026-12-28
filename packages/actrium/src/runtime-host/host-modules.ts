@@ -23,6 +23,7 @@ import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
 import type { NativeServiceStreams } from './service-streams';
+import { serviceOperation, type Reporter } from './diagnostics';
 import type { GuestTTS } from './guest-tts';
 
 export type ServiceCallRequest = ServiceCallInput;
@@ -99,6 +100,7 @@ export function createHostModules(options: {
   hasServiceCapability: boolean;
   hasServiceOnCapability: boolean;
   callActr: ActrCall;
+  report?: Reporter;
   /** Give a native Host time to return its deadline or setup error over IPC. */
   serviceCallReplyGraceMs?: number;
   serviceEventSource?: ServiceEventSource;
@@ -227,29 +229,31 @@ export function createHostModules(options: {
           );
         }
         if (input.upload) await options.authorizeCapability('host:service-stream.send');
-        requestSequence += 1;
-        const timeoutMs = input.timeoutMs ?? 30_000;
-        const call = options.callActr({
-          requestId: `service-${Date.now()}-${requestSequence}`,
-          route: input.route,
-          payloadBase64: input.payloadBase64,
-          timeoutMs,
-          ...(input.upload === undefined ? {} : { upload: input.upload }),
+        return serviceOperation(options.report, async () => {
+          requestSequence += 1;
+          const timeoutMs = input.timeoutMs ?? 30_000;
+          const call = options.callActr({
+            requestId: `service-${Date.now()}-${requestSequence}`,
+            route: input.route,
+            payloadBase64: input.payloadBase64,
+            timeoutMs,
+            ...(input.upload === undefined ? {} : { upload: input.upload }),
+          });
+          // The native renderer owns upload timeouts and releases late upload opens.
+          const graceMs = options.serviceCallReplyGraceMs;
+          const result = await (input.upload ? call : withTimeout(
+            call,
+            timeoutMs + (graceMs ?? 0),
+            graceMs === undefined ? undefined : 'The Host did not reply to the Service call.'
+          ));
+          if (!result.success || typeof result.payloadBase64 !== 'string') {
+            throw new Error(result.message ?? 'Service call failed');
+          }
+          return {
+            payloadBase64: result.payloadBase64,
+            ...(result.uploadId === undefined ? {} : { uploadId: result.uploadId }),
+          };
         });
-        // The native renderer owns upload timeouts and releases late upload opens.
-        const graceMs = options.serviceCallReplyGraceMs;
-        const result = await (input.upload ? call : withTimeout(
-          call,
-          timeoutMs + (graceMs ?? 0),
-          graceMs === undefined ? undefined : 'The Host did not reply to the Service call.'
-        ));
-        if (!result.success || typeof result.payloadBase64 !== 'string') {
-          throw new Error(result.message ?? 'Service call failed');
-        }
-        return {
-          payloadBase64: result.payloadBase64,
-          ...(result.uploadId === undefined ? {} : { uploadId: result.uploadId }),
-        };
       },
       tell: async (_input: ServiceTellInput) => {
         throw notImplemented('host:service', 'tell');
@@ -272,19 +276,23 @@ export function createHostModules(options: {
     'host:service-stream': {
       send: async (input) => {
         await options.authorizeCapability('host:service-stream.send');
-        if (!options.sendServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
-        await options.sendServiceUpload(input);
+        await serviceOperation(options.report, () => {
+          if (!options.sendServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+          return options.sendServiceUpload(input);
+        });
       },
       closeUpload: async (input) => {
         await options.authorizeCapability('host:service-stream.closeUpload');
-        if (!options.closeServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
-        await options.closeServiceUpload(input);
+        await serviceOperation(options.report, () => {
+          if (!options.closeServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+          return options.closeServiceUpload(input);
+        });
       },
       register: async ({ streamId }) => {
         await options.authorizeCapability('host:service-stream.register');
-        await requireServiceStreams().register(streamId, (revoke) =>
+        await serviceOperation(options.report, () => requireServiceStreams().register(streamId, (revoke) =>
           options.onCapabilityRevoked?.('host:service-stream.register', revoke),
-        );
+        ));
       },
       unregister: async ({ streamId }) => {
         await options.authorizeCapability('host:service-stream.unregister');

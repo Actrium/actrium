@@ -242,7 +242,7 @@ internal sealed partial class MainForm
         if (IsDisposed || Disposing || !tabs.Contains(tab) || tab.ActrContent != session)
             return;
         ShowWebContent(tab);
-        ShowActrOpenFailure(tab, session.Address, failure.Code);
+        ShowActrOpenFailure(tab, session.Address, failure.Code, rendererReason: failure.Reason);
         if (!superseded && session.Package is { } package && failure.RetryRenderer && !tab.RetriedActrRenderer
             && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
         {
