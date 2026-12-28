@@ -12,10 +12,12 @@ public struct GuestLocalStorageCall: Codable, Sendable {
         case setItem
         case removeItem
         case replaceItems
-        case fileSave, fileGet, fileRemove
+        case fileSave, fileGet, fileRemove, writeText, editText
 
         public var fileMethod: String? {
             switch self {
+            case .writeText: return "write"
+            case .editText: return "edit"
             case .fileSave: return "save"
             case .fileGet: return "get"
             case .fileRemove: return "remove"
@@ -75,6 +77,7 @@ public struct GuestLocalStorageCall: Codable, Sendable {
                   let request = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
                   let action = request["action"] as? String else { return false }
             switch method {
+            case "write", "edit": return action == operation.rawValue
             case "save": return ["write", "finish", "abort"].contains(action)
             case "get": return ["get", "open"].contains(action)
             default: return action == "remove"

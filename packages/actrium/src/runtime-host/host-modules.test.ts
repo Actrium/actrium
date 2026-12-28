@@ -12,6 +12,7 @@ import { NativeServiceStreams } from './service-streams';
 const input = { route: 'echo.EchoService.Echo', payloadBase64: 'AAEC' };
 
 function createTestHostModules(options?: {
+  report?: Parameters<typeof createHostModules>[0]['report'];
   callActr?: ActrCall;
   serviceCallReplyGraceMs?: number;
   hasServiceCapability?: boolean;
@@ -28,12 +29,13 @@ function createTestHostModules(options?: {
   releaseCachedFile?: (id: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   readFile?: Parameters<typeof createHostModules>[0]['readFile'];
-  storedFile?: (method: 'get' | 'remove' | 'save', request: object) => Promise<unknown>;
+  storedFile?: Parameters<typeof createHostModules>[0]['storedFile'];
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
   return createHostModules({
+    report: options?.report,
     hasServiceCapability: options?.hasServiceCapability ?? true,
     hasServiceOnCapability: options?.hasServiceOnCapability ?? true,
     callActr: options?.callActr ?? (async () => ({ success: true, payloadBase64: 'AAEC' })),
@@ -1033,4 +1035,107 @@ test('the Guest can reopen, preview, export and delete a streamed file after reb
   expect(exports).toEqual(['native-preview']);
   await storage.remove(file.fileId);
   await expect(storage.get(file.fileId)).rejects.toThrow('File unavailable');
+});
+
+test('workspace mutations require their own grant and refresh the native file reference', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const calls: string[] = [];
+  const meta = { fileId, name: 'note.txt', type: 'text/plain', size: 3 };
+  let opens = 0;
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { calls.push(capability); },
+    storedFile: async (_, input) => {
+      const { action } = input as { action: string };
+      calls.push(action);
+      if (action === 'open') return 'ref' + ++opens;
+      return action === 'editText' ? { ...meta, replacements: 1 } : meta;
+    },
+    releaseCachedFile: async id => { calls.push('release ' + id); },
+    saveFile: async input => {
+      if (input.action === 'reference') calls.push('export ' + input.fileId);
+      return { saved: true };
+    },
+  });
+  const fs = modules['host:fs'];
+  expect(await fs.write({ name: 'note.txt', content: 'aaa' })).toEqual(meta);
+  const save = () => modules['host:file-export'].save({ action: 'reference', fileId });
+  await save();
+  expect(await fs.edit({ fileId, oldString: 'aaa', newString: 'bbb' })).toEqual({ ...meta, replacements: 1 });
+  await save();
+  expect(calls).toEqual([
+    'host:fs.write', 'writeText', 'host:file-export.save', 'host:file-storage.get', 'open', 'export ref1',
+    'host:fs.edit', 'editText', 'release ref1', 'host:file-export.save', 'host:file-storage.get', 'open', 'export ref2',
+  ]);
+});
+
+test('workspace operations do not reach native storage if undeclared', async () => {
+  const modules = createTestHostModules({
+    authorizeCapability: async () => { throw new Error('Denied'); },
+    storedFile: async () => { throw new Error('Unexpected storage call'); },
+  });
+  await expect(modules['host:fs'].write({ name: 'a', content: '' })).rejects.toThrow('Denied');
+});
+
+test('failed edits preserve the preview and successful edits invalidate references opened during the write', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const meta = { fileId, name: 'a.txt', size: 1, type: 'text/plain' };
+  const released: string[] = [];
+  const opened: string[] = [];
+  let writing = false;
+  let version = 'original';
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const host = createTestHostModules({
+    storedFile: async (_, input) => {
+      const { action } = input as { action: string };
+      if (action === 'open') return version;
+      if (action === 'get') return meta;
+      if (!writing) throw new Error('Text not found');
+      started();
+      await gate;
+      version = 'updated';
+      return { ...meta, replacements: 1 };
+    },
+    openFilePreview: async alias => { opened.push(alias); },
+    releaseCachedFile: async alias => { released.push(alias); },
+  });
+  const preview = () => host['host:file-import'].openPreview({ fileId, reference: true });
+  const edit = () => host['host:fs'].edit({ fileId, oldString: 'a', newString: 'b' });
+  await host['host:file-storage'].get({ fileId });
+  await preview();
+  await expect(edit()).rejects.toThrow('Text not found');
+  const failedReleases = released.slice();
+  writing = true;
+  const result = edit();
+  await ready;
+  await preview();
+  resume();
+  await result;
+  await preview();
+  expect(opened).toEqual(['original', 'original', 'updated']);
+  expect(failedReleases).toEqual([]);
+  expect(released).toEqual(['original']);
+});
+
+test('a committed write still succeeds if cleanup needs a retry', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const meta = { fileId, name: 'a.txt', size: 1, type: 'text/plain' };
+  const warnings: string[] = [];
+  const modules = createTestHostModules({
+    report: (_, code) => { warnings.push(code); return 'incident'; },
+    storedFile: async (_, request) => {
+      const { action } = request as { action: string };
+      if (action === 'open') return 'preview';
+      if (action === 'get') return meta;
+      return { ...meta, cleanupWarning: 'Old copy still pending' };
+    },
+    openFilePreview: async () => {},
+    releaseCachedFile: async () => { throw new Error('Release failed'); },
+  });
+  await modules['host:file-storage'].get({ fileId });
+  await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(await modules['host:fs'].write({ fileId, content: 'b' })).toEqual(meta);
+  expect(warnings).toEqual(['workspace_storage_cleanup', 'workspace_preview_cleanup']);
 });

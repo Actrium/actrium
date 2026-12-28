@@ -33,7 +33,7 @@ import {
   evaluateCapabilityAccess,
 } from './capability-authorization';
 import {
-  contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
+  contract, encodeStoredFileRequest, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
 import {
@@ -497,10 +497,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       const url = tab.serviceCallUrl;
       return runActivity(() => callHttpService(url, request));
     };
+    if (requiresModule('host:fs') && Platform.OS !== 'macos') {
+      failMissingFeature('Workspace text editing is unavailable.');
+      return;
+    }
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
     );
-    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage' || id === 'host:file-storage') && !localStorage) {
+    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage' || id === 'host:file-storage' || id === 'host:fs') && !localStorage) {
       failMissingFeature('Local storage is unavailable.');
       return;
     }
@@ -649,9 +653,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       bindStoredReference: resolve => { resolveStored = resolve; },
       storedFile: async (method, request) => {
         if (disposed || !storageBridge || !tab.localStorageDocumentId) throw new Error('File storage is unavailable.');
-        const operation = { save: 'fileSave', get: 'fileGet', remove: 'fileRemove' } as const;
+        const operation = { save: 'fileSave', get: 'fileGet', remove: 'fileRemove', write: 'writeText', edit: 'editText' } as const;
         const result = await storageBridge.perform(tab.id, tab.localStorageDocumentId, operation[method],
-          JSON.stringify({ key: tab.windowId ?? '', value: JSON.stringify(request) }));
+          encodeStoredFileRequest(tab.windowId ?? '', request));
         return JSON.parse(JSON.parse(result));
       },
       saveFile: nativeSave && ((input: FileExportSaveInput) => {
