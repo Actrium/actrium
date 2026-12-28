@@ -172,3 +172,51 @@ fn abandoned_text_writes_are_not_counted_as_resumable_uploads() {
     .unwrap();
     assert!(!interrupted.exists());
 }
+
+fn save_text(db: &GuestLocalStorage, size: usize) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let chunk = 256 * 1024;
+    for offset in (0..size).step_by(chunk) {
+        let base64 = STANDARD.encode(vec![b'a'; chunk.min(size - offset)]);
+        call(
+            db,
+            "a",
+            json!({"action":"write","transfer":1,"offset":offset,"base64":base64}),
+        )
+        .unwrap();
+    }
+    call(db,"a",json!({"action":"finish","transfer":1,"offset":size,"name":"large.txt","type":"text/plain"})).unwrap()
+}
+
+#[test]
+fn text_mutations_bound_both_input_and_expansion_without_limiting_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let limit = 16 * 1024 * 1024;
+    let at_limit = save_text(&db, limit);
+    let over_limit = save_text(&db, limit + 1);
+    let edit = |meta: &Value| {
+        call(
+            &db,
+            "a",
+            json!({"action":"editText","fileId":meta["fileId"],"oldString":"a","newString":"aa","replaceAll":true}),
+        )
+    };
+    let rewrite = |meta: &Value| {
+        call(
+            &db,
+            "a",
+            json!({"action":"writeText","fileId":meta["fileId"],"content":"x"}),
+        )
+    };
+    for rejected in [edit(&at_limit), edit(&over_limit), rewrite(&over_limit)] {
+        assert!(rejected.unwrap_err().to_string().contains("16 MiB"));
+    }
+    for meta in [&at_limit, &over_limit] {
+        assert_eq!(
+            call(&db, "a", json!({"action":"get","fileId":meta["fileId"]})).unwrap(),
+            *meta
+        );
+    }
+    assert_eq!(rewrite(&at_limit).unwrap()["size"], 1);
+}

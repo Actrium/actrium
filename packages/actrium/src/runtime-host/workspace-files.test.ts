@@ -40,3 +40,26 @@ test('workspace methods require the corresponding package declarations', async (
   expect(verifyV1RuntimeGuest(script, manifest, ['host:file-storage.save']).ok).toBe(false);
   expect(verifyV1RuntimeGuest(script, manifest, ['host:fs.write']).ok).toBe(false);
 });
+
+test('workspace basenames follow the native reserved stem rules', () => {
+  const parse = fs.write.schema!.parseInput!;
+  for (const name of ['CON.txt', 'prn', 'Aux .csv', 'NUL.tar.gz', 'COM1', 'lpt9.md', 'a\x7fb']) {
+    expect(() => parse({ name, content: '' })).toThrow('Invalid workspace file name');
+  }
+  for (const name of ['console.txt', 'com10', 'LPT0.md', 'foo.con']) {
+    expect(parse({ name, content: '' })).toEqual({ name, content: '' });
+  }
+});
+
+test('text requests fit both the inner UTF-8 limit and the escaped bridge payload', async () => {
+  const { encodeStoredFileRequest } = await import('./contract');
+  const write = (content: string) => ({ action: 'writeText', name: 'quotes.csv', content });
+  const limit = 360_000 - JSON.stringify(write('')).length;
+  const request = write('a'.repeat(limit));
+  expect(encodeStoredFileRequest(fileId, request)).toBe(JSON.stringify({ key: fileId, value: JSON.stringify(request) }));
+  for (const text of ['a'.repeat(limit + 1), '\u{1f408}'.repeat(90_000), '"'.repeat(175_000), '\n'.repeat(175_000)]) {
+    expect(() => encodeStoredFileRequest(fileId, write(text))).toThrow('too large');
+  }
+  const edit = { action: 'editText', fileId, oldString: 'a', newString: '\\'.repeat(175_000) };
+  expect(() => encodeStoredFileRequest('', edit)).toThrow('too large');
+});

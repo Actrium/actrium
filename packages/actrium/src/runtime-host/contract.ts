@@ -183,6 +183,20 @@ type TextWrite = ({ name: string } | { fileId: string }) & { content: string };
 type TextEdit = { fileId: string; oldString: string; newString: string; replaceAll?: boolean };
 type EditedFile = StoredFile & { replacements: number };
 
+export function encodeStoredFileRequest(key: string, request: object): string {
+  const isText = 'action' in request && (request.action === 'writeText' || request.action === 'editText');
+  const value = JSON.stringify(request);
+  if (isText && utf8ByteLength(value) > 360_000) {
+    throw new Error('Text file request is too large. Use a smaller edit.');
+  }
+  // The bridge escapes the request again. Native IPC checks the final envelope.
+  const input = JSON.stringify({ key, value });
+  if (isText && utf8ByteLength(input) > 512 * 1024) {
+    throw new Error('Encoded text file request is too large. Use a smaller edit.');
+  }
+  return input;
+}
+
 function parseTextWrite(value: unknown): TextWrite {
   const input = asObject(value, 'fs.write');
   const content = requireString(input.content, 'content', true);
@@ -191,7 +205,9 @@ function parseTextWrite(value: unknown): TextWrite {
   }
   if (input.fileId !== undefined) return { fileId: parseCachedFileId(input.fileId).toLowerCase(), content };
   const name = requireString(input.name, 'name');
-  if (/[\\/:*?"<>|\x00-\x1f]|[. ]$/u.test(name) || !name.trim() || utf8ByteLength(name) > 255) {
+  const stem = name.split('.', 1)[0].trimEnd();
+  const reserved = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(stem);
+  if (reserved || /[\\/:*?"<>|\x00-\x1f\x7f-\x9f]|[. ]$/u.test(name) || !name.trim() || utf8ByteLength(name) > 255) {
     throw new Error('Invalid workspace file name.');
   }
   return { name, content };

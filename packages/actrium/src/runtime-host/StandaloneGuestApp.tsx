@@ -33,7 +33,7 @@ import {
   evaluateCapabilityAccess,
 } from './capability-authorization';
 import {
-  contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
+  contract, encodeStoredFileRequest, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
 import {
@@ -655,7 +655,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         if (disposed || !storageBridge || !tab.localStorageDocumentId) throw new Error('File storage is unavailable.');
         const operation = { save: 'fileSave', get: 'fileGet', remove: 'fileRemove', write: 'writeText', edit: 'editText' } as const;
         const result = await storageBridge.perform(tab.id, tab.localStorageDocumentId, operation[method],
-          JSON.stringify({ key: tab.windowId ?? '', value: JSON.stringify(request) }));
+          encodeStoredFileRequest(tab.windowId ?? '', request));
         return JSON.parse(JSON.parse(result));
       },
       saveFile: nativeSave && ((input: FileExportSaveInput) => {

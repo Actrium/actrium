@@ -372,11 +372,20 @@ fn discard(path: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 impl Files {
+    fn check_text_size(size: u64) -> Result<()> {
+        if size > 16 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Text editing is limited to 16 MiB for both input and output",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     fn read_text(&self, id: Uuid) -> Result<(Metadata, String)> {
         let (meta, path) = self.resolve(id)?;
-        if meta.size > MAX_FILE {
-            return Err(Error::QuotaExceeded);
-        }
+        Self::check_text_size(meta.size)?;
         let text = fs::read_to_string(path)?;
         if text.contains('\0') {
             return Err(Error::Invalid);
@@ -420,9 +429,7 @@ impl Files {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, reason).into());
         }
         let size = meta.size - (count * old.len()) as u64 + count as u64 * new.len() as u64;
-        if size > MAX_FILE {
-            return Err(Error::QuotaExceeded);
-        }
+        Self::check_text_size(size)?;
         let mut result = self.replace_text(meta, &text.replace(old, new))?;
         result["replacements"] = count.into();
         Ok(result)
