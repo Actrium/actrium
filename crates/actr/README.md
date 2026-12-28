@@ -137,11 +137,6 @@ server crates with one shared stable version.
 - Required secrets:
   - `CARGO_REGISTRY_TOKEN` — crates.io publishing
   - `PYPI_API_TOKEN` — PyPI publishing (optional; omit to skip Python)
-  - `PACKAGE_SYNC_GITHUB_TOKEN` — classic PAT with `repo` scope (or
-    `public_repo` when every involved repository is public) for the
-    Swift/Kotlin package-sync repositories plus `read:packages` and
-    `write:packages`; used to publish synchronized tags, release assets, and
-    Kotlin Maven packages
 - npm publishing uses Trusted Publishing (OIDC) via `id-token: write`;
   no `NPM_TOKEN` secret is needed.
 - Reports are generated under `release/reports/` and uploaded as workflow
@@ -150,19 +145,33 @@ server crates with one shared stable version.
   manually run `.github/workflows/release-actrsharp.yml`. It defaults to a
   dry-run and publishes only the missing NuGet package or symbol asset.
 
-The release train publishes all components in a single run:
+The standard release train includes these steps:
   1. Foundation crates → protoc-gen crates → Python (optional) → SDK → CLI →
      Loran crates
   2. Final Git tag created (`vX.Y.Z`)
-  3. Swift package-sync dispatched (`Actrium/actr-swift-package-sync`)
-  4. Kotlin package-sync dispatched (`Actrium/actr-kotlin-package-sync`)
-  5. TypeScript npm package published (`@actrium/actr` from `packages/actr-typescript/`)
-  6. Web npm packages published (`@actrium/actr-dom`, `@actrium/actr-web`,
+  3. TypeScript npm package published (`@actrium/actr` from `packages/actr-typescript/`)
+  4. Web npm packages published (`@actrium/actr-dom`, `@actrium/actr-web`,
      `@actrium/actr-web-react`) via `packages/actr-web/scripts/publish.sh`
 
 Pre-release support is available via the `pre_release` workflow input,
 which accepts semver `X.Y.Z-<id>` and publishes npm packages with
 `--tag pre` (does not affect the `latest` dist-tag).
+
+### Manual Swift and Kotlin SDK releases
+
+The standard workflow and the script's default `all` mode skip both SDKs.
+To publish one SDK for an existing monorepo tag, run `release.yml` on
+`main` in [actr-swift-package-sync](https://github.com/Actrium/actr-swift-package-sync/actions/workflows/release.yml)
+or [actr-kotlin-package-sync](https://github.com/Actrium/actr-kotlin-package-sync/actions/workflows/release.yml).
+Set `version` to `X.Y.Z`, `source_tag` to `vX.Y.Z`, and `source_sha` to the
+full commit SHA from `git rev-parse 'vX.Y.Z^{commit}'`. Select `dry_run` to
+validate without publishing. Leave it unchecked to publish.
+
+Alternatively, check out the release tag and restore the matching
+`create-tag-artifacts` into `release/reports/`. With `PACKAGE_SYNC_GITHUB_TOKEN`
+authorized to dispatch and monitor the selected workflow, run
+`bash scripts/actr/release-train.sh --version X.Y.Z --stage publish-swift`
+or use `--stage publish-kotlin`.
 
 ### Maintenance release lines
 
@@ -196,10 +205,9 @@ Pushing the branch and opening or updating its PR remain manual steps.
 Only stable patch releases are accepted on maintenance branches. The train
 rejects mismatched minor versions, skipped patch versions, feature commits,
 and breaking changes. npm packages use the `legacy-X.Y` dist-tag, and the
-GitHub Release is not marked as Latest. Swift and Kotlin package-sync
-repositories must expose the matching `release-X.Y` branch and accept the
-`target_branch` workflow input before the first maintenance release on that
-line.
+GitHub Release is not marked as Latest. For a manual SDK release, set
+`target_branch` to the matching `release-X.Y` branch in the package-sync
+repository. Create that branch before publishing the SDK.
 
 ## 📄 License
 

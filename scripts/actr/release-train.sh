@@ -75,12 +75,10 @@ readonly CLI_BINARY_TARGETS=(
   "x86_64-pc-windows-msvc"
 )
 
-readonly VALID_STAGES=(
+readonly TRAIN_STAGES=(
   "create-tag"
   "publish-rust"
   "publish-python"
-  "publish-swift"
-  "publish-kotlin"
   "publish-web"
   "build-typescript-native"
   "publish-typescript-workload"
@@ -91,10 +89,13 @@ readonly VALID_STAGES=(
   "notify-wechat"
 )
 
+# Explicit SDK dispatches have their own state and do not affect train reports.
+readonly VALID_STAGES=("${TRAIN_STAGES[@]}" "publish-swift" "publish-kotlin")
+
 # State files produced by reusable workflows are report inputs even though
 # they are not directly executable release-train.sh stages.
 readonly REPORT_STAGES=(
-  "${VALID_STAGES[@]}"
+  "${TRAIN_STAGES[@]}"
   "publish-actrsharp"
   "publish-actrium-macos"
   "publish-actrium-windows"
@@ -169,7 +170,7 @@ Options:
                      build-typescript-native, publish-typescript-workload,
                      publish-typescript, build-cli-binaries, publish-cli-binaries,
                      report, notify-wechat.
-                     Default: all (runs full pipeline sequentially).
+                     Default: all (excludes manual publish-swift and publish-kotlin).
   --help             Show this help message.
 EOF
 }
@@ -865,10 +866,13 @@ read_context() {
   if [[ ! -f "$ctx" ]]; then
     fail "Context file not found: ${ctx}. Run --stage create-tag first."
   fi
-  eval "$(python3 - "$ctx" <<'PY'
+  eval "$(python3 - "$ctx" "$DRY_RUN" <<'PY'
 from __future__ import annotations
 import json, sys
 ctx = json.load(open(sys.argv[1]))
+# Either the saved context or the current invocation can require a dry run.
+if sys.argv[2] == "true":
+    ctx["dry_run"] = True
 for k, v in ctx.items():
     if isinstance(v, bool):
         print(f'{k.upper()}={"true" if v else "false"}')
@@ -2655,8 +2659,6 @@ run_release_train() {
   done
 
   create_final_tag
-  publish_package_sync_repo "swift" "$SWIFT_PACKAGE_SYNC_REPO" "release.yml"
-  publish_package_sync_repo "kotlin" "$KOTLIN_PACKAGE_SYNC_REPO" "release.yml"
   if [[ "$SKIP_WEB" != true ]]; then
     publish_web_packages
   fi
@@ -2725,9 +2727,6 @@ main() {
     all)
       if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]] && [[ "$DRY_RUN" == false && "$PREPARE_ONLY" == false ]]; then
         fail "CARGO_REGISTRY_TOKEN must be set for publishing"
-      fi
-      if [[ -z "${PACKAGE_SYNC_GITHUB_TOKEN:-}" ]] && [[ "$DRY_RUN" == false && "$PREPARE_ONLY" == false ]]; then
-        fail "PACKAGE_SYNC_GITHUB_TOKEN must be set for package-sync publishing"
       fi
       ;;
     publish-rust)

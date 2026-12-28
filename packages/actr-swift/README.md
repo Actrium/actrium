@@ -50,7 +50,7 @@ actrium/
 ```
 
 The package-sync repository owns its own workflow definitions.
-The monorepo release train only dispatches that external release workflow with `version`, `source_sha`, and `source_tag`.
+Follow the [manual SDK release instructions](../../crates/actr/README.md#manual-swift-and-kotlin-sdk-releases) to publish a tagged version.
 
 ## Consume via SwiftPM
 
@@ -115,12 +115,12 @@ XCFramework at `dist/ActrFFI.xcframework/`.
 
 ## Package for release
 
-Swift publishing is owned by the monorepo release train. Do not add a remote
+Swift publishing is manual. Do not add a remote
 binary URL, release tag, or checksum to this directory's `Package.swift`; that
 manifest must remain local-only so repository validation cannot silently use a
 stale published binary.
 
-The release train's `publish-swift` stage dispatches the
+The optional `--stage publish-swift` command dispatches the
 `Actrium/actr-swift-package-sync` release workflow. The external workflow checks
 out the tagged monorepo source, rebuilds the XCFramework, updates its own
 consumer-facing `Package.swift`, and publishes the archive.

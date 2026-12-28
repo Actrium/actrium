@@ -986,7 +986,7 @@ test_publish_mode_uses_prepared_versions_without_mutating() {
   publish_python_package() { calls+=("publish_python_package"); }
   skip_python_package() { calls+=("skip_python_package"); }
   create_final_tag() { calls+=("create_final_tag"); }
-  publish_package_sync_repo() { calls+=("publish_package_sync_repo:$2"); }
+  publish_package_sync_repo() { echo "Unexpected SDK dispatch in all mode" >&2; exit 1; }
   publish_web_packages() { calls+=("publish_web_packages"); }
   publish_typescript_workload_package() { calls+=("publish_typescript_workload_package"); }
   publish_typescript_package() { calls+=("publish_typescript_package"); }
@@ -2982,7 +2982,7 @@ test_release_train_jobs_check_out_the_release_commit() {
   local workflow=.github/workflows/release-train.yml job
   grep -Fq 'ref: ${{ steps.check.outputs.source_sha }}' "$workflow"
   grep -Fq 'ref: ${{ needs.gate.outputs.release_sha }}' "$workflow"
-  for job in create-tag create-release publish-rust publish-python publish-swift publish-kotlin publish-web \
+  for job in create-tag create-release publish-rust publish-python publish-web \
     build-typescript-native publish-typescript-workload publish-typescript collect-report notify-wechat; do
     if ! awk -v job="$job" '
       /^  [a-z-]+:$/ { active = ($1 == job ":") }
