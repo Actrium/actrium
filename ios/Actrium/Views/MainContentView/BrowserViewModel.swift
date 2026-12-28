@@ -173,8 +173,14 @@ class BrowserViewModel: ObservableObject {
 
     /// Mark next time. onDisappear Whether to skip the screenshot (if any)RN Pre-screened when exiting)
     var skipNextDisappearSnapshot = false
+    #if DEBUG
     /// Test seam for verifying pre-switch snapshot capture without a live UIWindow.
     var captureTabSnapshotOverride: ((UUID) -> Bool)?
+    #endif
+    private static let snapshotIOQueue = DispatchQueue(
+        label: "io.actrium.ios.snapshot-io",
+        qos: .utility
+    )
 
     // MARK: - Address / Navigation
     // The macOS shell owns a per-tab notion of back/forward; the iOS shell
@@ -652,16 +658,19 @@ class BrowserViewModel: ObservableObject {
         return imagesDirectoryURL.appendingPathComponent("\(tabId.uuidString).jpg")
     }
 
-    /// Save a tab snapshot to disk — Thumbnails use lower compression quality to reduce disk occupancy
+    /// Save a tab snapshot to disk on a serial utility queue so programmatic
+    /// tab switches never block the main thread on JPEG encoding or file I/O.
     private func saveSnapshot(_ image: UIImage, for tabId: UUID) {
         let fileURL = snapshotURL(for: tabId)
-        // Thumbnail size is small,0.5 The compression quality is not significantly different in visual terms, but smaller in size.
-        if let jpegData = image.jpegData(compressionQuality: 0.5) {
-            do {
-                try jpegData.write(to: fileURL)
-                logger.debug("💾 [BrowserViewModel] Saved amplitude(Samples down): \(tabId.uuidString.prefix(8)), Size: \(jpegData.count) bytes")
-            } catch {
-                logger.error("❌ [BrowserViewModel] Failed to save the screenshot: \(error)")
+        let shortId = String(tabId.uuidString.prefix(8))
+        Self.snapshotIOQueue.async {
+            if let jpegData = image.jpegData(compressionQuality: 0.5) {
+                do {
+                    try jpegData.write(to: fileURL, options: .atomic)
+                    logger.debug("💾 [BrowserViewModel] Saved snapshot: \(shortId), Size: \(jpegData.count) bytes")
+                } catch {
+                    logger.error("❌ [BrowserViewModel] Failed to save the screenshot: \(error)")
+                }
             }
         }
     }
@@ -695,13 +704,16 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
-    /// Delete a tab snapshot from disk
+    /// Delete a tab snapshot from disk on the same serial queue as `saveSnapshot`
+    /// so a delete immediately after a save never races with the pending write.
     private func deleteSnapshot(for tabId: UUID) {
         let fileURL = snapshotURL(for: tabId)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        let shortId = String(tabId.uuidString.prefix(8))
+        Self.snapshotIOQueue.async {
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
             do {
                 try FileManager.default.removeItem(at: fileURL)
-                logger.debug("🗑️ [BrowserViewModel] Deleted: \(tabId.uuidString.prefix(8))")
+                logger.debug("🗑️ [BrowserViewModel] Deleted: \(shortId)")
             } catch {
                 logger.error("❌ [BrowserViewModel] Failed to delete screenshot: \(error)")
             }
@@ -893,6 +905,9 @@ class BrowserViewModel: ObservableObject {
             tabs[index] = tab
             tabSlotPositions[tab.id] = index
         } else {
+            if let previousTabId = currentTabId, tabs.contains(where: { $0.id == previousTabId }) {
+                captureTabSnapshot(for: previousTabId)
+            }
             tabs.append(tab)
             tabSlotPositions[tab.id] = tabs.count - 1
         }
@@ -3311,9 +3326,11 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
+        #if DEBUG
         if let captureTabSnapshotOverride {
             return captureTabSnapshotOverride(tabId)
         }
+        #endif
         // Web tabs snapshot their WKWebView asynchronously; there is no
         // synchronous UIKit view to draw here.
         if isWebTab(tabId) {
