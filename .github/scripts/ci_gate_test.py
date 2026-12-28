@@ -1750,6 +1750,32 @@ def test_ios_signing_overrides_scope_only_to_actrium_app_target() -> None:
         assert updated.count('CODE_SIGN_ENTITLEMENTS = "/tmp/Actrium.Release.entitlements";') == 1
 
 
+def test_ios_next_build_number_continues_sequentially() -> None:
+    import importlib.util
+
+    script_path = ROOT / ".github/scripts/next_ios_build_number.py"
+    spec = importlib.util.spec_from_file_location("next_ios_build_number", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    builds = [
+        ("0.16.0", "5196524772002"),
+        ("0.15.0", "122"),
+        ("0.15.0", "121"),
+        ("0.15.0", "120"),
+    ]
+    # New marketing version ignores the legacy 13-digit run-ID build and continues from 122 -> 123.
+    assert mod.compute_next_build_number(builds, app_version="0.17.0", floor=119) == 123
+    # Re-uploading under 0.16.0 still stays strictly above its existing build number.
+    assert mod.compute_next_build_number(builds, app_version="0.16.0", floor=119) == 5196524772003
+    # When no builds exist yet, starts at floor + 1.
+    assert mod.compute_next_build_number([], app_version="0.17.0", floor=119) == 120
+    # Workflow wires the helper for publish builds.
+    reusable = (RELEASE_TRAIN_WORKFLOW.parent / "_actrium-ios-release.yml").read_text(encoding="utf-8")
+    assert "next_ios_build_number.py" in reusable
+
+
 if __name__ == "__main__":
     test_redundant_jobs_and_triggers_are_trimmed()
     test_dependency_audit_covers_all_workspace_lockfiles()
@@ -1788,6 +1814,7 @@ if __name__ == "__main__":
     test_ios_release_resolves_workspace_and_tag_version()
     test_ios_profile_validation_uses_ios_app_id_and_wildcard_domains()
     test_ios_signing_overrides_scope_only_to_actrium_app_target()
+    test_ios_next_build_number_continues_sequentially()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()

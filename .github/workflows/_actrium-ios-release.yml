@@ -125,6 +125,24 @@ jobs:
             exit 1
           fi
 
+      - name: Resolve next sequential build number from App Store Connect
+        if: inputs.publish && !inputs.internal_test
+        env:
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          next_build=$(python3 ../automation/.github/scripts/next_ios_build_number.py \
+            --bundle-id io.actrium.ios \
+            --app-version "$APP_VERSION" \
+            --pbxproj ios/Actrium.xcodeproj/project.pbxproj)
+          [[ "$next_build" =~ ^[1-9][0-9]*$ ]]
+          if (( ${#next_build} > 18 )); then
+            echo "::error::Generated CFBundleVersion exceeds Apple's 18-character limit: $next_build"
+            exit 1
+          fi
+          printf 'BUILD_NUMBER=%s\n' "$next_build" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
