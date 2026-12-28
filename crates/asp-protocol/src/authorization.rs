@@ -24,43 +24,29 @@ pub struct PoolAuthorization {
     pub deployment: Option<String>,
 }
 
-/// Exact preformatted partition and identity authorized for a new Test pool.
+/// Independently appraised boot and Service identity. Disks are local to the VM.
 /// The host identity must come from the independently appraised host, and
 /// the Agent key from the verified certificate on the ASP’s mTLS listener.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct FreshVolumeBinding {
+pub struct FreshBootBinding {
     pub pool_id: Uuid,
     pub service_id: Uuid,
     pub agent_spki_sha256: [u8; 32],
     pub host_identity_sha256: [u8; 32],
     pub rootfs_sha256: [u8; 32],
-    pub filesystem_uuid: Uuid,
-    pub partition_uuid: Uuid,
-    pub bytes: u64,
-    pub free_bytes: u64,
 }
 
-impl FreshVolumeBinding {
+impl FreshBootBinding {
     pub fn check(&self) -> Result<(), &'static str> {
-        let ids = [
-            self.pool_id,
-            self.service_id,
-            self.filesystem_uuid,
-            self.partition_uuid,
-        ];
+        let ids = [self.pool_id, self.service_id];
         let pins = [
             self.agent_spki_sha256,
             self.host_identity_sha256,
             self.rootfs_sha256,
         ];
-        if ids.iter().any(|id| id.is_nil() || id.is_max())
-            || self.filesystem_uuid == self.partition_uuid
-            || pins.contains(&[0; 32])
-            || !(1..=MAX_JSON_INTEGER).contains(&self.bytes)
-            || !(1..=self.bytes).contains(&self.free_bytes)
-        {
-            return Err("incomplete fresh volume binding");
+        if ids.iter().any(|id| id.is_nil() || id.is_max()) || pins.contains(&[0; 32]) {
+            return Err("incomplete boot binding");
         }
         Ok(())
     }
@@ -68,7 +54,7 @@ impl FreshVolumeBinding {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct FreshVolumeQuery {
+pub struct FreshBootQuery {
     pub rootfs_sha256: [u8; 32],
     pub host_identity_sha256: [u8; 32],
     pub nonce: [u8; 32],
@@ -76,18 +62,13 @@ pub struct FreshVolumeQuery {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct FreshVolumeResponse {
-    pub query: FreshVolumeQuery,
-    pub binding: FreshVolumeBinding,
+pub struct FreshBootResponse {
+    pub query: FreshBootQuery,
+    pub binding: FreshBootBinding,
 }
 
-impl FreshVolumeResponse {
-    pub fn matches_query(
-        &self,
-        query: &FreshVolumeQuery,
-        pool: Uuid,
-        agent_spki: [u8; 32],
-    ) -> bool {
+impl FreshBootResponse {
+    pub fn matches_query(&self, query: &FreshBootQuery, pool: Uuid, agent_spki: [u8; 32]) -> bool {
         query.nonce != [0; 32]
             && &self.query == query
             && self.binding.check().is_ok()
@@ -104,7 +85,7 @@ impl FreshVolumeResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectDeploymentApproval {
-    pub volume: FreshVolumeBinding,
+    pub boot: FreshBootBinding,
     pub deployment: ComputeDeployment,
     pub release: crate::local::Release,
 }
@@ -141,10 +122,10 @@ impl DirectDeploymentQuery {
 
 impl DirectDeploymentApproval {
     pub fn digest(&self) -> Result<[u8; 32], &'static str> {
-        self.volume.check()?;
+        self.boot.check()?;
         self.deployment.digest()?;
-        if self.volume.pool_id != self.deployment.pool
-            || self.volume.service_id != self.deployment.service
+        if self.boot.pool_id != self.deployment.pool
+            || self.boot.service_id != self.deployment.service
             || self.release.pool_id != self.deployment.pool
             || self.release.service_id != self.deployment.service
             || self.release.package_ref != self.deployment.package_ref
@@ -157,12 +138,12 @@ impl DirectDeploymentApproval {
             || self.release.policy != actr_protocol::verifier::compute::POLICY_VERSION
             || !self.release.public_only
             || self.release.guest_log
-            || !(1..=self.volume.free_bytes).contains(&self.release.resources.storage_bytes)
+            || !(1..=MAX_JSON_INTEGER).contains(&self.release.resources.storage_bytes)
         {
-            return Err("deployment does not match the approved volume and resources");
+            return Err("deployment does not match the approved boot and resources");
         }
         Ok(hash_bytes(
-            jcs(&json!(["actrium/asp-direct-deployment/1", self])).as_bytes(),
+            jcs(&json!(["actrium/asp-direct-deployment/2", self])).as_bytes(),
         ))
     }
 
@@ -445,16 +426,12 @@ mod tests {
         };
         deployment.release = release.digest()?;
         let approval = DirectDeploymentApproval {
-            volume: FreshVolumeBinding {
+            boot: FreshBootBinding {
                 pool_id: pool,
                 service_id: service,
                 agent_spki_sha256: [3; 32],
                 host_identity_sha256: [2; 32],
                 rootfs_sha256: [1; 32],
-                filesystem_uuid: Uuid::from_u128(3),
-                partition_uuid: Uuid::from_u128(4),
-                bytes: resources.storage_bytes,
-                free_bytes: resources.storage_bytes,
             },
             deployment,
             release,

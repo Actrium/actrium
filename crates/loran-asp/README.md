@@ -211,26 +211,30 @@ state. These limits are not OS-enforced quotas. Managed Workloads run as the
 Agent user and share its filesystem permissions. Use this pool for trusted
 Workloads. macOS Native and Actor Container profiles are not advertised.
 
-## Reauthorize a measured VM after a reboot
+## Measured VM storage and boot authorization
 
-A measured VM can keep its pool certificate and key in a stable Agent
-directory. It starts with no advertised profiles and zero storage. Only
-an injected `VmControl` with direct deployment support can enable OCI
-by implementing `activated_oci_storage_bytes`. It must wait for an approved
-volume, the local OCI template and a ready Broker. The Agent limits the
-reported budget by the live storage observation on each poll. Returning
-`None` withdraws the capability. Ordinary VM limits remain unchanged.
+The guest mounts its own data filesystem before enrollment. An injected
+`VmControl` can opt into `uses_live_storage` to supply the available bytes
+at enrollment and on each poll, including increases. A missing observation
+reports zero. Ordinary VM configurations retain their static ceiling.
+While `ready_for_tasks` is false, the Agent heartbeats without claiming work.
 
-For a subsequent boot of the same pool, an administrator must independently
-authenticate the new boot identity, stop the prior placement and confirm
-that every accelerator lease is released. Use
-`Store::rebind_fresh_test_pool(previous_boot, &binding)` with the previous
-host digest and the new appraised binding. The pool key, Service, OS root,
-partition identities and size must match. The transaction retires the old
-boot and revokes its deployment approval. Issue a higher deployment
-generation before dispatching new work. A repeated request for the same
-transition is idempotent. Agent polls and storage queries cannot authorize
-this transition. Protect the ASP database against rollback.
+The privileged controller reads the current Service and appraised boot via
+`POST /v1/agent/{id}/boot-binding` over mTLS. The response binds the nonce,
+OS root, boot identity, Agent public key, pool and Service. It contains no
+disk identifiers or mount permission. A lookup never changes an approval.
+
+Supply an independently appraised `FreshBootBinding` in the `boot` field of
+`DirectDeploymentApproval`. The `actrium/asp-direct-deployment/2` digest
+covers the boot, release and deployment. Administrator approval can now
+register the first boot or atomically retire the old boot of a drained pool.
+The key, OS and Service must match. Release all GPU leases and stop the
+previous placement first. A higher deployment generation is mandatory.
+Legacy volume-bound pool IDs remain reserved and require fresh enrollment.
+The separate `register_fresh_test_pool` and `rebind_fresh_test_pool`
+operations remain available to stage an appraised host before deployment,
+for example to collect the service inventory. Never use an Agent-reported
+boot identifier alone as evidence of a trusted boot.
 
 ## Install the VM Agent
 

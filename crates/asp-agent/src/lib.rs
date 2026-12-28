@@ -201,22 +201,12 @@ impl Config {
         let Some(control) = self.vm_control.as_deref() else {
             return observed;
         };
-        // The controller must explicitly authorize the transition. An
-        // ordinary free-space observation cannot raise a configured limit.
-        if observed.backend == Backend::Vm
-            && observed.storage_bytes == 0
-            && observed.profiles.is_empty()
-            && let Some(bytes) = control.activated_oci_storage_bytes()
-            && control.accepts_direct_deployments()
-            && let Some(template) = &self.oci_template
-            && oci_configuration(template, &"0".repeat(64), actr_pack::MAX_ARCHIVE_BYTES).is_ok()
-        {
-            observed.profiles.push("actr.container/1".into());
-            observed.storage_bytes = bytes;
-        }
-        if let Some(bytes) = control.storage_bytes() {
-            observed.storage_bytes = observed.storage_bytes.min(bytes);
-        }
+        let free = control.storage_bytes();
+        observed.storage_bytes = if control.uses_live_storage() {
+            free.unwrap_or(0)
+        } else {
+            free.map_or(observed.storage_bytes, |n| n.min(observed.storage_bytes))
+        };
         observed
     }
 
@@ -1023,6 +1013,10 @@ async fn run(config: Config) -> Result<()> {
                 capacity
             }
         };
+        let waiting_for_broker = config
+            .vm_control
+            .as_ref()
+            .is_some_and(|c| !c.ready_for_tasks());
         let fresh_asp_deployment_v1 = config
             .vm_control
             .as_ref()
@@ -1033,7 +1027,7 @@ async fn run(config: Config) -> Result<()> {
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
                 observations: fresh_observations(&mut observations, &mut completed_starts),
-                busy: false,
+                busy: waiting_for_broker,
                 managed_service_invite_v1: true,
                 fresh_asp_deployment_v1,
             })
@@ -1084,6 +1078,11 @@ async fn run(config: Config) -> Result<()> {
         }
         if report.take().is_some() {
             fs::remove_file(&pending_path)?;
+        }
+        if waiting_for_broker {
+            ensure!(task.is_none(), "ASP dispatched work to a busy VM");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
         }
         if let Some(DeliveredTask {
             mut task,
@@ -3114,18 +3113,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn measured_vm_can_activate_and_withdraw_oci_without_restarting() -> Result<()> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        struct Volume(AtomicBool);
-        impl VmControl for Volume {
-            fn activated_oci_storage_bytes(&self) -> Option<u64> {
-                self.0.load(Ordering::Relaxed).then_some(8192)
-            }
-            fn accepts_direct_deployments(&self) -> bool {
+    async fn measured_vm_reports_storage_before_the_broker_and_tracks_live_changes() -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Disk(AtomicU64);
+        impl VmControl for Disk {
+            fn uses_live_storage(&self) -> bool {
                 true
             }
+            fn ready_for_tasks(&self) -> bool {
+                false
+            }
             fn storage_bytes(&self) -> Option<u64> {
-                Some(4096)
+                let current = self.0.load(Ordering::Relaxed);
+                (current != u64::MAX).then_some(current)
             }
             fn invoke(
                 &self,
@@ -3136,38 +3136,27 @@ mod tests {
             }
         }
         let tmp = tempfile::tempdir()?;
-        let template = tmp.path().join("oci.toml");
         let mut config: Config = serde_json::from_value(json!({
             "state": tmp.path(), "asp_url":"https://asp.example", "ca_certificate":tmp.path().join("ca.pem"),
-            "oci_template":template,
             "capacity":{"backend":"vm","architecture":"x86_64","cpu_millis":1000,"memory_bytes":1024,
-                "profiles":[],"storage_bytes":0}
+                "profiles":["actr.container/1"],"storage_bytes":4096}
         }))?;
-        let volume = Arc::new(Volume(AtomicBool::new(false)));
-        config.vm_control = Some(volume.clone());
-        assert_eq!(capacity(&config).await?.storage_bytes, 0);
-        volume.0.store(true, Ordering::Relaxed);
-        assert!(capacity(&config).await?.profiles.is_empty());
-        fs::write(
-            &template,
-            r#"
-syd-oci = "/opt/syd"
-umoci = "/usr/bin/umoci"
-bubblewrap = "/usr/bin/bwrap"
-supervisor = "/opt/supervisor"
-state-dir = "/data/oci"
-image-dir = "/data/spool"
-policy = "/data/policy"
-cgroup-parent = "/sys/fs/cgroup/system.slice"
-"#,
-        )?;
-        let online = capacity(&config).await?;
-        assert_eq!(online.storage_bytes, 4096);
-        assert_eq!(online.profiles, ["actr.container/1"]);
-        volume.0.store(false, Ordering::Relaxed);
-        let offline = capacity(&config).await?;
-        assert_eq!(offline.storage_bytes, 0);
-        assert!(offline.profiles.is_empty());
+        let disk = Arc::new(Disk(AtomicU64::new(4096)));
+        config.vm_control = Some(disk.clone());
+        assert!(!disk.ready_for_tasks());
+        for (free, expected) in [
+            (4096, 4096),
+            (2048, 2048),
+            (8192, 8192),
+            (u64::MAX, 0),
+            (0, 0),
+        ] {
+            disk.0.store(free, Ordering::Relaxed);
+            assert_eq!(config.enrollment_capacity().storage_bytes, expected);
+            let current = capacity(&config).await?;
+            assert_eq!(current.storage_bytes, expected);
+            assert_eq!(current.profiles, ["actr.container/1"]);
+        }
         Ok(())
     }
 

@@ -109,11 +109,16 @@ pub trait VmControl: Send + Sync {
         Box::pin(async { anyhow::bail!("VM provider does not support authorization delivery") })
     }
 
-    /// A measured VM controller may activate an initially storage-less VM
-    /// after its OCI template, workload volume and broker are ready. Return
-    /// the authorized, available byte count, or None to withdraw the profile.
-    fn activated_oci_storage_bytes(&self) -> Option<u64> {
-        None
+    /// Opt in when the guest measures the mounted workload filesystem on
+    /// every poll. A missing observation then means zero available storage.
+    fn uses_live_storage(&self) -> bool {
+        false
+    }
+
+    /// Registration and reporting can precede the privileged VM broker.
+    /// While this returns false the Agent heartbeats without claiming work.
+    fn ready_for_tasks(&self) -> bool {
+        true
     }
 
     /// A live storage ceiling. Zero keeps enrollment and control available,

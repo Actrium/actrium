@@ -8,18 +8,16 @@ use super::{
 use crate::protocol::Action;
 use anyhow::{Context, Result, ensure};
 use asp_protocol::authorization::{
-    DirectDeploymentApproval, DirectDeploymentQuery, DirectDeploymentResponse, FreshVolumeBinding,
-    FreshVolumeQuery, FreshVolumeResponse,
+    DirectDeploymentApproval, DirectDeploymentQuery, DirectDeploymentResponse, FreshBootBinding,
+    FreshBootQuery, FreshBootResponse,
 };
 use rusqlite::params;
 use uuid::Uuid;
 
 pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
-    Ok(db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS fresh_test_pools (
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fresh_test_boots (
             pool_id TEXT PRIMARY KEY REFERENCES pools(id),
-            partition_uuid TEXT NOT NULL UNIQUE,
-            filesystem_uuid TEXT NOT NULL UNIQUE,
             boot_identity BLOB NOT NULL UNIQUE CHECK(length(boot_identity)=32),
             binding TEXT NOT NULL
         );
@@ -43,19 +41,30 @@ pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
             signature BLOB NOT NULL CHECK(length(signature)=64),
             manifest_lock TEXT
         );",
-    )?)
+    )?;
+    // Older stores keyed registrations by unique disk UUIDs. Keep their
+    // records untouched and reserve their pool and boot IDs. An old grant
+    // must never become a boot-only grant or fall back to ordinary dispatch.
+    if db.table_exists(None, "fresh_test_pools")? {
+        db.execute_batch(
+            "INSERT OR IGNORE INTO fresh_test_boots(pool_id,boot_identity,binding)
+             SELECT pool_id,boot_identity,'{}' FROM fresh_test_pools;",
+        )?;
+    }
+    Ok(())
 }
 
-pub(super) fn fresh_test_pool(db: &Connection, pool: Uuid) -> Result<Option<FreshVolumeBinding>> {
+pub(super) fn fresh_test_pool(db: &Connection, pool: Uuid) -> Result<Option<FreshBootBinding>> {
     let raw: Option<String> = db
         .query_row(
-            "SELECT binding FROM fresh_test_pools WHERE pool_id=?1",
+            "SELECT binding FROM fresh_test_boots WHERE pool_id=?1",
             [pool.to_string()],
             |row| row.get(0),
         )
         .optional()?;
     raw.map(|raw| {
-        let binding: FreshVolumeBinding = serde_json::from_str(&raw)?;
+        let binding: FreshBootBinding = serde_json::from_str(&raw)
+            .context("invalid boot binding or legacy pool requires fresh enrollment")?;
         binding.check().map_err(anyhow::Error::msg)?;
         ensure!(binding.pool_id == pool, "wrong fresh pool binding");
         Ok(binding)
@@ -105,7 +114,7 @@ fn current_row(db: &Connection, service: Uuid) -> Result<Option<ApprovalRecord>>
     };
     let approval: DirectDeploymentApproval = serde_json::from_str(&raw)?;
     ensure!(
-        approval.volume.service_id == service
+        approval.boot.service_id == service
             && generation == approval.deployment.generation
             && digest == approval.digest().map_err(anyhow::Error::msg)?
             && matches!(state.as_str(), "active" | "revoked"),
@@ -125,8 +134,8 @@ fn check_assignment(
 ) -> Result<()> {
     let approved = &approval.deployment;
     ensure!(
-        fresh_test_pool(db, approved.pool)?.as_ref() == Some(&approval.volume)
-            && authenticated_pool_key(db, approved.pool)? == approval.volume.agent_spki_sha256
+        fresh_test_pool(db, approved.pool)?.as_ref() == Some(&approval.boot)
+            && authenticated_pool_key(db, approved.pool)? == approval.boot.agent_spki_sha256
             && service.id == approved.service
             && service.pool_id == Some(approved.pool)
             && service.package.profile == "actr.container/1"
@@ -207,13 +216,121 @@ pub(super) fn approval_for_cleanup(
     Ok(record.approval)
 }
 
-// A new boot may report less free space. All persistent placement facts
-// including the measured OS, pool key and disk identity must stay fixed.
-fn same_placement(prior: &FreshVolumeBinding, next: &FreshVolumeBinding) -> bool {
+// A new boot must keep the independently approved OS, pool key and Service.
+fn same_placement(prior: &FreshBootBinding, next: &FreshBootBinding) -> bool {
     let mut expected = prior.clone();
     expected.host_identity_sha256 = next.host_identity_sha256;
-    expected.free_bytes = next.free_bytes;
     expected == *next
+}
+
+fn register_boot(tx: &rusqlite::Transaction<'_>, binding: &FreshBootBinding) -> Result<()> {
+    ensure!(
+        authenticated_pool_key(tx, binding.pool_id)? == binding.agent_spki_sha256,
+        "fresh pool identity is not authenticated"
+    );
+    if let Some(prior) = fresh_test_pool(tx, binding.pool_id)? {
+        ensure!(
+            &prior == binding,
+            "existing pool requires explicit boot reauthorization"
+        );
+        return Ok(());
+    }
+    ensure!(
+        !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)",
+            [binding.host_identity_sha256.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )?,
+        "retired boot identity"
+    );
+    let occupied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
+         OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
+         OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)
+         OR EXISTS(SELECT 1 FROM local_releases lr JOIN services s ON s.id=lr.service_id WHERE json_extract(s.document,'$.pool_id')=?1)
+         OR EXISTS(SELECT 1 FROM pool_packages WHERE pool=?1)
+         OR EXISTS(SELECT 1 FROM package_probes WHERE pool=?1)
+         OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?1 AND json_extract(document,'$.state')='running')
+         OR EXISTS(SELECT 1 FROM operations o JOIN services s ON s.id=o.service_id WHERE json_extract(s.document,'$.pool_id')=?1 AND json_extract(o.document,'$.claimed')=1)",
+        [binding.pool_id.to_string()], |row| row.get(0),
+    )?;
+    ensure!(
+        !occupied,
+        "only a newly enrolled pool may use direct Test approval"
+    );
+    tx.execute(
+        "INSERT INTO fresh_test_boots(pool_id,boot_identity,binding)
+         VALUES(?1,?2,?3)",
+        params![
+            binding.pool_id.to_string(),
+            binding.host_identity_sha256.as_slice(),
+            serde_json::to_string(binding)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn replace_boot(
+    tx: &rusqlite::Transaction<'_>,
+    previous_boot: [u8; 32],
+    binding: &FreshBootBinding,
+) -> Result<()> {
+    let next = binding.host_identity_sha256;
+    ensure!(previous_boot != next, "expected a new boot");
+    let pool = binding.pool_id;
+    let prior = fresh_test_pool(tx, pool)?.context("unregistered fresh pool")?;
+    ensure!(
+        same_placement(&prior, binding)
+            && authenticated_pool_key(tx, pool)? == binding.agent_spki_sha256,
+        "different pool key, Service or OS"
+    );
+    if prior == *binding {
+        ensure!(
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots
+                 WHERE pool_id=?1 AND boot_identity=?2 AND successor=?3)",
+                params![pool.to_string(), previous_boot.as_slice(), next.as_slice()],
+                |row| row.get::<_, bool>(0)
+            )?,
+            "unexpected prior boot"
+        );
+        return Ok(());
+    }
+    ensure!(
+        prior.host_identity_sha256 == previous_boot,
+        "stale boot transition"
+    );
+    let blocked: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)
+         OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?2 AND state!='released')
+         OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?2
+                   AND coalesce(json_extract(document,'$.state'),'') NOT IN ('stopped','available'))",
+        params![next.as_slice(), pool.to_string()], |row| row.get(0),
+    )?;
+    ensure!(!blocked, "retired boot or undrained pool");
+    tx.execute(
+        "INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
+        params![previous_boot.as_slice(), pool.to_string(), next.as_slice()],
+    )?;
+    // Keep the generation floor even when revoking a previous approval.
+    tx.execute(
+        "UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
+        [pool.to_string()],
+    )?;
+    ensure!(
+        tx.execute(
+            "UPDATE fresh_test_boots SET boot_identity=?1,binding=?2
+             WHERE pool_id=?3 AND boot_identity=?4",
+            params![
+                next.as_slice(),
+                serde_json::to_string(binding)?,
+                pool.to_string(),
+                previous_boot.as_slice()
+            ]
+        )? == 1,
+        "boot changed during reauthorization"
+    );
+    Ok(())
 }
 
 impl Store {
@@ -224,7 +341,7 @@ impl Store {
         expected: &DirectDeploymentApproval,
     ) -> Result<[u8; 32]> {
         self.read_tx(|tx| {
-            let service = load_service(tx, expected.volume.service_id)?;
+            let service = load_service(tx, expected.boot.service_id)?;
             let record = current_row(tx, service.id)?.context("deployment not approved")?;
             ensure!(
                 record.active && &record.approval == expected,
@@ -235,90 +352,26 @@ impl Store {
         })
     }
 
-    /// Associate the new pool with independently authenticated bootstrap facts,
-    /// before queuing any task. Use `rebind_fresh_test_pool` for later boots.
-    pub fn register_fresh_test_pool(&self, binding: &FreshVolumeBinding) -> Result<()> {
+    /// Optionally stage a verified boot before deployment, for example to
+    /// prepare the service inventory. An Agent cannot perform this operation.
+    pub fn register_fresh_test_pool(&self, binding: &FreshBootBinding) -> Result<()> {
         binding.check().map_err(anyhow::Error::msg)?;
-        self.placement_tx(|tx| {
-            ensure!(authenticated_pool_key(tx, binding.pool_id)? == binding.agent_spki_sha256,
-                "fresh pool identity is not authenticated");
-            if let Some(prior) = fresh_test_pool(tx, binding.pool_id)? {
-                ensure!(&prior == binding, "existing pool requires explicit boot reauthorization");
-                return Ok(());
-            }
-            ensure!(!tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)",
-                [binding.host_identity_sha256.as_slice()], |row| row.get::<_, bool>(0),
-            )?, "retired boot identity");
-            ensure!(!tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
-                     OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
-                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)
-                     OR EXISTS(SELECT 1 FROM local_releases lr JOIN services s ON s.id=lr.service_id WHERE json_extract(s.document,'$.pool_id')=?1)
-                     OR EXISTS(SELECT 1 FROM pool_packages WHERE pool=?1)
-                     OR EXISTS(SELECT 1 FROM package_probes WHERE pool=?1)
-                     OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?1 AND json_extract(document,'$.state')='running')
-                     OR EXISTS(SELECT 1 FROM operations o JOIN services s ON s.id=o.service_id WHERE json_extract(s.document,'$.pool_id')=?1 AND json_extract(o.document,'$.claimed')=1)",
-                [binding.pool_id.to_string()], |row| row.get::<_, bool>(0),
-            )?, "only a newly enrolled pool may use direct Test approval");
-            tx.execute(
-                "INSERT INTO fresh_test_pools(pool_id,partition_uuid,filesystem_uuid,boot_identity,binding)
-                 VALUES(?1,?2,?3,?4,?5)",
-                params![binding.pool_id.to_string(), binding.partition_uuid.to_string(), binding.filesystem_uuid.to_string(),
-                        binding.host_identity_sha256.as_slice(), serde_json::to_string(binding)?],
-            )?;
-            Ok(())
-        })
+        self.placement_tx(|tx| register_boot(tx, binding))
     }
-    /// Administrator-only transition following independent appraisal of a
-    /// replacement boot. Agent polling and volume queries cannot rebind a pool.
-    /// Require the prior boot as a compare-and-swap guard against stale requests.
+
+    /// Explicitly stage a later appraised boot of a drained pool. A trusted
+    /// deployment approval may perform the same transition atomically.
     pub fn rebind_fresh_test_pool(
         &self,
         previous_boot: [u8; 32],
-        binding: &FreshVolumeBinding,
+        binding: &FreshBootBinding,
     ) -> Result<()> {
         binding.check().map_err(anyhow::Error::msg)?;
-        let next = binding.host_identity_sha256;
-        ensure!(previous_boot != next, "expected a new boot");
-        self.placement_tx(|tx| {
-            let pool = binding.pool_id;
-            let prior = fresh_test_pool(tx, pool)?.context("unregistered fresh pool")?;
-            ensure!(same_placement(&prior, binding)
-                && authenticated_pool_key(tx, pool)? == binding.agent_spki_sha256,
-                "different pool key, Service, OS or volume");
-            if prior == *binding {
-                ensure!(tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots
-                       WHERE pool_id=?1 AND boot_identity=?2 AND successor=?3)",
-                    params![pool.to_string(), previous_boot.as_slice(), next.as_slice()],
-                    |row| row.get::<_, bool>(0))?, "unexpected prior boot");
-                return Ok(());
-            }
-            ensure!(prior.host_identity_sha256 == previous_boot, "stale boot transition");
-            ensure!(!tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)
-                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?2 AND state!='released')
-                     OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?2
-                               AND coalesce(json_extract(document,'$.state'),'') NOT IN ('stopped','available'))",
-                params![next.as_slice(), pool.to_string()], |row| row.get::<_,bool>(0))?,
-                "retired boot or undrained pool");
-            tx.execute("INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
-                params![previous_boot.as_slice(),pool.to_string(),next.as_slice()])?;
-            // Keep the generation floor even when revoking a previous approval.
-            tx.execute("UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
-                [pool.to_string()])?;
-            ensure!(tx.execute(
-                "UPDATE fresh_test_pools SET boot_identity=?1,binding=?2
-                 WHERE pool_id=?3 AND boot_identity=?4",
-                params![next.as_slice(),serde_json::to_string(binding)?,pool.to_string(),previous_boot.as_slice()]
-            )? == 1, "boot changed during reauthorization");
-            Ok(())
-        })
+        self.placement_tx(|tx| replace_boot(tx, previous_boot, binding))
     }
 
     /// Record the intended deployment after the Test administrator and the
-    /// approved host/volume facts have been authenticated by the caller.
+    /// approved host and Service identity have been authenticated by the caller.
     pub fn approve_direct_test_deployment(
         &self,
         approval: &DirectDeploymentApproval,
@@ -340,12 +393,21 @@ impl Store {
     ) -> Result<()> {
         let digest = approval.digest().map_err(anyhow::Error::msg)?;
         self.placement_tx(|tx| {
-            let service = load_service(tx, approval.volume.service_id)?;
+            let service = load_service(tx, approval.boot.service_id)?;
+            // Only this independently authenticated administrative write may
+            // advance the boot. Any failed approval rolls back the transition.
+            match fresh_test_pool(tx, approval.boot.pool_id)? {
+                None => register_boot(tx, &approval.boot)?,
+                Some(current) if current != approval.boot => {
+                    replace_boot(tx, current.host_identity_sha256, &approval.boot)?;
+                }
+                _ => {}
+            }
             check_assignment(tx, &service, approval)?;
             ensure!(!tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_releases WHERE service_id=?1)
                      OR EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?2)",
-                params![service.id.to_string(), approval.volume.pool_id.to_string()],
+                params![service.id.to_string(), approval.boot.pool_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )?, "legacy authorization cannot be replaced by direct Test approval");
             if let Some(prior) = current_row(tx, service.id)? {
@@ -365,11 +427,18 @@ impl Store {
                 }
                 ensure!(
                     approval.deployment.generation > prior.approval.deployment.generation
-                        && (prior.approval.volume == approval.volume
-                            || (!prior.active && same_placement(&prior.approval.volume, &approval.volume))),
-                    "stale approval or different fresh volume binding"
+                        && (prior.approval.boot == approval.boot
+                            || (!prior.active && same_placement(&prior.approval.boot, &approval.boot))),
+                    "stale approval or different boot binding"
                 );
             }
+            // Admission uses the last reported resource budget. The Agent
+            // rechecks actual free space at execution, including after a Stop.
+            let capacity: String = tx.query_row("SELECT capacity FROM pools WHERE id=?1",
+                [approval.boot.pool_id.to_string()], |row| row.get(0))?;
+            let capacity: asp_protocol::Capacity = serde_json::from_str(&capacity)?;
+            ensure!(approval.release.resources.storage_bytes <= capacity.storage_bytes,
+                "insufficient reported storage for deployment");
             let waiting_unclaimed_start = service.state == "pending"
                 && tx
                     .query_row(
@@ -396,7 +465,7 @@ impl Store {
             );
             ensure!(!tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1 AND state!='released')",
-                [approval.volume.pool_id.to_string()],
+                [approval.boot.pool_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )?, "drain the current accelerator before changing approval");
             let previous_revision = if waiting_unclaimed_start {
@@ -409,7 +478,7 @@ impl Store {
                  VALUES(?1,?2,?3,?4,?5,'active',?6)
                  ON CONFLICT(service_id) DO UPDATE SET generation=excluded.generation,digest=excluded.digest,
                      document=excluded.document,state='active',previous_revision=excluded.previous_revision",
-                params![service.id.to_string(), approval.volume.pool_id.to_string(), approval.deployment.generation,
+                params![service.id.to_string(), approval.boot.pool_id.to_string(), approval.deployment.generation,
                     digest.as_slice(), serde_json::to_string(approval)?, previous_revision],
             )?;
             if let Some((manifest, signature, lock)) = metadata {
@@ -471,30 +540,30 @@ impl Store {
             let (approval, _) =
                 current_approval(tx, query.service_id, query.operation_id, query.revision)?;
             ensure!(
-                approval.volume.pool_id == pool && approval.volume.agent_spki_sha256 == spki,
+                approval.boot.pool_id == pool && approval.boot.agent_spki_sha256 == spki,
                 "unrelated direct deployment scope"
             );
             Ok(DirectDeploymentResponse { approval, query })
         })
     }
 
-    pub(crate) fn fresh_test_volume_for_agent(
+    pub(crate) fn boot_binding_for_agent(
         &self,
         pool: Uuid,
         certificate: &str,
         spki: [u8; 32],
-        query: FreshVolumeQuery,
-    ) -> Result<FreshVolumeResponse> {
+        query: FreshBootQuery,
+    ) -> Result<FreshBootResponse> {
         self.read_tx(|tx| {
             check_agent(tx, pool, certificate, spki)?;
-            let binding = fresh_test_pool(tx, pool)?.context("fresh volume not approved")?;
-            let response = FreshVolumeResponse {
+            let binding = fresh_test_pool(tx, pool)?.context("boot not approved")?;
+            let response = FreshBootResponse {
                 query: query.clone(),
                 binding,
             };
             ensure!(
                 response.matches_query(&query, pool, spki),
-                "unrelated fresh volume scope"
+                "unrelated boot scope"
             );
             Ok(response)
         })
@@ -525,7 +594,7 @@ mod tests {
     use actr_protocol::verifier::{
         compute::execution::Deployment as ComputeDeployment, hash_bytes,
     };
-    use asp_protocol::authorization::FreshVolumeBinding;
+    use asp_protocol::authorization::FreshBootBinding;
     use asp_protocol::local::Release;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::SigningKey;
@@ -621,23 +690,19 @@ mod tests {
             hardware_profile_sha256: hex::encode(deployment.hardware_profile),
         };
         deployment.release = release.digest()?;
-        let volume = FreshVolumeBinding {
+        let boot = FreshBootBinding {
             pool_id: pool,
             service_id: service,
             agent_spki_sha256: [3; 32],
             host_identity_sha256: [2; 32],
             rootfs_sha256: [1; 32],
-            filesystem_uuid: Uuid::new_v4(),
-            partition_uuid: Uuid::new_v4(),
-            bytes: resources.storage_bytes,
-            free_bytes: resources.storage_bytes,
         };
-        store.register_fresh_test_pool(&volume)?;
+        store.register_fresh_test_pool(&boot)?;
         Ok((
             directory,
             store,
             DirectDeploymentApproval {
-                volume,
+                boot,
                 deployment,
                 release,
             },
@@ -676,31 +741,95 @@ mod tests {
     }
 
     #[test]
+    fn legacy_pool_ids_remain_reserved_without_reusing_their_approvals() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE pools (id TEXT PRIMARY KEY);
+            CREATE TABLE services (id TEXT PRIMARY KEY);
+            CREATE TABLE fresh_test_pools(pool_id TEXT, partition_uuid TEXT NOT NULL, boot_identity BLOB);")?;
+        let id = Uuid::new_v4();
+        db.execute("INSERT INTO pools VALUES(?1)", [id.to_string()])?;
+        db.execute(
+            "INSERT INTO fresh_test_pools VALUES(?1,'old',?2)",
+            params![id.to_string(), [1u8; 32].as_slice()],
+        )?;
+        ensure_schema(&db)?;
+        ensure_schema(&db)?;
+        assert!(fresh_test_pool(&db, id).is_err());
+        assert!(fresh_test_pool(&db, Uuid::new_v4())?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn placement_requires_reported_storage_without_a_disk_identifier() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE pools SET capacity=json_set(capacity,'$.storage_bytes',0)",
+                [],
+            )?;
+            Ok(())
+        })?;
+        let denied = store.record_approval(&approval, None).unwrap_err();
+        assert!(denied.to_string().contains("insufficient reported storage"));
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_deployment_advances_boot_atomically_without_a_mount_approval() -> Result<()> {
+        let (_dir, store, mut approval) = fixture()?;
+        let previous = approval.clone();
+        store.record_approval(&approval, None)?;
+        approval.boot.host_identity_sha256 = [66; 32];
+        assert!(store.record_approval(&approval, None).is_err());
+        store.require_current_direct_test_approval(&previous)?;
+        approval.release.generation += 1;
+        approval.deployment.generation += 1;
+        approval.deployment.release = approval.release.digest()?;
+        store.record_approval(&approval, None)?;
+        assert!(
+            store
+                .require_current_direct_test_approval(&previous)
+                .is_err()
+        );
+        let mut query = FreshBootQuery {
+            host_identity_sha256: approval.boot.host_identity_sha256,
+            rootfs_sha256: approval.boot.rootfs_sha256,
+            nonce: [9; 32],
+        };
+        let read = |q| {
+            store.boot_binding_for_agent(
+                approval.boot.pool_id,
+                "certificate",
+                approval.boot.agent_spki_sha256,
+                q,
+            )
+        };
+        assert_eq!(read(query.clone())?.binding, approval.boot);
+        query.host_identity_sha256 = previous.boot.host_identity_sha256;
+        assert!(read(query).is_err());
+        assert!(store.record_approval(&previous, None).is_err());
+        store.require_current_direct_test_approval(&approval)?;
+        Ok(())
+    }
+
+    #[test]
     fn rebind_requires_a_drained_pool_and_fresh_approval() -> Result<()> {
         let (dir, store, mut approval) = fixture()?;
         store.record_approval(&approval, None)?;
-        let old = approval.volume.clone();
+        let old = approval.boot.clone();
         let mut new = old.clone();
         new.host_identity_sha256 = [42; 32];
         assert!(store.register_fresh_test_pool(&new).is_err());
         for changed in [
-            FreshVolumeBinding {
-                partition_uuid: Uuid::new_v4(),
-                ..new.clone()
-            },
-            FreshVolumeBinding {
-                filesystem_uuid: Uuid::new_v4(),
-                ..new.clone()
-            },
-            FreshVolumeBinding {
+            FreshBootBinding {
                 service_id: Uuid::new_v4(),
                 ..new.clone()
             },
-            FreshVolumeBinding {
+            FreshBootBinding {
                 rootfs_sha256: [12; 32],
                 ..new.clone()
             },
-            FreshVolumeBinding {
+            FreshBootBinding {
                 agent_spki_sha256: [11; 32],
                 ..new.clone()
             },
@@ -748,7 +877,7 @@ mod tests {
                 .is_err()
         );
         assert!(store.record_approval(&approval, None).is_err());
-        approval.volume = new;
+        approval.boot = new;
         assert!(store.record_approval(&approval, None).is_err());
         approval.deployment.generation += 1;
         approval.release.generation = approval.deployment.generation;
@@ -763,12 +892,12 @@ mod tests {
     #[test]
     fn direct_approval_is_current_only_for_the_bound_placement_and_operation() -> Result<()> {
         let (directory, store, approval) = fixture()?;
-        let service = approval.volume.service_id;
+        let service = approval.boot.service_id;
         let unapproved = claim(&store, service)?;
         assert!(store.current_direct_test_deployment(&unapproved).is_err());
         stop(&store, service)?;
         let mut wrong = approval.clone();
-        wrong.volume.agent_spki_sha256 = [2; 32];
+        wrong.boot.agent_spki_sha256 = [2; 32];
         assert!(store.record_approval(&wrong, None).is_err());
         let legacy = asp_protocol::authorization::PoolAuthorization {
             sequence: 1,
@@ -778,7 +907,7 @@ mod tests {
         };
         assert!(
             store
-                .publish_pool_authorization(approval.volume.pool_id, &legacy)
+                .publish_pool_authorization(approval.boot.pool_id, &legacy)
                 .is_err()
         );
         store.record_approval(&approval, None)?;
@@ -817,9 +946,9 @@ mod tests {
         replacement.deployment.generation += 1;
         replacement.release.generation = replacement.deployment.generation;
         replacement.deployment.release = replacement.release.digest()?;
-        let mut other_volume = replacement.clone();
-        other_volume.volume.partition_uuid = Uuid::new_v4();
-        assert!(store.record_approval(&other_volume, None).is_err());
+        let mut other_boot = replacement.clone();
+        other_boot.boot.rootfs_sha256 = [99; 32];
+        assert!(store.record_approval(&other_boot, None).is_err());
         store.record_approval(&replacement, None)?;
         assert!(reader.current_direct_test_deployment(&task).is_err());
         let next = claim(&store, service)?;
@@ -960,23 +1089,19 @@ mod tests {
             hardware_profile_sha256: hex::encode(deployment.hardware_profile),
         };
         deployment.release = release.digest()?;
-        let volume = FreshVolumeBinding {
+        let boot = FreshBootBinding {
             pool_id: pool,
             service_id: service.id,
             agent_spki_sha256: [3; 32],
             host_identity_sha256: [2; 32],
             rootfs_sha256: [1; 32],
-            filesystem_uuid: Uuid::new_v4(),
-            partition_uuid: Uuid::new_v4(),
-            bytes: resources.storage_bytes,
-            free_bytes: resources.storage_bytes,
         };
         Ok((
             directory,
             store,
             operation,
             DirectDeploymentApproval {
-                volume,
+                boot,
                 deployment,
                 release,
             },
@@ -984,15 +1109,26 @@ mod tests {
     }
 
     #[test]
+    fn initial_approval_registers_the_appraised_boot_without_disk_metadata() -> Result<()> {
+        let (_dir, store, _, approval) = provisioned_fixture()?;
+        store.record_approval(&approval, None)?;
+        store.require_current_direct_test_approval(&approval)?;
+        let mut old = serde_json::to_value(&approval)?;
+        old["boot"]["filesystem_uuid"] = serde_json::json!(Uuid::new_v4());
+        assert!(serde_json::from_value::<DirectDeploymentApproval>(old).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn initial_provisioned_start_accepts_direct_approval_and_dispatches() -> Result<()> {
         let (_dir, store, operation, approval) = provisioned_fixture()?;
-        let service_id = approval.volume.service_id;
-        let pool = approval.volume.pool_id;
+        let service_id = approval.boot.service_id;
+        let pool = approval.boot.pool_id;
         let service = store.service(service_id)?;
         assert_eq!(service.state, "pending");
         assert_eq!(service.revision, 1);
 
-        store.register_fresh_test_pool(&approval.volume)?;
+        store.register_fresh_test_pool(&approval.boot)?;
         store.record_approval(&approval, None)?;
 
         let delivered = store
@@ -1038,7 +1174,7 @@ mod tests {
     #[test]
     fn direct_capable_agent_waits_for_fresh_test_pool_registration() -> Result<()> {
         let (_dir, store, operation, approval) = provisioned_fixture()?;
-        let pool = approval.volume.pool_id;
+        let pool = approval.boot.pool_id;
 
         let poll = || {
             store.poll_with_grants(
@@ -1068,7 +1204,7 @@ mod tests {
         assert!(!still_parked.claimed);
 
         // Even once the pool is registered, an unapproved task waits for approval.
-        store.register_fresh_test_pool(&approval.volume)?;
+        store.register_fresh_test_pool(&approval.boot)?;
         assert!(poll()?.is_none());
         let awaiting_approval = store.operation(operation.id)?;
         assert_eq!(awaiting_approval.phase, Phase::WaitingForAgent);
@@ -1087,7 +1223,7 @@ mod tests {
     #[test]
     fn direct_capable_agent_never_claims_claimed_task_on_unregistered_pool() -> Result<()> {
         let (_dir, store, operation, approval) = provisioned_fixture()?;
-        let pool = approval.volume.pool_id;
+        let pool = approval.boot.pool_id;
         store.tx(|tx| {
             let mut op = load_operation(tx, operation.id)?;
             op.claimed = true;
@@ -1114,9 +1250,9 @@ mod tests {
     #[test]
     fn drifted_direct_approval_parks_start_and_still_delivers_stop() -> Result<()> {
         let (_dir, store, start_op, approval) = provisioned_fixture()?;
-        let pool = approval.volume.pool_id;
-        let service_id = approval.volume.service_id;
-        store.register_fresh_test_pool(&approval.volume)?;
+        let pool = approval.boot.pool_id;
+        let service_id = approval.boot.service_id;
+        store.register_fresh_test_pool(&approval.boot)?;
         store.record_approval(&approval, None)?;
 
         // Simulate recovery key rotation on the pool after approval was recorded so
@@ -1201,7 +1337,7 @@ mod tests {
     #[test]
     fn fresh_test_pool_rejects_legacy_and_prepositioned_state() -> Result<()> {
         let (_dir, store, _op, approval) = provisioned_fixture()?;
-        let pool = approval.volume.pool_id;
+        let pool = approval.boot.pool_id;
         store.tx(|tx| {
             tx.execute(
                 "INSERT INTO package_probes(pool,id,expires,request,result) VALUES(?1,?2,?3,'{}',NULL)",
@@ -1209,7 +1345,7 @@ mod tests {
             )?;
             Ok(())
         })?;
-        assert!(store.register_fresh_test_pool(&approval.volume).is_err());
+        assert!(store.register_fresh_test_pool(&approval.boot).is_err());
 
         store.tx(|tx| {
             tx.execute("DELETE FROM package_probes WHERE pool=?1", [pool.to_string()])?;
@@ -1219,7 +1355,7 @@ mod tests {
             )?;
             Ok(())
         })?;
-        assert!(store.register_fresh_test_pool(&approval.volume).is_err());
+        assert!(store.register_fresh_test_pool(&approval.boot).is_err());
 
         store.tx(|tx| {
             tx.execute(
@@ -1228,7 +1364,7 @@ mod tests {
             )?;
             Ok(())
         })?;
-        store.register_fresh_test_pool(&approval.volume)?;
+        store.register_fresh_test_pool(&approval.boot)?;
         assert!(
             store
                 .begin_probe(

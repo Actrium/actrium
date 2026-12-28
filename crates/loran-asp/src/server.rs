@@ -387,8 +387,8 @@ fn router(state: Shared) -> Router {
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
         .route(
-            "/v1/agent/{id}/fresh-volume",
-            post(fresh_volume_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+            "/v1/agent/{id}/boot-binding",
+            post(boot_binding_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route(
             "/v1/agent/{id}/direct-deployment",
@@ -1552,26 +1552,21 @@ async fn accelerator_for_agent(
     Ok(Json(response))
 }
 
-async fn fresh_volume_for_agent(
+async fn boot_binding_for_agent(
     State(state): State<Shared>,
     RoutePath(pool): RoutePath<Uuid>,
     Extension(peer): Extension<PeerCertificate>,
     spki: Option<Extension<PeerSpkiSha256>>,
-    Json(query): Json<asp_protocol::authorization::FreshVolumeQuery>,
-) -> Api<Json<asp_protocol::authorization::FreshVolumeResponse>> {
-    let denied = || {
-        ApiError(
-            StatusCode::FORBIDDEN,
-            "No current fresh volume approval".into(),
-        )
-    };
+    Json(query): Json<asp_protocol::authorization::FreshBootQuery>,
+) -> Api<Json<asp_protocol::authorization::FreshBootResponse>> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "No current boot approval".into());
     let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
         return Err(denied());
     };
     let approval = tokio::task::spawn_blocking(move || {
         state
             .store
-            .fresh_test_volume_for_agent(pool, &fingerprint, spki.0, query)
+            .boot_binding_for_agent(pool, &fingerprint, spki.0, query)
     })
     .await
     .map_err(|_| denied())?
