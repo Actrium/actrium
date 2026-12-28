@@ -50,6 +50,12 @@ class GuestSurfaceController(
     /** The tab that owns the displayed surface, not a pending replacement. */
     val showingTabId: String? get() = displayed?.tabId
 
+    /** Notified on the main thread with a tab that stops being the displayed
+     *  guest: another guest takes the surface, or the content area goes
+     *  blank. The overview only captures the tab still on screen, so the
+     *  shell records this last frame as the tab's card. */
+    var onDisplayedGuestLeaving: ((String) -> Unit)? = null
+
     /** Attachment currently embedded on screen, null while blank/pending. */
     val displayedAttachmentId: String? get() = displayed?.attachmentId
 
@@ -171,6 +177,9 @@ class GuestSurfaceController(
         onComplete: (result: RendererAttachResult, errorMessage: String?, embedded: Boolean) -> Unit =
             { _, _, _ -> },
     ) {
+        displayed?.tabId?.takeIf { it != tabId }?.let { leaving ->
+            onDisplayedGuestLeaving?.invoke(leaving)
+        }
         pendingGuest = PendingGuest(tabId, frontRevision, attachmentId, displayed)
         if (embedded) {
             surfaceView?.visibility = View.VISIBLE
@@ -284,6 +293,7 @@ class GuestSurfaceController(
     /** Hides the content area for a fresh (blank) tab. The renderer sessions
      *  of other tabs keep running; the next showGuest replaces the surface. */
     fun showBlank() {
+        displayed?.tabId?.let { leaving -> onDisplayedGuestLeaving?.invoke(leaving) }
         displayed = null
         pendingGuest = null
         pendingSurfaceAttach = null
