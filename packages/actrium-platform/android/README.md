@@ -18,9 +18,9 @@ Android build path:
 - `crates/actrium-core/build-android.sh`
 - `crates/actrium-vault/build-android.sh`
 
-The scripts currently build `arm64-v8a` and `x86_64` and copy UniFFI loader-name
-aliases (`libuniffi_actrium_core.so`, `libuniffi_actrium_vault.so`) next to the
-canonical Cargo shared libraries.
+The scripts currently build `arm64-v8a` and `x86_64` and rename the Cargo
+outputs to the UniFFI loader names (`libuniffi_actrium_core.so`,
+`libuniffi_actrium_vault.so`) so the APK ships a single copy of each library.
 
 App code should prefer the stable facade package `io.actrium.app.rust`
 instead of importing `uniffi.*` directly.
