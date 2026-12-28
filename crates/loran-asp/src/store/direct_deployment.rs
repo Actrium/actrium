@@ -23,6 +23,11 @@ pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
             boot_identity BLOB NOT NULL UNIQUE CHECK(length(boot_identity)=32),
             binding TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS retired_fresh_boots (
+            boot_identity BLOB PRIMARY KEY CHECK(length(boot_identity)=32),
+            pool_id TEXT NOT NULL REFERENCES pools(id),
+            successor BLOB NOT NULL CHECK(length(successor)=32)
+        );
         CREATE TABLE IF NOT EXISTS direct_deployment_approvals (
             service_id TEXT PRIMARY KEY REFERENCES services(id),
             pool_id TEXT NOT NULL UNIQUE REFERENCES pools(id),
@@ -202,6 +207,15 @@ pub(super) fn approval_for_cleanup(
     Ok(record.approval)
 }
 
+// A new boot may report less free space. All persistent placement facts
+// including the measured OS, pool key and disk identity must stay fixed.
+fn same_placement(prior: &FreshVolumeBinding, next: &FreshVolumeBinding) -> bool {
+    let mut expected = prior.clone();
+    expected.host_identity_sha256 = next.host_identity_sha256;
+    expected.free_bytes = next.free_bytes;
+    expected == *next
+}
+
 impl Store {
     /// Read the exact current approval for an independently pinned deployment.
     /// This does not authorize a runtime instance, operation or accelerator.
@@ -222,16 +236,20 @@ impl Store {
     }
 
     /// Associate the new pool with independently authenticated bootstrap facts,
-    /// before queuing any task. A new boot must use a new enrollment.
+    /// before queuing any task. Use `rebind_fresh_test_pool` for later boots.
     pub fn register_fresh_test_pool(&self, binding: &FreshVolumeBinding) -> Result<()> {
         binding.check().map_err(anyhow::Error::msg)?;
         self.placement_tx(|tx| {
             ensure!(authenticated_pool_key(tx, binding.pool_id)? == binding.agent_spki_sha256,
                 "fresh pool identity is not authenticated");
             if let Some(prior) = fresh_test_pool(tx, binding.pool_id)? {
-                ensure!(&prior == binding, "a pool cannot be reused for another boot or volume");
+                ensure!(&prior == binding, "existing pool requires explicit boot reauthorization");
                 return Ok(());
             }
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)",
+                [binding.host_identity_sha256.as_slice()], |row| row.get::<_, bool>(0),
+            )?, "retired boot identity");
             ensure!(!tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
                      OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
@@ -252,6 +270,53 @@ impl Store {
             Ok(())
         })
     }
+    /// Administrator-only transition following independent appraisal of a
+    /// replacement boot. Agent polling and volume queries cannot rebind a pool.
+    /// Require the prior boot as a compare-and-swap guard against stale requests.
+    pub fn rebind_fresh_test_pool(
+        &self,
+        previous_boot: [u8; 32],
+        binding: &FreshVolumeBinding,
+    ) -> Result<()> {
+        binding.check().map_err(anyhow::Error::msg)?;
+        let next = binding.host_identity_sha256;
+        ensure!(previous_boot != next, "expected a new boot");
+        self.placement_tx(|tx| {
+            let pool = binding.pool_id;
+            let prior = fresh_test_pool(tx, pool)?.context("unregistered fresh pool")?;
+            ensure!(same_placement(&prior, binding)
+                && authenticated_pool_key(tx, pool)? == binding.agent_spki_sha256,
+                "different pool key, Service, OS or volume");
+            if prior == *binding {
+                ensure!(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots
+                       WHERE pool_id=?1 AND boot_identity=?2 AND successor=?3)",
+                    params![pool.to_string(), previous_boot.as_slice(), next.as_slice()],
+                    |row| row.get::<_, bool>(0))?, "unexpected prior boot");
+                return Ok(());
+            }
+            ensure!(prior.host_identity_sha256 == previous_boot, "stale boot transition");
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)
+                     OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?2 AND state!='released')
+                     OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?2
+                               AND coalesce(json_extract(document,'$.state'),'') NOT IN ('stopped','available'))",
+                params![next.as_slice(), pool.to_string()], |row| row.get::<_,bool>(0))?,
+                "retired boot or undrained pool");
+            tx.execute("INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
+                params![previous_boot.as_slice(),pool.to_string(),next.as_slice()])?;
+            // Keep the generation floor even when revoking a previous approval.
+            tx.execute("UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
+                [pool.to_string()])?;
+            ensure!(tx.execute(
+                "UPDATE fresh_test_pools SET boot_identity=?1,binding=?2
+                 WHERE pool_id=?3 AND boot_identity=?4",
+                params![next.as_slice(),serde_json::to_string(binding)?,pool.to_string(),previous_boot.as_slice()]
+            )? == 1, "boot changed during reauthorization");
+            Ok(())
+        })
+    }
+
     /// Record the intended deployment after the Test administrator and the
     /// approved host/volume facts have been authenticated by the caller.
     pub fn approve_direct_test_deployment(
@@ -300,7 +365,8 @@ impl Store {
                 }
                 ensure!(
                     approval.deployment.generation > prior.approval.deployment.generation
-                        && prior.approval.volume == approval.volume,
+                        && (prior.approval.volume == approval.volume
+                            || (!prior.active && same_placement(&prior.approval.volume, &approval.volume))),
                     "stale approval or different fresh volume binding"
                 );
             }
@@ -607,6 +673,91 @@ mod tests {
             service.state = "stopped".into();
             save_service(tx, &service)
         })
+    }
+
+    #[test]
+    fn rebind_requires_a_drained_pool_and_fresh_approval() -> Result<()> {
+        let (dir, store, mut approval) = fixture()?;
+        store.record_approval(&approval, None)?;
+        let old = approval.volume.clone();
+        let mut new = old.clone();
+        new.host_identity_sha256 = [42; 32];
+        assert!(store.register_fresh_test_pool(&new).is_err());
+        for changed in [
+            FreshVolumeBinding {
+                partition_uuid: Uuid::new_v4(),
+                ..new.clone()
+            },
+            FreshVolumeBinding {
+                filesystem_uuid: Uuid::new_v4(),
+                ..new.clone()
+            },
+            FreshVolumeBinding {
+                service_id: Uuid::new_v4(),
+                ..new.clone()
+            },
+            FreshVolumeBinding {
+                rootfs_sha256: [12; 32],
+                ..new.clone()
+            },
+            FreshVolumeBinding {
+                agent_spki_sha256: [11; 32],
+                ..new.clone()
+            },
+        ] {
+            assert!(
+                store
+                    .rebind_fresh_test_pool(old.host_identity_sha256, &changed)
+                    .is_err()
+            );
+        }
+        let task = claim(&store, old.service_id)?;
+        assert!(
+            store
+                .rebind_fresh_test_pool(old.host_identity_sha256, &new)
+                .is_err()
+        );
+        stop(&store, old.service_id)?;
+        store.tx(|tx| {
+            tx.execute("INSERT INTO accelerator_leases(pool_id,slot,operation_id,instance_id,owner,issued_ms,observed_ms,state)
+                VALUES(?1,0,?2,?3,'{}',1,1,'quarantined')",
+                params![old.pool_id.to_string(),task.operation_id.to_string(),Uuid::new_v4().to_string()])?;
+            Ok(())
+        })?;
+        assert!(
+            store
+                .rebind_fresh_test_pool(old.host_identity_sha256, &new)
+                .is_err()
+        );
+        store.tx(|tx| {
+            tx.execute("UPDATE accelerator_leases SET state='released'", [])?;
+            Ok(())
+        })?;
+        assert!(store.rebind_fresh_test_pool([0; 32], &new).is_err());
+        store.rebind_fresh_test_pool(old.host_identity_sha256, &new)?;
+        let store = Store::open(&dir.path().join("store.db"))?;
+        store.rebind_fresh_test_pool(old.host_identity_sha256, &new)?;
+        assert!(
+            store
+                .rebind_fresh_test_pool(new.host_identity_sha256, &old)
+                .is_err()
+        );
+        assert!(
+            store
+                .require_current_direct_test_approval(&approval)
+                .is_err()
+        );
+        assert!(store.record_approval(&approval, None).is_err());
+        approval.volume = new;
+        assert!(store.record_approval(&approval, None).is_err());
+        approval.deployment.generation += 1;
+        approval.release.generation = approval.deployment.generation;
+        approval.deployment.release = approval.release.digest()?;
+        store.record_approval(&approval, None)?;
+        assert!(store.current_direct_test_deployment(&task).is_err());
+        let fresh = claim(&store, old.service_id)?;
+        assert_eq!(store.current_direct_test_deployment(&fresh)?, approval);
+        Ok(())
     }
 
     #[test]

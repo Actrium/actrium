@@ -211,6 +211,27 @@ state. These limits are not OS-enforced quotas. Managed Workloads run as the
 Agent user and share its filesystem permissions. Use this pool for trusted
 Workloads. macOS Native and Actor Container profiles are not advertised.
 
+## Reauthorize a measured VM after a reboot
+
+A measured VM can keep its pool certificate and key in a stable Agent
+directory. It starts with no advertised profiles and zero storage. Only
+an injected `VmControl` with direct deployment support can enable OCI
+by implementing `activated_oci_storage_bytes`. It must wait for an approved
+volume, the local OCI template and a ready Broker. The Agent limits the
+reported budget by the live storage observation on each poll. Returning
+`None` withdraws the capability. Ordinary VM limits remain unchanged.
+
+For a subsequent boot of the same pool, an administrator must independently
+authenticate the new boot identity, stop the prior placement and confirm
+that every accelerator lease is released. Use
+`Store::rebind_fresh_test_pool(previous_boot, &binding)` with the previous
+host digest and the new appraised binding. The pool key, Service, OS root,
+partition identities and size must match. The transaction retires the old
+boot and revokes its deployment approval. Issue a higher deployment
+generation before dispatching new work. A repeated request for the same
+transition is idempotent. Agent polls and storage queries cannot authorize
+this transition. Protect the ASP database against rollback.
+
 ## Install the VM Agent
 
 Use a Linux host with systemd (including `LoadCredential=` and `systemctl

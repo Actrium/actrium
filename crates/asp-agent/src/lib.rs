@@ -196,24 +196,35 @@ struct Deletion {
 }
 
 impl Config {
-    fn observed_storage(&self) -> u64 {
-        let ceiling = self.capacity.storage_bytes;
-        self.vm_control
-            .as_deref()
-            .and_then(VmControl::storage_bytes)
-            .map_or(ceiling, |bytes| ceiling.min(bytes))
-    }
-
     fn enrollment_capacity(&self) -> Capacity {
         let mut observed = self.capacity.clone();
-        observed.storage_bytes = self.observed_storage();
+        let Some(control) = self.vm_control.as_deref() else {
+            return observed;
+        };
+        // The controller must explicitly authorize the transition. An
+        // ordinary free-space observation cannot raise a configured limit.
+        if observed.backend == Backend::Vm
+            && observed.storage_bytes == 0
+            && observed.profiles.is_empty()
+            && let Some(bytes) = control.activated_oci_storage_bytes()
+            && control.accepts_direct_deployments()
+            && let Some(template) = &self.oci_template
+            && oci_configuration(template, &"0".repeat(64), actr_pack::MAX_ARCHIVE_BYTES).is_ok()
+        {
+            observed.profiles.push("actr.container/1".into());
+            observed.storage_bytes = bytes;
+        }
+        if let Some(bytes) = control.storage_bytes() {
+            observed.storage_bytes = observed.storage_bytes.min(bytes);
+        }
         observed
     }
 
     fn check_vm_storage(&self, task: &Task) -> Result<()> {
         if self.vm_control.is_some() {
             ensure!(
-                (1..=self.observed_storage()).contains(&task.deployment.storage_bytes),
+                (1..=self.enrollment_capacity().storage_bytes)
+                    .contains(&task.deployment.storage_bytes),
                 "insufficient VM storage for deployment"
             );
         }
@@ -1130,7 +1141,9 @@ async fn run(config: Config) -> Result<()> {
                     result = &mut work => break result?,
                     _ = tokio::time::sleep(Duration::from_secs(25)) => {
                         let mut current = capacity.clone();
-                        current.storage_bytes = config.observed_storage();
+                        let observed = config.enrollment_capacity();
+                        current.storage_bytes = observed.storage_bytes;
+                        current.profiles = observed.profiles;
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
@@ -1816,7 +1829,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
             config.check_vm_storage(task)?;
             ensure!(
                 config
-                    .capacity
+                    .enrollment_capacity()
                     .profiles
                     .contains(&task.deployment.package.profile),
                 "Workload Profile no longer supported"
@@ -3099,6 +3112,64 @@ async fn workload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn measured_vm_can_activate_and_withdraw_oci_without_restarting() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Volume(AtomicBool);
+        impl VmControl for Volume {
+            fn activated_oci_storage_bytes(&self) -> Option<u64> {
+                self.0.load(Ordering::Relaxed).then_some(8192)
+            }
+            fn accepts_direct_deployments(&self) -> bool {
+                true
+            }
+            fn storage_bytes(&self) -> Option<u64> {
+                Some(4096)
+            }
+            fn invoke(
+                &self,
+                _: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                unreachable!()
+            }
+        }
+        let tmp = tempfile::tempdir()?;
+        let template = tmp.path().join("oci.toml");
+        let mut config: Config = serde_json::from_value(json!({
+            "state": tmp.path(), "asp_url":"https://asp.example", "ca_certificate":tmp.path().join("ca.pem"),
+            "oci_template":template,
+            "capacity":{"backend":"vm","architecture":"x86_64","cpu_millis":1000,"memory_bytes":1024,
+                "profiles":[],"storage_bytes":0}
+        }))?;
+        let volume = Arc::new(Volume(AtomicBool::new(false)));
+        config.vm_control = Some(volume.clone());
+        assert_eq!(capacity(&config).await?.storage_bytes, 0);
+        volume.0.store(true, Ordering::Relaxed);
+        assert!(capacity(&config).await?.profiles.is_empty());
+        fs::write(
+            &template,
+            r#"
+syd-oci = "/opt/syd"
+umoci = "/usr/bin/umoci"
+bubblewrap = "/usr/bin/bwrap"
+supervisor = "/opt/supervisor"
+state-dir = "/data/oci"
+image-dir = "/data/spool"
+policy = "/data/policy"
+cgroup-parent = "/sys/fs/cgroup/system.slice"
+"#,
+        )?;
+        let online = capacity(&config).await?;
+        assert_eq!(online.storage_bytes, 4096);
+        assert_eq!(online.profiles, ["actr.container/1"]);
+        volume.0.store(false, Ordering::Relaxed);
+        let offline = capacity(&config).await?;
+        assert_eq!(offline.storage_bytes, 0);
+        assert!(offline.profiles.is_empty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn vm_storage_is_observed_without_blocking_registration_or_teardown() -> Result<()> {

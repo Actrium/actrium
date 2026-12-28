@@ -109,6 +109,13 @@ pub trait VmControl: Send + Sync {
         Box::pin(async { anyhow::bail!("VM provider does not support authorization delivery") })
     }
 
+    /// A measured VM controller may activate an initially storage-less VM
+    /// after its OCI template, workload volume and broker are ready. Return
+    /// the authorized, available byte count, or None to withdraw the profile.
+    fn activated_oci_storage_bytes(&self) -> Option<u64> {
+        None
+    }
+
     /// A live storage ceiling. Zero keeps enrollment and control available,
     /// but this worker must not accept new package placements.
     fn storage_bytes(&self) -> Option<u64> {
