@@ -37,10 +37,20 @@ cargo ndk \
     -o "$JNI_LIBS_DIR" \
     build --release
 
+# The generated Kotlin loads the library through JNA as
+# libuniffi_actrium_vault.so. Rename the Cargo output instead of keeping a copy
+# so the APK does not ship the same library twice.
 for abi in "${ABIS[@]}"; do
-    cp "$JNI_LIBS_DIR/$abi/libactrium_vault.so" "$JNI_LIBS_DIR/$abi/libuniffi_actrium_vault.so"
+    src="$JNI_LIBS_DIR/$abi/libactrium_vault.so"
+    dst="$JNI_LIBS_DIR/$abi/libuniffi_actrium_vault.so"
+    if [[ -f "$src" ]]; then
+        mv -f "$src" "$dst"
+    elif [[ ! -f "$dst" ]]; then
+        echo "error: missing $src" >&2
+        exit 1
+    fi
 done
 
 echo "==> Done!"
 echo "  Kotlin: $KOTLIN_DIR/uniffi/actrium_vault/actrium_vault.kt"
-echo "  JNI:    $JNI_LIBS_DIR/{${ABIS[*]// /,}}/lib{actrium_vault,uniffi_actrium_vault}.so"
+echo "  JNI:    $JNI_LIBS_DIR/{${ABIS[*]// /,}}/libuniffi_actrium_vault.so"

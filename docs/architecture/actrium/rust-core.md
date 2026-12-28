@@ -1441,9 +1441,11 @@ script:
 - `crates/actrium-core/build-android.sh`
 - `crates/actrium-vault/build-android.sh`
 
-The generated UniFFI Kotlin expects `libuniffi_actrium_core.so` and
-`libuniffi_actrium_vault.so`, so the scripts copy those loader-name aliases next
-to the canonical Cargo outputs.
+The generated UniFFI Kotlin loads `libuniffi_actrium_core.so` and
+`libuniffi_actrium_vault.so` through JNA, so the scripts rename the Cargo
+outputs to those loader names instead of shipping both. Keeping the canonical
+names as well duplicated roughly 13 MB in the Android APK, and nothing loads
+them at runtime.
 
 The stable `io.actrium.app.rust.ActroCore` facade also exposes ACTR integrity
 plan and normalization helpers. Android does not currently have a separate
