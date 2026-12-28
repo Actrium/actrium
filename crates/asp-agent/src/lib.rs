@@ -521,6 +521,29 @@ fn pinned_vm_enrollment_needs_an_explicit_root() -> Result<()> {
     Ok(())
 }
 
+fn single_certificate(pem: &str) -> Result<rustls_pki_types::CertificateDer<'static>> {
+    use rustls_pki_types::{CertificateDer, pem::PemObject};
+    let mut lines = pem.lines();
+    ensure!(
+        pem.len() <= 16384
+            && lines.next() == Some("-----BEGIN CERTIFICATE-----")
+            && lines.next_back() == Some("-----END CERTIFICATE-----")
+            && lines.all(|line| !line.is_empty()
+                && line
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))),
+        "expected a single public certificate"
+    );
+    Ok(CertificateDer::from_pem_slice(pem.as_bytes())?)
+}
+
+fn parse_certificate(bytes: &[u8]) -> Result<x509_parser::certificate::X509Certificate<'_>> {
+    let (rest, cert) = x509_parser::parse_x509_certificate(bytes)
+        .map_err(|_| anyhow!("invalid Agent certificate"))?;
+    ensure!(rest.is_empty(), "trailing certificate data");
+    Ok(cert)
+}
+
 struct AgentSession {
     pool_id: Uuid,
     expires_at: time::OffsetDateTime,
@@ -529,12 +552,38 @@ struct AgentSession {
 
 impl AgentSession {
     fn new(config: &Config, enrollment: &Enrollment, private_key: &str) -> Result<Self> {
-        use rustls_pki_types::{CertificateDer, pem::PemObject};
+        use rcgen::PublicKeyData;
+        use rustls::{RootCertStore, pki_types::UnixTime, server::WebPkiClientVerifier};
 
-        let der = CertificateDer::from_pem_slice(enrollment.certificate.as_bytes())?;
-        let (_, certificate) = x509_parser::parse_x509_certificate(der.as_ref())
-            .map_err(|error| anyhow!("invalid Agent certificate: {error}"))?;
-        let identity = format!("{}{}", enrollment.certificate, private_key);
+        let der = single_certificate(&enrollment.certificate)?;
+        let certificate = parse_certificate(&der)?;
+        let ca = single_certificate(&enrollment.agent_ca_pem)?;
+        let issuer = parse_certificate(&ca)?;
+        ensure!(
+            issuer.is_ca() && issuer.validity().is_valid(),
+            "invalid Agent issuer"
+        );
+        let mut names = certificate.subject().iter_common_name();
+        ensure!(
+            !enrollment.pool_id.is_nil()
+                && !enrollment.pool_id.is_max()
+                && names.next().and_then(|v| v.as_str().ok())
+                    == Some(enrollment.pool_id.to_string().as_str())
+                && names.next().is_none()
+                && !certificate.is_ca()
+                && certificate.public_key().raw
+                    == rcgen::KeyPair::from_pem(private_key)?.subject_public_key_info(),
+            "Agent certificate does not match the pool and private key"
+        );
+        let mut roots = RootCertStore::empty();
+        roots.add(ca)?;
+        WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()?
+        .verify_client_cert(&der, &[], UnixTime::now())?;
+        let identity = format!("{}\n{}", enrollment.certificate.trim_end(), private_key);
         Ok(Self {
             pool_id: enrollment.pool_id,
             expires_at: certificate.validity().not_after.to_datetime(),
@@ -591,6 +640,72 @@ impl AgentSession {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn enrollment_validates_the_issuer_pool_and_key_before_atomic_rotation() -> Result<()> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    };
+    let dir = tempfile::tempdir()?;
+    let config: Config = serde_json::from_value(json!({
+        "asp_url":"https://asp.example/", "ca_certificate":dir.path().join("server-ca.pem"),
+        "state":dir.path(), "capacity":{"backend":"vm","architecture":"x86_64",
+            "cpu_millis":2000,"memory_bytes":4096,"storage_bytes":0,"profiles":[]}
+    }))?;
+    let server = rcgen::generate_simple_self_signed(vec!["asp.example".into()])?
+        .cert
+        .pem();
+    fs::write(&config.ca_certificate, &server)?;
+    let key = agent_private_key(dir.path())?;
+    let pool = Uuid::new_v4();
+    let issue = |id: Uuid| -> Result<Enrollment> {
+        let signer = KeyPair::generate()?;
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let agent_ca_pem = ca.self_signed(&signer)?.pem();
+        let mut leaf = CertificateParams::default();
+        leaf.distinguished_name
+            .push(DnType::CommonName, id.to_string());
+        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let certificate = leaf
+            .signed_by(&KeyPair::from_pem(&key)?, &Issuer::new(ca, signer))?
+            .pem();
+        Ok(Enrollment {
+            pool_id: id,
+            certificate,
+            agent_ca_pem,
+        })
+    };
+    let first = issue(pool)?;
+    let next = issue(pool)?;
+    AgentSession::persist(&config, first.clone(), &key, None)?;
+    let record = config.state.join("agent-enrollment.json");
+    let original = fs::read(&record)?;
+    let mut invalid = next.clone();
+    invalid.agent_ca_pem.clone_from(&first.agent_ca_pem);
+    assert!(AgentSession::persist(&config, invalid, &key, Some(pool)).is_err());
+    let mut wrong_pool = issue(Uuid::new_v4())?;
+    wrong_pool.pool_id = pool;
+    assert!(AgentSession::persist(&config, wrong_pool, &key, Some(pool)).is_err());
+    assert!(
+        AgentSession::persist(
+            &config,
+            next.clone(),
+            &KeyPair::generate()?.serialize_pem(),
+            Some(pool)
+        )
+        .is_err()
+    );
+    assert!(single_certificate(&format!("{}{}", next.agent_ca_pem, key)).is_err());
+    assert_eq!(fs::read(&record)?, original);
+    AgentSession::persist(&config, next.clone(), &key, Some(pool))?;
+    let saved: Enrollment = serde_json::from_slice(&fs::read(&record)?)?;
+    assert_eq!(saved.agent_ca_pem, next.agent_ca_pem);
+    assert_eq!(saved.certificate, next.certificate);
+    assert_eq!(fs::read_to_string(config.ca_certificate)?, server);
+    Ok(())
+}
+
 fn agent_private_key(state: &Path) -> Result<String> {
     let path = state.join("agent-key.pem");
     match fs::read_to_string(&path) {
@@ -638,11 +753,13 @@ async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
     let pool_id = match fs::read(config.state.join("agent-enrollment.json")) {
         Ok(bytes) => {
             let enrollment: Enrollment = serde_json::from_slice(&bytes)?;
-            let session = AgentSession::new(config, &enrollment, private_key)?;
-            if session.expires_at > time::OffsetDateTime::now_utc() {
-                return Ok(session);
+            let leaf = single_certificate(&enrollment.certificate)?;
+            if parse_certificate(&leaf)?.validity().not_after.to_datetime()
+                > time::OffsetDateTime::now_utc()
+            {
+                return AgentSession::new(config, &enrollment, private_key);
             }
-            Some(session.pool_id)
+            Some(enrollment.pool_id)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
@@ -4111,6 +4228,39 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
             format!("https://localhost:{}", address.port()),
             server,
         )
+    }
+
+    #[tokio::test]
+    async fn pinned_agent_checks_server_root_and_hostname_before_enrolling() -> Result<()> {
+        let ca = tempfile::NamedTempFile::new()?;
+        for (wrong_ca, wrong_host) in [(false, false), (true, false), (false, true)] {
+            let (certificate, origin, server) = tls_package_response(vec![], 0, false).await;
+            let anchor = if wrong_ca {
+                rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+                    .cert
+                    .pem()
+            } else {
+                certificate
+            };
+            fs::write(ca.path(), anchor)?;
+            let endpoint = if wrong_host {
+                origin.replace("localhost", "127.0.0.1")
+            } else {
+                origin
+            };
+            let result = asp_client(ca.path(), true, None)?
+                .post(format!("{endpoint}/v1/agent/enroll"))
+                .body("synthetic enrollment")
+                .send()
+                .await;
+            if wrong_ca || wrong_host {
+                assert!(result.unwrap_err().is_connect());
+            } else {
+                assert!(result?.status().is_success());
+            }
+            server.await?;
+        }
+        Ok(())
     }
 
     async fn package_server(

@@ -264,8 +264,8 @@ mod tests {
         };
         store.invite("GPU", "invite")?;
         let pool = store
-            .enroll("invite", "csr", &capacity, None, |_| {
-                Ok(("cert".into(), "fingerprint".into()))
+            .enroll("invite", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(id, "cert", "fingerprint"))
             })?
             .pool_id;
         let request = Inspection {

@@ -586,8 +586,12 @@ mod tests {
         };
         store.invite("test pool", "invitation")?;
         let pool = store
-            .enroll("invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;

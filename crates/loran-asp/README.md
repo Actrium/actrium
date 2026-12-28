@@ -119,6 +119,22 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
 
 For a macOS host, follow [Install the macOS Agent](#install-the-macos-agent).
 
+Enrollment and renewal return `pool_id`, `certificate` and `agent_ca_pem`.
+The last field contains only the public issuer of the Agent certificate.
+The Agent verifies the client chain, pool identity and local key before
+replacing the private enrollment record. The HTTPS root in `ca_certificate`
+is configured separately and never changes through enrollment. Provision
+that root through a trusted channel before sending the invitation.
+
+For rotation, configure `agent_ca` with both public certificates and set
+`agent_ca_key` to the new signing key. Restart the listener with the bundle.
+Retain the old root until all active Agents have renewed and polled with
+their replacement certificates. A retry with the same CSR returns the
+original certificate and issuer. A privileged VM controller can confirm
+a current or pending client certificate over mTLS with
+`GET /v1/agent/{id}/identity`. A successful check returns HTTP 204 and
+does not poll or authorize a workload.
+
 The Agent starts renewing its client certificate 14 days before expiration.
 If it has already expired, use an authenticated Loran Admin session to send
 `POST /admin/api/asp-management/pools/{id}/recovery-invitations` for the existing pool ID.

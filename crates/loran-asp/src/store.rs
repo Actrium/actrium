@@ -47,6 +47,22 @@ impl std::fmt::Display for PlacementUnavailable {
 
 impl std::error::Error for PlacementUnavailable {}
 
+#[cfg(test)]
+pub(crate) fn test_issuance(
+    pool_id: Uuid,
+    certificate: &str,
+    fingerprint: &str,
+) -> (Enrollment, String) {
+    (
+        Enrollment {
+            pool_id,
+            certificate: certificate.into(),
+            agent_ca_pem: "test issuer".into(),
+        },
+        fingerprint.into(),
+    )
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -409,7 +425,7 @@ impl Store {
         csr: &str,
         capacity: &Capacity,
         expected_pool: Option<Uuid>,
-        issue: impl FnOnce(Uuid) -> Result<(String, String)>,
+        issue: impl FnOnce(Uuid) -> Result<(Enrollment, String)>,
     ) -> Result<Enrollment> {
         self.tx(|tx| {
             let timestamp = now();
@@ -435,8 +451,8 @@ impl Store {
                 return Ok(serde_json::from_str(&response)?);
             }
             let id = recovery_pool.unwrap_or_else(Uuid::new_v4);
-            let (certificate, certificate_hash) = issue(id)?;
-            let enrollment = Enrollment { pool_id: id, certificate };
+            let (enrollment, certificate_hash) = issue(id)?;
+            ensure!(enrollment.pool_id == id, "issued certificate for another pool");
             if recovery_pool.is_some() {
                 tx.execute("UPDATE pools SET certificate_hash=?2 WHERE id=?1",
                     params![id.to_string(), certificate_hash])?;
@@ -456,7 +472,7 @@ impl Store {
         pool: Uuid,
         current_certificate: &str,
         csr: &str,
-        issue: impl FnOnce(Uuid) -> Result<(String, String)>,
+        issue: impl FnOnce(Uuid) -> Result<(Enrollment, String)>,
     ) -> Result<Enrollment> {
         self.tx(|tx| {
             let id = pool.to_string();
@@ -465,26 +481,51 @@ impl Store {
                 params![id, current_certificate],
                 |row| row.get(0),
             )?;
-            ensure!(registered, "Agent certificate is not registered for this resource pool");
-            let pending = tx.query_row(
-                "SELECT certificate FROM pool_certificate_renewals WHERE pool_id=?1 AND csr=?2",
-                params![id, csr],
-                |row| row.get::<_, String>(0),
-            ).optional()?;
-            let certificate = match pending {
-                Some(certificate) => certificate,
-                None => {
-                    let (certificate, fingerprint) = issue(pool)?;
-                    tx.execute(
-                        "INSERT INTO pool_certificate_renewals VALUES (?1,?2,?3,?4)
-                         ON CONFLICT(pool_id) DO UPDATE SET csr=excluded.csr,
-                             certificate_hash=excluded.certificate_hash, certificate=excluded.certificate",
-                        params![id, csr, fingerprint, certificate],
-                    )?;
-                    certificate
-                }
-            };
-            Ok(Enrollment { pool_id: pool, certificate })
+            ensure!(
+                registered,
+                "Agent certificate is not registered for this resource pool"
+            );
+            let pending = tx
+                .query_row(
+                    "SELECT certificate FROM pool_certificate_renewals WHERE pool_id=?1 AND csr=?2",
+                    params![id, csr],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            // Persist the entire response so a retry across CA rotation cannot
+            // combine the pending leaf with a different issuer.
+            if let Some(response) = pending {
+                let enrollment: Enrollment = serde_json::from_str(&response)?;
+                ensure!(
+                    enrollment.pool_id == pool,
+                    "pending certificate for another pool"
+                );
+                return Ok(enrollment);
+            }
+            let (enrollment, fingerprint) = issue(pool)?;
+            ensure!(
+                enrollment.pool_id == pool,
+                "issued certificate for another pool"
+            );
+            tx.execute(
+                "INSERT INTO pool_certificate_renewals VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(pool_id) DO UPDATE SET csr=excluded.csr,
+                     certificate_hash=excluded.certificate_hash, certificate=excluded.certificate",
+                params![id, csr, fingerprint, serde_json::to_string(&enrollment)?],
+            )?;
+            Ok(enrollment)
+        })
+    }
+
+    /// Confirm the TLS peer without polling, claiming work or changing the active certificate.
+    pub(crate) fn confirm_agent_identity(&self, pool: Uuid, fingerprint: &str) -> Result<()> {
+        self.tx(|tx| {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pools WHERE id=?1 AND certificate_hash=?2
+                 UNION ALL SELECT 1 FROM pool_certificate_renewals WHERE pool_id=?1 AND certificate_hash=?2)",
+                params![pool.to_string(),fingerprint], |row| row.get(0))?;
+            ensure!(known, "unregistered Agent certificate");
+            Ok(())
         })
     }
 
@@ -3109,14 +3150,18 @@ mod tests {
         );
         store.record_poll(pool, "certificate", Some([2; 32]), &poll)?;
         assert_eq!(store.authenticated_pool_key(pool)?, [2; 32]);
-        store.renew_pool_certificate(pool, "certificate", "same key", |_| {
-            Ok(("replacement PEM".into(), "replacement".into()))
+        store.renew_pool_certificate(pool, "certificate", "same key", |id| {
+            Ok(crate::store::test_issuance(
+                id,
+                "replacement PEM",
+                "replacement",
+            ))
         })?;
         store.record_poll(pool, "replacement", Some([2; 32]), &poll)?;
         let reader = Store::open_read_only(&dir.path().join("asp.db"))?;
         assert_eq!(reader.authenticated_pool_key(pool)?, [2; 32]);
-        store.renew_pool_certificate(pool, "replacement", "another key", |_| {
-            Ok(("rotated PEM".into(), "rotated".into()))
+        store.renew_pool_certificate(pool, "replacement", "another key", |id| {
+            Ok(crate::store::test_issuance(id, "rotated PEM", "rotated"))
         })?;
         store.record_poll(pool, "rotated", Some([3; 32]), &poll)?;
         assert_eq!(reader.authenticated_pool_key(pool)?, [3; 32]);
@@ -3143,7 +3188,11 @@ mod tests {
 
         let renew = |id| {
             assert_eq!(id, pool);
-            Ok(("renewed PEM".into(), "renewed fingerprint".into()))
+            Ok(crate::store::test_issuance(
+                id,
+                "renewed PEM",
+                "renewed fingerprint",
+            ))
         };
         assert!(
             store
@@ -3156,20 +3205,38 @@ mod tests {
             panic!("retry should return the already issued certificate")
         })?;
         assert_eq!(replay.certificate, renewed.certificate);
+        assert_eq!(replay.agent_ca_pem, renewed.agent_ca_pem);
+        store.confirm_agent_identity(pool, "certificate")?;
+        store.confirm_agent_identity(pool, "renewed fingerprint")?;
+        assert!(
+            store
+                .confirm_agent_identity(Uuid::new_v4(), "renewed fingerprint")
+                .is_err()
+        );
+        assert!(store.confirm_agent_identity(pool, "unrelated").is_err());
         store.poll(pool, "certificate", &capacity, &[], &[], true)?;
         store.poll(pool, "renewed fingerprint", &capacity, &[], &[], true)?;
+        assert!(store.confirm_agent_identity(pool, "certificate").is_err());
         assert!(
             store
                 .poll_next_task(pool, "certificate", false, |_| unreachable!())
                 .is_err()
         );
 
-        store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |_| {
-            Ok(("pending PEM".into(), "pending fingerprint".into()))
+        store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |id| {
+            Ok(crate::store::test_issuance(
+                id,
+                "pending PEM",
+                "pending fingerprint",
+            ))
         })?;
         let recover = |id| {
             assert_eq!(id, pool);
-            Ok(("recovered PEM".into(), "recovered fingerprint".into()))
+            Ok(crate::store::test_issuance(
+                id,
+                "recovered PEM",
+                "recovered fingerprint",
+            ))
         };
         store.invite("New pool", "regular token")?;
         assert!(
@@ -3191,6 +3258,11 @@ mod tests {
         );
         let recovered = store.enroll("recovery token", "csr", &capacity, Some(pool), recover)?;
         assert_eq!(recovered.pool_id, pool);
+        let retry = store.enroll("recovery token", "csr", &capacity, Some(pool), |_| {
+            panic!("retry must keep the original issuer")
+        })?;
+        assert_eq!(retry.agent_ca_pem, recovered.agent_ca_pem);
+        assert_eq!(retry.certificate, recovered.certificate);
         assert!(
             store
                 .poll(pool, "pending fingerprint", &capacity, &[], &[], true)

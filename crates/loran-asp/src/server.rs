@@ -383,6 +383,7 @@ fn router(state: Shared) -> Router {
         )
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
+        .route("/v1/agent/{id}/identity", get(confirm_agent_identity))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
         .route(
@@ -1932,6 +1933,22 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
     Ok(Json(enrollment))
 }
 
+// Allow a privileged host to authenticate an Agent-written issuer change
+// using the pinned ASP endpoint and the exact client certificate.
+async fn confirm_agent_identity(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+) -> Api<StatusCode> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "unregistered Agent identity".into());
+    let certificate = peer.0.ok_or_else(denied)?;
+    tokio::task::spawn_blocking(move || state.store.confirm_agent_identity(id, &certificate))
+        .await
+        .map_err(|_| denied())?
+        .map_err(|_| denied())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn renew_enrollment(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
@@ -2146,8 +2163,12 @@ mod tests {
         };
         store.invite("Test pool", "invitation")?;
         let pool = store
-            .enroll("invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;
@@ -2269,8 +2290,12 @@ mod tests {
         };
         store.invite("Test pool", "invitation")?;
         let pool = store
-            .enroll("invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;
@@ -2281,8 +2306,12 @@ mod tests {
         };
         store.invite("Second pool", "invitation-two")?;
         let second = store
-            .enroll("invitation-two", "csr-two", &capacity, None, |_| {
-                Ok(("certificate-two".into(), "fingerprint-two".into()))
+            .enroll("invitation-two", "csr-two", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate-two",
+                    "fingerprint-two",
+                ))
             })?
             .pool_id;
         store.enable_pool(second, true)?;
@@ -2421,8 +2450,12 @@ mod tests {
         };
         store.invite("Local pool", "local-invitation")?;
         let pool = store
-            .enroll("local-invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("local-invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;

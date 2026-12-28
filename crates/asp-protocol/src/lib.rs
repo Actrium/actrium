@@ -351,7 +351,7 @@ pub struct ManagedInventory {
     pub pending_applications: Vec<PendingApplicationDeployment>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Enroll {
     pub invitation: String,
     pub csr: String,
@@ -369,6 +369,9 @@ pub struct RenewEnrollment {
 pub struct Enrollment {
     pub pool_id: Uuid,
     pub certificate: String,
+    /// Public issuer of `certificate`, delivered over the authenticated ASP connection.
+    /// This never replaces the separately configured ASP HTTPS trust anchor.
+    pub agent_ca_pem: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
