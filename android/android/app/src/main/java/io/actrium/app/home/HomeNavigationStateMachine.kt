@@ -45,7 +45,11 @@ sealed interface NavigationRequest {
  *  or null for input-validation errors that never started a navigation —
  *  only the former may finish a pending history restore. */
 sealed interface HomeEffect {
-    data class ShowError(val content: ErrorContent, val navigationGeneration: Int? = null) : HomeEffect
+    data class ShowError(
+        val content: ErrorContent,
+        val navigationGeneration: Int? = null,
+        val technicalFailureAddress: String? = null,
+    ) : HomeEffect
     data class ShowInvitePrompt(val address: String, val domain: String, val navigationGeneration: Int) : HomeEffect
 }
 
@@ -247,7 +251,16 @@ class HomeNavigationStateMachine(
                             ErrorReason.SIGNATURE_VERIFICATION_FAILED
                         else -> ErrorReason.REALM_LOAD_FAILED
                     }
-                    errorDialog(reason, error.message ?: error.toString(), request.generation)
+                    val expected = when (error) {
+                        is RealmFrontResolver.FetchException -> false
+                        is RealmJoinService.JoinException -> true
+                        is RealmFrontResolver.RealmFlowException ->
+                            reason != ErrorReason.REALM_LOAD_FAILED || error.cause == null ||
+                                error.cause is RealmJoinService.JoinException
+                        else -> false
+                    }
+                    val content = ErrorContent.of(reason, error.message ?: error.toString())
+                    _effects.tryEmit(HomeEffect.ShowError(content, request.generation, if (expected) null else request.address))
                 }
             }
     }

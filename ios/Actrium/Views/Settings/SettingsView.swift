@@ -28,6 +28,9 @@ struct SettingsView: View {
                 .background(Color.black)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if systemType == .settings { ExportLogsButton().padding() }
+        }
         .onAppear {
             loadSystemTab()
         }

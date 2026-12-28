@@ -97,7 +97,7 @@ struct RendererSurfaceKeyboardFocusTests {
         NotificationCenter.default.post(name: .rendererProcessCrashed, object: nil, userInfo: ["tabId": tab])
 
         let label = surface.accessibilityChildren()?.first as? NSTextField
-        #expect(label?.stringValue == RendererSurfaceHostView.failureMessage)
+        #expect(label?.stringValue.hasPrefix(RendererSurfaceHostView.failureMessage + " TAB_") == true)
     }
 
     @Test @MainActor func copyRequiresSelectionInTheFocusedSurface() {

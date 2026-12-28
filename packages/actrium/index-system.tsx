@@ -32,6 +32,7 @@ import { AppRegistry, LogBox, View, Text, NativeModules, Platform, StyleSheet, D
 import { guestLoadingColors } from './src/runtime-host/guest-loading';
 import { StandaloneGuestApp } from './src/runtime-host/StandaloneGuestApp';
 import { normalizeSafeAreaInsets, safeAreaPaddingStyle } from './src/runtime-host/safe-area';
+import { createReporter, tabFailure } from './src/runtime-host/diagnostics';
 import { ActrErrorPage } from './src/runtime-host/ActrErrorPage';
 import { LibraryPage, type LibraryPageActions } from './src/runtime-host/LibraryPage';
 import type { BookmarkData, HistoryGroupData, HistoryItemData, HistoryPageData, SafeAreaInsets, SystemAppType } from './src/runtime-host/types';
@@ -66,9 +67,10 @@ const LoadingFallback = () => <View style={styles.guestWaiting} />;
 
 // Error boundary
 class ErrorBoundary extends React.Component<
-  { children: React.ReactNode; fallback?: React.ReactNode },
+  { children: React.ReactNode; tab?: { id: string; appUrl?: string } },
   { error: Error | null; componentStack: string | null }
 > {
+  private failure?: string;
   state: { error: Error | null; componentStack: string | null } = { error: null, componentStack: null };
 
   static getDerivedStateFromError(error: Error) {
@@ -77,6 +79,12 @@ class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: any) {
     const componentStack = typeof info?.componentStack === 'string' ? info.componentStack : null;
+    if (this.props.tab) {
+      const tab = this.props.tab;
+      this.failure = tabFailure(createReporter(tab.id, tab.appUrl, NativeLogger), 'GUEST_ROOT_CRASHED', error).code;
+      this.setState({ error, componentStack: null });
+      return;
+    }
     this.setState({ error, componentStack });
     const stack = (error as any)?.stack ?? '';
     const msg = `💥 [ErrorBoundary] ${error.message}\n${stack}\n${componentStack ?? ''}`;
@@ -86,7 +94,7 @@ class ErrorBoundary extends React.Component<
 
   render() {
     if (!this.state.error) return this.props.children;
-    if (this.props.fallback) return this.props.fallback;
+    if (this.props.tab) return this.failure ? <ActrErrorPage code={this.failure} /> : null;
     return (
       <View style={styles.errorContainer}>
         <Text style={styles.errorTitle}>Render Error</Text>
@@ -113,6 +121,7 @@ interface SystemAppProps {
     title: string;
     systemAppType?: SystemAppType;
     actrOpenError?: string;
+    appUrl?: string;
     unifiedScript?: string;  // ACTR app script
     leftPanelScript?: string;
     rightPanelScript?: string;
@@ -282,7 +291,7 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
     nlog(`[SystemAppRouter] Rendering RuntimeApp for tab=${tab.id?.substring(0, 8)}`);
     return (
       <View style={styles.container} onLayout={handleLayout}>
-        <ErrorBoundary key={tab.reloadKey} fallback={<ActrErrorPage code="GUEST_ROOT_CRASHED" />}>
+        <ErrorBoundary key={tab.reloadKey} tab={tab}>
           <React.Suspense fallback={<LoadingFallback />}>
             <StandaloneGuestApp
               key={tab.id}

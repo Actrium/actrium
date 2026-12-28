@@ -48,6 +48,7 @@ internal enum BrowserMenuCommand
     SelectSearchEngine,
     RestoreSessionToggle,
     BlockAdsToggle,
+    ExportLogs,
     ConfigureSync,
     SyncNow,
     SyncStatus,

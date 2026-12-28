@@ -182,6 +182,11 @@ internal sealed class ActrTabSession : IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
         linked.Token.ThrowIfCancellationRequested();
         var method = request.GetProperty("method").GetString();
+        if (method == "error.report")
+        {
+            DiagnosticLog.Save(DiagnosticLog.RendererLine(request.GetProperty("payload"), Address));
+            return null;
+        }
         if (method == "loaded")
         {
             if (request.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)

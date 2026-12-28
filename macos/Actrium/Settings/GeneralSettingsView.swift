@@ -27,6 +27,7 @@ struct GeneralSettingsView: View {
                     WindowChromeManager.shared.select(style)
                 }
             }
+            Section("Diagnostics") { ExportLogsButton() }
             Section("Search") {
                 Picker("Default Search Engine", selection: $selectedEngine) {
                     ForEach(SearchEngine.allCases) { engine in
