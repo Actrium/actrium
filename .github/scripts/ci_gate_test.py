@@ -1475,7 +1475,7 @@ def test_ios_release_matches_macos_triggers() -> None:
     reusable = (workflows / "_actrium-ios-release.yml").read_text(encoding="utf-8")
     events = reusable.split("on:\n", 1)[1].split("permissions:", 1)[0]
     assert re.findall(r"^  (\w+):", events, re.M) == ["workflow_call"]
-    assert "runs-on: macos-26" in reusable
+    assert "runs-on: xcode-27" in reusable
     assert "timeout-minutes: 180" in reusable
     assert "working-directory: source" in reusable
     assert "ref: ${{ github.workflow_sha }}" in reusable
