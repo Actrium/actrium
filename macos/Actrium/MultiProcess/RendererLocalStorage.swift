@@ -139,8 +139,8 @@ final class RendererLocalStorage {
             return GuestLocalStorageReply(id: call.id, error: "Local storage access was denied.")
         } catch GuestLocalStorageError.QuotaExceeded(let message), GuestFileError.QuotaExceeded(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .quotaExceeded)
-        } catch let error as GuestFileError {
-            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
+        } catch GuestFileError.Io(let message), GuestFileError.Invalid(let message) {
+            return GuestLocalStorageReply(id: call.id, error: message)
         } catch GuestLocalStorageError.Conflict(let message) {
             return GuestLocalStorageReply(id: call.id, error: message, errorCode: .conflict)
         } catch GuestLocalStorageError.InvalidKey(let message),
@@ -216,7 +216,7 @@ final class RendererLocalStorage {
 
     private nonisolated static func mutation(for call: GuestLocalStorageCall) throws -> GuestLocalStorageMutation? {
         switch call.operation {
-        case .fileSave, .fileGet, .fileRemove, .getItem:
+        case .writeText, .editText, .fileSave, .fileGet, .fileRemove, .getItem:
             return nil
         case .setItem:
             guard let value = call.value else {
@@ -257,7 +257,12 @@ final class RendererLocalStorage {
     ) -> Set<GuestLocalStorageCall.Operation>? {
         guard let decoded = try? JSONDecoder().decode(Manifest.self, from: Data(manifest.utf8)) else { return nil }
         let allowed = GuestLocalStorageCall.Operation.allCases.filter { operation in
-            let module = operation.fileMethod == nil ? "local-storage" : "file-storage"
+            let module: String
+            switch operation {
+            case .writeText, .editText: module = "fs"
+            case .fileSave, .fileGet, .fileRemove: module = "file-storage"
+            default: module = "local-storage"
+            }
             let method = operation.fileMethod ?? operation.rawValue
             return decoded.hostModules[module]?.rpc?.contains(method) == true &&
                 (permissions.contains("host:\(module)") || permissions.contains("host:\(module).\(method)"))

@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_ORIGIN: u64 = 1024 * 1024 * 1024;
+const TEXT_STAGE: &str = ".text-";
 const STALE: Duration = Duration::from_secs(3600);
 #[derive(Debug, thiserror::Error)]
 pub enum GuestFileError {
@@ -36,6 +37,20 @@ const CHUNK: usize = 256 * 1024;
     rename_all_fields = "camelCase"
 )]
 enum Request {
+    #[cfg(target_os = "macos")]
+    WriteText {
+        file_id: Option<Uuid>,
+        name: Option<String>,
+        content: String,
+    },
+    #[cfg(target_os = "macos")]
+    EditText {
+        file_id: Uuid,
+        old_string: String,
+        new_string: String,
+        #[serde(default)]
+        replace_all: bool,
+    },
     Write {
         transfer: u64,
         offset: u64,
@@ -65,6 +80,20 @@ struct Metadata {
     name: String,
     size: u64,
     r#type: String,
+}
+
+impl Metadata {
+    fn new(name: String, size: u64, r#type: String) -> Result<Self> {
+        if !valid_name(&name) || r#type.len() > 255 || r#type.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            file_id: Uuid::new_v4(),
+            name,
+            size,
+            r#type,
+        })
+    }
 }
 
 fn digest(value: &str) -> String {
@@ -181,6 +210,21 @@ impl Files {
     fn apply(&self, op: Request, document: &str) -> Result<Value> {
         let pending = |transfer: u64| self.tmp.join(format!("{document}-{transfer}"));
         match op {
+            #[cfg(target_os = "macos")]
+            Request::WriteText {
+                file_id,
+                name,
+                content,
+            } => return self.write_text(file_id, name, content),
+            #[cfg(target_os = "macos")]
+            Request::EditText {
+                file_id,
+                old_string,
+                new_string,
+                replace_all,
+            } => {
+                return self.edit_text(file_id, &old_string, &new_string, replace_all);
+            }
             Request::Write {
                 transfer,
                 offset,
@@ -198,20 +242,10 @@ impl Files {
                 name,
                 r#type,
             } => {
-                if transfer == 0
-                    || !valid_name(&name)
-                    || r#type.len() > 255
-                    || r#type.chars().any(char::is_control)
-                {
+                if transfer == 0 {
                     return Err(Error::Invalid);
                 }
-                let meta = Metadata {
-                    file_id: Uuid::new_v4(),
-                    name,
-                    size: offset,
-                    r#type,
-                };
-                return self.finish(&pending(transfer), meta);
+                return self.finish(&pending(transfer), Metadata::new(name, offset, r#type)?);
             }
             Request::Abort { transfer } => discard(&pending(transfer))?,
             Request::Get { file_id } => {
@@ -257,14 +291,19 @@ impl Files {
             }
         }
         for entry in fs::read_dir(&self.tmp)? {
-            let dir = entry?.path();
+            let entry = entry?;
+            let dir = entry.path();
             let info = dir.symlink_metadata()?;
             if !info.is_dir() {
                 return Err(Error::Invalid);
             }
-            // The origin lock covers finish. An incomplete publish cannot still be active.
+            // The origin lock covers the entire text mutation. Only uploads can resume.
+            let abandoned_text = entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(TEXT_STAGE.as_bytes());
             let part = dir.join("part");
-            if !part.try_exists()? || dir.join("content").try_exists()? {
+            if abandoned_text || !part.try_exists()? || dir.join("content").try_exists()? {
                 discard(&dir)?;
                 continue;
             }
@@ -309,12 +348,17 @@ impl Files {
         if !dir.symlink_metadata()?.is_dir() || regular(&part)?.len() != meta.size {
             return Err(Error::Invalid);
         }
+        let value = Self::stage(dir, &meta)?;
+        fs::rename(dir, self.files.join(meta.file_id.to_string()))?;
+        Ok(value)
+    }
+
+    fn stage(dir: &Path, meta: &Metadata) -> Result<Value> {
         let content = dir.join("content");
         fs::create_dir(&content)?;
         let value = serde_json::to_value(&meta).map_err(|_| Error::Invalid)?;
         File::create_new(dir.join("metadata.json"))?.write_all(value.to_string().as_bytes())?;
-        fs::rename(&part, content.join(&meta.name))?;
-        fs::rename(dir, self.files.join(meta.file_id.to_string()))?;
+        fs::rename(dir.join("part"), content.join(&meta.name))?;
         Ok(value)
     }
 }
@@ -323,5 +367,85 @@ fn discard(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => Ok(result?),
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Files {
+    fn read_text(&self, id: Uuid) -> Result<(Metadata, String)> {
+        let (meta, path) = self.resolve(id)?;
+        if meta.size > MAX_FILE {
+            return Err(Error::QuotaExceeded);
+        }
+        let text = fs::read_to_string(path)?;
+        if text.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        Ok((meta, text))
+    }
+
+    fn write_text(&self, id: Option<Uuid>, name: Option<String>, text: String) -> Result<Value> {
+        if text.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        match (id, name) {
+            (Some(id), None) => {
+                let (meta, _) = self.read_text(id)?;
+                self.replace_text(meta, &text)
+            }
+            (None, Some(name)) => {
+                let meta = Metadata::new(name, text.len() as u64, "text/plain".into())?;
+                let dir = self.tmp.join(format!("{TEXT_STAGE}{}", meta.file_id));
+                if !text.is_empty() {
+                    self.write(&dir, 0, text.as_bytes())?;
+                }
+                self.finish(&dir, meta)
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    fn edit_text(&self, id: Uuid, old: &str, new: &str, all: bool) -> Result<Value> {
+        if old.is_empty() || old == new || new.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        let (meta, text) = self.read_text(id)?;
+        let count = text.matches(old).count();
+        if count == 0 || (!all && count != 1) {
+            let reason = if count == 0 {
+                "Text not found"
+            } else {
+                "Multiple matches"
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason).into());
+        }
+        let size = meta.size - (count * old.len()) as u64 + count as u64 * new.len() as u64;
+        if size > MAX_FILE {
+            return Err(Error::QuotaExceeded);
+        }
+        let mut result = self.replace_text(meta, &text.replace(old, new))?;
+        result["replacements"] = count.into();
+        Ok(result)
+    }
+
+    fn replace_text(&self, mut meta: Metadata, text: &str) -> Result<Value> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        let size = text.len() as u64;
+        if size > MAX_FILE || self.used(true)? - meta.size > MAX_ORIGIN - size {
+            return Err(Error::QuotaExceeded);
+        }
+        meta.size = size;
+        let target = self.files.join(meta.file_id.to_string());
+        let dir = self.tmp.join(format!("{TEXT_STAGE}{}", meta.file_id));
+        fs::create_dir(&dir)?;
+        File::create_new(dir.join("part"))?.write_all(text.as_bytes())?;
+        let mut result = Self::stage(&dir, &meta)?;
+        // Swap metadata and contents together. Interrupted cleanup is reclaimed by used().
+        renameat_with(CWD, &dir, CWD, target, RenameFlags::EXCHANGE).map_err(io::Error::from)?;
+        // A failure here must not prompt the caller to replay an already committed edit.
+        if let Err(error) = discard(&dir) {
+            result["cleanupWarning"] = error.to_string().into();
+        }
+        Ok(result)
     }
 }

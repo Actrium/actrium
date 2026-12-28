@@ -179,6 +179,42 @@ function parseExport(value: unknown): FileExportSaveInput {
 }
 
 type StoredFile = { fileId: string; name: string; size: number; type: string };
+type TextWrite = ({ name: string } | { fileId: string }) & { content: string };
+type TextEdit = { fileId: string; oldString: string; newString: string; replaceAll?: boolean };
+type EditedFile = StoredFile & { replacements: number };
+
+function parseTextWrite(value: unknown): TextWrite {
+  const input = asObject(value, 'fs.write');
+  const content = requireString(input.content, 'content', true);
+  if ((input.fileId === undefined) === (input.name === undefined)) {
+    throw new Error('Specify either a file ID or a new file name.');
+  }
+  if (input.fileId !== undefined) return { fileId: parseCachedFileId(input.fileId).toLowerCase(), content };
+  const name = requireString(input.name, 'name');
+  if (/[\\/:*?"<>|\x00-\x1f]|[. ]$/u.test(name) || !name.trim() || utf8ByteLength(name) > 255) {
+    throw new Error('Invalid workspace file name.');
+  }
+  return { name, content };
+}
+
+function parseTextEdit(value: unknown): TextEdit {
+  const input = asObject(value, 'fs.edit');
+  return {
+    fileId: parseCachedFileId(input.fileId).toLowerCase(),
+    oldString: requireString(input.oldString, 'oldString'),
+    newString: requireString(input.newString, 'newString', true),
+    replaceAll: optionalBoolean(input.replaceAll, 'replaceAll') ?? false,
+  };
+}
+
+export function parseEditedFile(value: unknown): EditedFile {
+  const result = asObject(value, 'fs.edit result');
+  return {
+    ...parseStoredFile(result),
+    replacements: requireNumber(result.replacements, 'replacements', { min: 1, max: Number.MAX_SAFE_INTEGER, integer: true }),
+  };
+}
+
 type StorageWrite = Exclude<FileExportSaveInput, { action: 'reference' | 'finish' }>
   | { action: 'finish'; name: string; type: string; offset: number; transfer: number };
 
@@ -932,6 +968,10 @@ export const contract = defineKeelContract({
       openPreview: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
       // Releasing an already absent file in the active document is idempotent.
       release: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
+    },
+    'host:fs': {
+      write: rpc<TextWrite, StoredFile>({ schema: { parseInput: parseTextWrite, parseOutput: parseStoredFile } }),
+      edit: rpc<TextEdit, EditedFile>({ schema: { parseInput: parseTextEdit, parseOutput: parseEditedFile } }),
     },
     'host:file-storage': {
       save: rpc<StorageWrite, StoredFile | null>({

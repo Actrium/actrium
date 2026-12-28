@@ -49,14 +49,14 @@ test('Realm policy digest matches the Rust V1 vector after Host ordering', () =>
     .toBe('ca46f2ea4d74d97e9d58b3ca81f60f780c42d426c0f6d9cc690f8f4023778006');
 });
 
-test('Bundled Keel catalogs match the macOS and Windows client generators', () => {
-  const generator = fileURLToPath(new URL('../../scripts/generate-host-capability-catalog.cjs', import.meta.url));
-  for (const name of ['keel-host', 'keel-windows-host']) {
+for (const name of ['keel-host', 'keel-windows-host', 'keel-macos-host']) {
+  test(`Bundled ${name} matches the client generator`, () => {
+    const generator = fileURLToPath(new URL('../../scripts/generate-host-capability-catalog.cjs', import.meta.url));
     const manifest = JSON.parse(readFileSync(new URL(
       `../../../../crates/loran-platform/verifier/v1/${name}.json`, import.meta.url,
     ), 'utf8'));
-    const args = name === 'keel-host' ? [] : ['--windows'];
+    const args = name === 'keel-host' ? [] : ['--' + name.split('-')[1]];
     const catalog = JSON.parse(execFileSync('node', [generator, ...args], { encoding: 'utf8' }));
     expect(manifest).toEqual({ workload_profile: 'keel.guest/1', catalog });
-  }
-});
+  });
+}
