@@ -42,6 +42,7 @@ import { AttachmentPreview } from './actrium-runtime/src/runtime-host/Attachment
 import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
+import { createPresentPacer } from './actrium-runtime/src/runtime-host/present-pacing';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 // Selection copy is user-initiated Host UI, matching the macOS document menu;
@@ -86,11 +87,15 @@ rendererEvents?.addListener('capabilityRevoked', (raw) => {
 
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
-// After the host recreated its surface (the file picker returning), the
-// embedded child needs a re-configuration or every Guest frame is dropped.
-// Ask for it once the Guest UI settles; the renderer also keeps a bounded
-// fallback so recovery never waits on a quiet or busy Guest.
-const SETTLE_RECONFIGURE_MS = 150;
+// A renderer process has no Activity driving vsync, so a committed frame
+// reaches the screen only when the Host requests a presentation. Pace those
+// requests: at most one per interval while the Guest keeps updating, plus the
+// trailing one once it settles. A trailing-only debounce never fires for a
+// Guest that animates (the attachment upload spinner ticks every 67 ms), which
+// leaves the upload indicator frozen for the whole transfer. The interval
+// stays above the surface recovery's 100 ms shrink/restore so consecutive
+// presentations cannot coalesce into a no-op.
+const PRESENT_INTERVAL_MS = 150;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
@@ -368,23 +373,25 @@ function SystemPageView({ tabId, frontRevision, profile }) {
   );
 }
 
+/** Requests presentation of this tab's pending Guest frame, paced so a Guest
+ *  that keeps updating still reaches the screen. */
+function createTabPresenter(tabId) {
+  return createPresentPacer(() => {
+    try {
+      RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+    } catch {}
+  }, PRESENT_INTERVAL_MS);
+}
+
 /** Renderer half of about:actr-discovery. The host owns the verified Realm
  *  Front, the live Service connection and every Verifier call; this bridge
  *  only shapes JSON and keeps progress scoped to this tab's Front revision. */
 function createDiscoveryBridge(tabId, frontRevision) {
   // The renderer process has no Activity driving vsync, so a Fabric commit that
-  // only re-renders an already-mounted system page can stay off screen. Force
-  // the pending frame after each host update, like the Guest settle path.
-  let surfaceTimer = null;
-  const forceFrame = () => {
-    if (surfaceTimer !== null) clearTimeout(surfaceTimer);
-    surfaceTimer = setTimeout(() => {
-      surfaceTimer = null;
-      try {
-        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
-      } catch {}
-    }, 150);
-  };
+  // only re-renders an already-mounted system page can stay off screen. Request
+  // the pending frame after each host update, like the Guest presentation path.
+  const present = createTabPresenter(tabId);
+  const forceFrame = () => present.request();
   const request = async (method, payload) => {
     try {
       const result = await invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload);
@@ -543,19 +550,16 @@ function ActriumGuestHost({ tabId, frontRevision, report }) {
     });
     engine.register(registeredComponents(verification.manifest, tabId));
     const stopErrors = engine.on('rootRenderError', cause => fail('GUEST_ROOT_CRASHED', cause));
-    let settleTimer = null;
-    engine.on('update', () => {
-      if (settleTimer !== null) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = null;
-        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
-      }, SETTLE_RECONFIGURE_MS);
-    });
+    // Present every Guest commit that can reach the screen: between updates the
+    // trailing presentation settles the final frame, and while updates keep
+    // arriving (animated spinners, streaming text) the pace keeps them visible.
+    const present = createTabPresenter(tabId);
+    engine.on('update', present.request);
     return {
       engine,
       cleanup: () => {
         stopErrors();
-        if (settleTimer !== null) clearTimeout(settleTimer);
+        present.dispose();
         previewRequests.invalidate();
         setPreview(null);
         for (const cleanup of subscriptions) cleanup();
