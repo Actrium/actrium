@@ -282,7 +282,7 @@ private struct PhoneOutsideTouchMonitor: UIViewRepresentable {
         }
 
         private weak var attachedWindow: UIWindow?
-        private var recognizer: PassThroughOutsideTouchRecognizer?
+        private var recognizer: PhoneAddressOutsideTouchRecognizer?
 
         init(excludedGlobalFrame: CGRect, onOutsideTouch: @escaping () -> Void) {
             self.excludedGlobalFrame = excludedGlobalFrame
@@ -298,10 +298,13 @@ private struct PhoneOutsideTouchMonitor: UIViewRepresentable {
             detach()
             guard let window else { return }
 
-            let gesture = PassThroughOutsideTouchRecognizer(
+            let gesture = PhoneAddressOutsideTouchRecognizer(
                 isPointExcluded: { [weak self] point in
                     guard let self else { return true }
-                    return self.excludedGlobalFrame.contains(point)
+                    return PhoneAddressOutsideTouchPolicy.isPointInsideExcludedCapsule(
+                        point,
+                        in: self.excludedGlobalFrame
+                    )
                 },
                 onOutsideInteraction: { [weak self] in
                     guard let self, self.isActive else { return }
@@ -330,87 +333,94 @@ private struct PhoneOutsideTouchMonitor: UIViewRepresentable {
             true
         }
     }
+}
 
-    private final class PassThroughOutsideTouchRecognizer: UIGestureRecognizer {
-        private let isPointExcluded: (CGPoint) -> Bool
-        private let onOutsideInteraction: () -> Void
-        private var trackedTouch: UITouch?
-        private var touchStartLocation: CGPoint = .zero
-        private var didTriggerForCurrentTouch = false
+enum PhoneAddressOutsideTouchPolicy {
+    static func isPointInsideExcludedCapsule(_ point: CGPoint, in rect: CGRect) -> Bool {
+        guard !rect.isEmpty else { return false }
+        return Capsule().path(in: rect).contains(point)
+    }
+}
 
-        init(
-            isPointExcluded: @escaping (CGPoint) -> Bool,
-            onOutsideInteraction: @escaping () -> Void
-        ) {
-            self.isPointExcluded = isPointExcluded
-            self.onOutsideInteraction = onOutsideInteraction
-            super.init(target: nil, action: nil)
-            cancelsTouchesInView = false
-            delaysTouchesBegan = false
-            delaysTouchesEnded = false
+class PhoneAddressOutsideTouchRecognizer: UIGestureRecognizer {
+    private let isPointExcluded: (CGPoint) -> Bool
+    private let onOutsideInteraction: () -> Void
+    private var trackedTouch: UITouch?
+    private var touchStartLocation: CGPoint = .zero
+    private var didTriggerForCurrentTouch = false
+
+    init(
+        isPointExcluded: @escaping (CGPoint) -> Bool,
+        onOutsideInteraction: @escaping () -> Void
+    ) {
+        self.isPointExcluded = isPointExcluded
+        self.onOutsideInteraction = onOutsideInteraction
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard trackedTouch == nil, let touch = touches.first, let window = view as? UIWindow else {
+            return
         }
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-            super.touchesBegan(touches, with: event)
-            guard trackedTouch == nil, let touch = touches.first, let window = view as? UIWindow else {
-                return
-            }
-            let location = touch.location(in: window)
-            if isPointExcluded(location) {
-                state = .failed
-                return
-            }
-            trackedTouch = touch
-            touchStartLocation = location
-            didTriggerForCurrentTouch = false
+        let location = touch.location(in: window)
+        if isPointExcluded(location) {
+            state = .failed
+            return
         }
+        trackedTouch = touch
+        touchStartLocation = location
+        didTriggerForCurrentTouch = false
+    }
 
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-            super.touchesMoved(touches, with: event)
-            guard let trackedTouch,
-                  touches.contains(trackedTouch),
-                  !didTriggerForCurrentTouch,
-                  let window = view as? UIWindow else {
-                return
-            }
-            let current = trackedTouch.location(in: window)
-            let dx = current.x - touchStartLocation.x
-            let dy = current.y - touchStartLocation.y
-            if hypot(dx, dy) >= 10 {
-                didTriggerForCurrentTouch = true
-                onOutsideInteraction()
-                state = .ended
-            }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let trackedTouch,
+              touches.contains(trackedTouch),
+              !didTriggerForCurrentTouch,
+              let window = view as? UIWindow else {
+            return
         }
-
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-            super.touchesEnded(touches, with: event)
-            guard let trackedTouch, touches.contains(trackedTouch) else { return }
-            let shouldTrigger = !didTriggerForCurrentTouch
+        let current = trackedTouch.location(in: window)
+        let dx = current.x - touchStartLocation.x
+        let dy = current.y - touchStartLocation.y
+        if hypot(dx, dy) >= 10 {
             didTriggerForCurrentTouch = true
+            onOutsideInteraction()
             state = .ended
-            if shouldTrigger {
-                // Defer one runloop tick so an interactive target (such as a
-                // Realm TextInput or WebView input) can claim first responder
-                // smoothly without dropping the keyboard.
-                DispatchQueue.main.async { [weak self] in
-                    self?.onOutsideInteraction()
-                }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let trackedTouch, touches.contains(trackedTouch) else { return }
+        let shouldTrigger = !didTriggerForCurrentTouch
+        didTriggerForCurrentTouch = true
+        state = .ended
+        if shouldTrigger {
+            // Defer one runloop tick so an interactive target (such as a
+            // Realm TextInput or WebView input) can claim first responder
+            // smoothly without dropping the keyboard.
+            DispatchQueue.main.async { [weak self] in
+                self?.onOutsideInteraction()
             }
         }
+    }
 
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-            super.touchesCancelled(touches, with: event)
-            if let trackedTouch, touches.contains(trackedTouch) {
-                state = .cancelled
-            }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        if let trackedTouch, touches.contains(trackedTouch) {
+            state = .failed
         }
+    }
 
-        override func reset() {
-            super.reset()
-            trackedTouch = nil
-            touchStartLocation = .zero
-            didTriggerForCurrentTouch = false
-        }
+    override func reset() {
+        super.reset()
+        trackedTouch = nil
+        touchStartLocation = .zero
+        didTriggerForCurrentTouch = false
     }
 }
