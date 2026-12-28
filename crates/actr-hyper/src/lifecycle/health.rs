@@ -193,7 +193,7 @@ pub(crate) async fn spawn_reachability_health_monitor(
 
     let (health_tx, health_rx) = watch::channel(initial_health);
 
-    let handle = tokio::spawn(async move {
+    let handle = crate::observability::spawn_otel_scoped(async move {
         loop {
             readiness.borrow_and_update();
             credentials.borrow_and_update();

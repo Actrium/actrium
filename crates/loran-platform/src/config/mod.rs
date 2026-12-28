@@ -26,7 +26,7 @@ pub use crate::config::bind::BindConfig;
 pub use crate::config::control::{AdminLoginLimits, AdminUiConfig, ControlConfig, ControlHead};
 pub use crate::config::issuer::IssuerServiceConfig;
 pub use crate::config::packages::PackagesConfig;
-pub use crate::config::realm::RealmConfig;
+pub use crate::config::realm::{RealmConfig, RealmObservabilityConfig};
 pub use crate::config::relay::{RelayAuthMode, RelayConfig};
 pub use crate::config::services::ServicesConfig;
 pub use crate::config::signaling::SignalingConfig;
@@ -933,6 +933,10 @@ impl LoranConfig {
             .validate(self.is_relay_enabled(), self.env == "prod")
         {
             errors.push(error);
+        }
+
+        if let Err(error) = self.realm.observability.validate() {
+            errors.push(format!("realm.observability: {error}"));
         }
 
         // Validate each channel's semantic filter (empty string = use channel default, skip validation)

@@ -16,7 +16,7 @@ const { FRONT_CAPABILITIES, supportedCapabilities, COMPONENT_WHITELIST } = requi
 const { capabilityAliases } = require('../src/runtime-host/capabilities.ts');
 
 const utf8 = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-const [flag = '--macos', output] = process.argv.slice(2);
+const [flag = '--android', output] = process.argv.slice(2);
 if (!['--macos', '--windows', '--android', '--ios'].includes(flag)) {
   throw new Error(`Unsupported Keel Host platform: ${flag}`);
 }

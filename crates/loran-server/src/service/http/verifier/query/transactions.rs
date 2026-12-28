@@ -144,6 +144,7 @@ async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> 
             signaling: vec![],
             ice: vec![],
             apps_base: String::new(),
+            observability_defaults: Default::default(),
         },
         create_signer_client(&Default::default(), "").await?,
         60,
@@ -202,7 +203,7 @@ async fn batch_uses_profile_while_detail_rechecks_deployment_authorization() -> 
         for row in batch.actrs {
             let denied = matches!(
                 row.actr_id.as_str(),
-                "4.app@example.com" | "6.app@example.com"
+                "4.app@example.com" | "5.app@example.com" | "6.app@example.com"
             ) || (row.actr_id == WORKER_ID && matches!(mode, DuringLookup::Busy));
             let expected = if denied {
                 "PERMISSION_DENIED"

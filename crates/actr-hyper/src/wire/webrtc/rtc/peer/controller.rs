@@ -515,7 +515,7 @@ impl RtcPeerController {
             active_effect_span: None,
             active_effect_generation: None,
         };
-        let task = tokio::spawn(controller.run());
+        let task = crate::observability::spawn_otel_scoped(controller.run());
         let handle = RtcPeerControllerHandle::new(
             peer_id,
             deps.controller_lifecycle_id,
@@ -1835,7 +1835,7 @@ impl RtcPeerController {
         self.signaling_retry_wake_armed = true;
         let signaling_tx = self.signaling_tx.clone();
         let wake_tx = self.signaling_retry_wake_tx.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             if let Ok(permit) = signaling_tx.reserve_owned().await {
                 drop(permit);
             }

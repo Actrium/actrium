@@ -182,11 +182,15 @@ object GuestTabStore {
             }
             // Restored tabs keep the thumbnail captured when they were last
             // visible (stale, but far better than a black placeholder).
+            val cardOptions = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             for (tab in restored) {
                 val snapshotId = legacySnapshotIds[tab.tabId] ?: tab.tabId
                 val png = File(dir, "$snapshotId.png")
                 if (png.exists()) {
-                    BitmapFactory.decodeFile(png.absolutePath)?.let { snapshots[tab.tabId] = it }
+                    BitmapFactory.decodeFile(png.absolutePath, cardOptions)
+                        ?.let { snapshots[tab.tabId] = it }
                 }
             }
             if (renamedIds.isNotEmpty()) persist()
@@ -277,16 +281,23 @@ object GuestTabStore {
 
     /** Stores the thumbnail only for a known tab; an untracked surface never
      *  enters the overview. Also written to disk so the thumbnail survives a
-     *  restart. */
+     *  restart. Cards are kept as RGB_565: a snapshot is opaque page content,
+     *  so the smaller config halves what every open tab holds in memory and
+     *  drops the unused alpha channel from the stored PNG. */
     fun setSnapshot(tabId: String, bitmap: Bitmap) {
         if (openTabs.none { it.tabId == tabId }) return
-        snapshots[tabId] = bitmap
+        val card = if (bitmap.config == Bitmap.Config.RGB_565) {
+            bitmap
+        } else {
+            bitmap.copy(Bitmap.Config.RGB_565, false) ?: bitmap
+        }
+        snapshots[tabId] = card
         val dir = snapshotDir ?: return
         persistExecutor.execute {
             runCatching {
                 dir.mkdirs()
                 File(dir, "$tabId.png").outputStream().use {
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    card.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
         }

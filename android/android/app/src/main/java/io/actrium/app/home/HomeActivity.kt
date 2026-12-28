@@ -5,7 +5,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -97,7 +100,7 @@ class HomeActivity : AppCompatActivity() {
         rendererPool.emitGuestEvent(tabId, eventName, payload)
     }
     private val guestTts = GuestTtsController(this)
-    private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
+    private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext, importer = guestFileImporter) }
     private val browserDataRepository: BrowserDataRepository by lazy {
         BrowserSyncStack.getInstance(applicationContext).repository
     }
@@ -435,6 +438,11 @@ class HomeActivity : AppCompatActivity() {
             // commit or a blank switch repaints it.
             renderAddressBarText()
         }
+        // The overview captures the tab it leaves behind only when it opens.
+        // A tab replaced by another page (a system page such as Discovery, a
+        // new tab, the WebView or the start page) must record its last frame
+        // here, or its card falls back to the black card background.
+        guestSurfaceController.onDisplayedGuestLeaving = ::captureGuestCard
         // While the address bar is edited, the Guest's window is kept from
         // taking focus (see onAddressFocusChanged). A touch on the Guest means
         // the user is done with the address bar, so leave editing before the
@@ -1056,7 +1064,7 @@ class HomeActivity : AppCompatActivity() {
             return
         }
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
-            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = bytes?.let(::decodeCard)
             if (bitmap != null) {
                 GuestTabStore.setSnapshot(tabId, bitmap)
             } else {
@@ -1067,11 +1075,38 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    /** Records a guest's last frame as its overview card when the content
+     *  area moves on to another page. Fire-and-forget: the tab is already
+     *  leaving the screen, so the capture never delays the incoming page. */
+    private fun captureGuestCard(tabId: String) {
+        guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
+            val bitmap = bytes?.let(::decodeCard)
+            if (bitmap != null) {
+                GuestTabStore.setSnapshot(tabId, bitmap)
+            } else {
+                AppLog.w(TAG) { "guest card snapshot for $tabId unavailable" }
+            }
+        }
+    }
+
+    /** Decodes a renderer capture straight into the card's bitmap format.
+     *  A card is opaque page content, so RGB_565 halves what every tab holds
+     *  in memory compared with the decoder's ARGB default. */
+    private fun decodeCard(bytes: ByteArray): Bitmap? =
+        BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+        )
+
     /** The WebView renders in this process, so PixelCopy captures it directly
      *  (unlike the renderer's embedded surface). A software-Canvas draw can
      *  return blank pixels for hardware-accelerated WebView content. */
     private fun captureWebSnapshot(tabId: String, onDone: () -> Unit) {
-        if (webView.width <= 0 || webView.height <= 0 || !webView.isAttachedToWindow) {
+        if (webView.width <= 0 || webView.height <= 0 || webView.visibility != View.VISIBLE ||
+            !webView.isAttachedToWindow
+        ) {
             onDone()
             return
         }
@@ -1087,13 +1122,37 @@ class HomeActivity : AppCompatActivity() {
             )
             PixelCopy.request(window, rect, bitmap, { result ->
                 if (result == PixelCopy.SUCCESS) {
-                    GuestTabStore.setSnapshot(tabId, bitmap)
+                    GuestTabStore.setSnapshot(tabId, cardThumbnail(bitmap))
                 } else {
                     AppLog.w(TAG) { "web snapshot for $tabId failed: $result" }
                 }
                 onDone()
             }, Handler(Looper.getMainLooper()))
         }.onFailure { onDone() }
+    }
+
+    /** Captures the web tab on screen as its card, when the WebView shows it. */
+    private fun captureDisplayedWebCard() {
+        currentWebTabId?.let { tabId -> captureWebSnapshot(tabId) {} }
+    }
+
+    /** Turns a web capture into the bitmap the overview card draws: scaled to
+     *  the card width and RGB_565, since a page snapshot is opaque. The card
+     *  is a few hundred pixels wide, so keeping a full-screen ARGB bitmap per
+     *  web tab would only cost memory. */
+    private fun cardThumbnail(bitmap: Bitmap): Bitmap {
+        val scale = minOf(1f, SNAPSHOT_MAX_WIDTH.toFloat() / bitmap.width)
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val card = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+        Canvas(card).drawBitmap(
+            bitmap,
+            Rect(0, 0, bitmap.width, bitmap.height),
+            Rect(0, 0, width, height),
+            Paint(Paint.FILTER_BITMAP_FLAG),
+        )
+        bitmap.recycle()
+        return card
     }
 
     private fun configureWebView() {
@@ -1126,6 +1185,20 @@ class HomeActivity : AppCompatActivity() {
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 updateWebAddress(url, isReload)
+            }
+
+            /** Keeps the tab's card current while the page is on screen. The
+             *  overview only captures the tab it finds displayed, and a
+             *  hidden or already replaced WebView cannot be copied, so a web
+             *  tab that leaves the content area would otherwise keep no
+             *  preview. Captured twice: the load event fires before some
+             *  pages swap their content (example.com replaces the plain
+             *  document with the localized one), and the host gets no
+             *  callback for that, so the settled frame is captured again
+             *  once the page has had time to change. */
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.post { captureDisplayedWebCard() }
+                view.postDelayed({ captureDisplayedWebCard() }, WEB_CARD_SETTLE_MS)
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -2986,6 +3059,10 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+        /** Delay before a finished page's card is captured a second time.
+         *  Pages can swap their content after the load event without telling
+         *  the host, so the settled frame replaces the first capture. */
+        private const val WEB_CARD_SETTLE_MS = 500L
         /** How long the keyboard must stay down before leaving address editing. */
         private const val KEYBOARD_DISMISSAL_CONFIRM_MS = 300L
         private const val HISTORY_PAGE_SIZE = 200

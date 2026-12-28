@@ -58,6 +58,7 @@ log = "0.4"
 [dev-dependencies]
 actr-mock-loran = { workspace = true }
 base64.workspace = true
+opentelemetry_sdk.workspace = true
 tempfile.workspace = true
 
 [features]

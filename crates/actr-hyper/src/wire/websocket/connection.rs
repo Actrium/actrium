@@ -230,7 +230,7 @@ impl WebSocketConnection {
         secure: SecureCell,
         shutdown: CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             tokio::pin!(stream);
             tracing::debug!("📡 WebSocket dispatcher Start");
 

@@ -41,9 +41,11 @@ internal class GuestFileExporter(
         open = { activity.contentResolver.openOutputStream(it, "wt") },
     )
 
-    private fun requireAccess(request: KeelCapabilityRequest, reference: Boolean) {
+    private fun requireAccess(request: KeelCapabilityRequest, fileId: String?) {
         check(hasGrant(request, "host:file-export.save")) { "File export permission is unavailable" }
-        if (reference) check(hasGrant(request, "host:file-import.pick")) { "File access was revoked" }
+        if (fileId != null && !importer.isStored(request, fileId)) {
+            check(hasGrant(request, "host:file-import.pick")) { "File access was revoked" }
+        }
     }
 
     override fun save(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit) {
@@ -55,7 +57,7 @@ internal class GuestFileExporter(
             try {
                 check(current(request.tabId, request.frontRevision)) { "The document closed" }
                 val action = input.getString("action")
-                if (action != "abort") requireAccess(request, action == "reference")
+                if (action != "abort") requireAccess(request, if (action == "reference") input.getString("fileId") else null)
                 if (action == "reference") {
                     val id = input.getString("fileId")
                     val name = importer.exportName(request, id)
@@ -71,14 +73,14 @@ internal class GuestFileExporter(
         }
     }
 
-    private fun copyReference(item: Pending, id: String, output: RandomAccessFile) {
+    private fun copyReference(item: Pending, id: String, write: (ByteArray) -> Unit) {
         importer.openUpload(item.request, id).use { file ->
             var offset = 0L
             while (offset < file.size) {
                 check(pending === item) { "The document closed" }
                 val bytes = file.read(offset, CHUNK)
                 check(bytes.isNotEmpty()) { "Unexpected end of file" }
-                output.write(bytes)
+                write(bytes)
                 offset += bytes.size
             }
         }
@@ -184,7 +186,7 @@ internal class GuestFileExporter(
                 // destination is the consent for this final write. The
                 // reference path still re-reads source data, so it stays
                 // behind the live grant check.
-                if (item.fileId != null) requireAccess(item.request, true)
+                if (item.fileId != null) requireAccess(item.request, item.fileId)
             },
             copy = { open -> writeDestination(item, uri, open) },
             done = { outcome ->
@@ -222,9 +224,13 @@ internal class GuestFileExporter(
             copySpool(checkNotNull(item.source), guarded)
             return
         }
+        if (importer.isStored(item.request, id)) {
+            guarded().use { output -> copyReference(item, id, output::write) }
+            return
+        }
         importer.checkExportDestination(item.request, id, uri)
         createSpool().use { spool ->
-            stageReference(spool, { copyReference(item, id, spool) }, guarded)
+            stageReference(spool, { copyReference(item, id, spool::write) }, guarded)
         }
     }
 

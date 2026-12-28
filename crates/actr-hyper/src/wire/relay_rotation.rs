@@ -228,7 +228,7 @@ impl Rotation {
         }
         self.flushing = true;
         let entry = entry.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             flush_rotation(id, entry, initial_writer).await;
         });
     }

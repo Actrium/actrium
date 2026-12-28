@@ -1,4 +1,5 @@
 import ActrBindings
+import ActriumCore
 import XCTest
 @testable import Actrium
 
@@ -597,5 +598,107 @@ final class RealmServiceBindingsTests: XCTestCase {
         XCTAssertEqual(reply, "poll-ok-2")
         XCTAssertEqual(dispatchedTargets, [targetA, targetB])
         XCTAssertEqual(rediscoverCount, 1)
+    }
+
+    func testPublishStartupEmitsRuntimeChangesOnlyWhenConnectionIDChanges() async throws {
+        let realm = "demo@example.test"
+        let packages = [
+            RealmPackageInfo(
+                reference: "front",
+                href: "https://cdn.example/front.actr",
+                sha256: String(repeating: "a", count: 64),
+                actrType: "example.test/front@1.0.0",
+                displayName: "Front",
+                dependencies: [RealmDependencyInfo(alias: "primary", targetPackage: "service")],
+                localPath: nil
+            ),
+            RealmPackageInfo(
+                reference: "service",
+                href: "https://cdn.example/service.actr",
+                sha256: String(repeating: "b", count: 64),
+                actrType: "example.test/service@1.0.0",
+                displayName: "Service",
+                dependencies: [],
+                localPath: nil
+            ),
+        ]
+        let profile = AppProfileInfo(
+            realmName: realm,
+            applicationTemplateId: "demo",
+            displayName: "Demo",
+            status: "active",
+            sequence: 1,
+            primaryPackage: "service",
+            frontPackage: "front",
+            packages: packages,
+            packageHref: packages[0].href,
+            packageSha256: packages[0].sha256,
+            packageType: packages[0].actrType,
+            serviceHref: packages[1].href,
+            serviceSha256: packages[1].sha256,
+            serviceType: packages[1].actrType,
+            issuerUrl: "https://issuer.example.test",
+            providerId: "example.test",
+            verifier: nil
+        )
+        let binding = try await RealmServiceBinding.makeForDiscoveryTesting(
+            profile: profile,
+            tabId: UUID().uuidString
+        )
+
+        let firstConnection = UUID()
+        let secondConnection = UUID()
+
+        // Initial publish emits once; repeated cached RPC publishes with the
+        // same connection ID must not re-emit and trigger badge/RouteCandidates storms.
+        for _ in 0..<20 {
+            await binding.publishRuntimeConnectionID(firstConnection)
+        }
+        let afterFirst = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterFirst, [true])
+
+        // Replacing the runtime connection emits once more; repeats do not.
+        for _ in 0..<5 {
+            await binding.publishRuntimeConnectionID(secondConnection)
+        }
+        let afterSecond = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterSecond, [true, true])
+
+        await binding.stop()
+        let afterStop = await binding.runtimeChangeEmissionsForTesting
+        XCTAssertEqual(afterStop, [true, true, false])
+    }
+
+    func testTargetCacheGenerationBlocksStaleDiscoveryWriteBack() {
+        let targetA = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
+        let targetB = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
+        let start = ContinuousClock.now
+        var cache = RealmServiceTargetCache(ttl: .seconds(30))
+
+        // Case 1: invalidation while cache is empty (initial discovery in flight).
+        let emptyGeneration = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        XCTAssertNotEqual(cache.generation, emptyGeneration)
+        XCTAssertFalse(cache.recordVerified(targetA, expectedGeneration: emptyGeneration, at: start))
+        XCTAssertNil(cache.target)
+
+        // Fresh discovery using the current generation writes through.
+        let currentGeneration = cache.generation
+        XCTAssertTrue(cache.recordVerified(targetA, expectedGeneration: currentGeneration, at: start))
+        XCTAssertTrue(cache.isFresh(for: targetA, at: start.advanced(by: .seconds(1))))
+
+        // Case 2: invalidation while a rediscovery for targetA is in flight.
+        let inFlightGeneration = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        XCTAssertFalse(cache.recordVerified(targetA, expectedGeneration: inFlightGeneration, at: start.advanced(by: .seconds(2))))
+        XCTAssertNil(cache.target)
+
+        // Invalidating a different target while targetB is cached leaves targetB intact.
+        let freshGeneration = cache.generation
+        XCTAssertTrue(cache.recordVerified(targetB, expectedGeneration: freshGeneration, at: start.advanced(by: .seconds(3))))
+        let generationBeforeNoop = cache.generation
+        cache.invalidate(ifTarget: targetA)
+        XCTAssertEqual(cache.generation, generationBeforeNoop)
+        XCTAssertEqual(cache.target, targetB)
     }
 }

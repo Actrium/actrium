@@ -642,7 +642,7 @@ impl OciWorkload {
                     self.admission.failed(failure);
                     session.disconnect.cancel();
                     session.reader.abort();
-                    self.cleanup = Some(tokio::spawn(async move {
+                    self.cleanup = Some(crate::observability::spawn_otel_scoped(async move {
                         session.container.stop().await.map_err(|error| {
                             tracing::warn!(%error, "failed to stop OCI workload");
                             unavailable(error.to_string())
@@ -806,13 +806,17 @@ impl Session {
             stream_permissions,
             disconnect.clone(),
         ));
-        let write_task = tokio::spawn(write_frames(write, outgoing, disconnect.clone()));
+        let write_task = crate::observability::spawn_otel_scoped(write_frames(
+            write,
+            outgoing,
+            disconnect.clone(),
+        ));
         let callback_port = Arc::clone(&streams);
         let https_streams = Arc::new(HttpsStreams::new(disconnect.clone()));
         let reader_disconnect = disconnect.clone();
         let (send, incoming) = mpsc::channel(8);
         let session_token = token.clone();
-        let reader = tokio::spawn(async move {
+        let reader = crate::observability::spawn_otel_scoped(async move {
             let failure = loop {
                 tokio::select! {
                     biased;

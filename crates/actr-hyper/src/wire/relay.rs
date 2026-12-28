@@ -779,7 +779,7 @@ impl RelayClient {
 
     pub(crate) fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             client.run().await;
         })
     }
@@ -1095,7 +1095,7 @@ impl RelayClient {
             actr_identity: watch::channel(actr_identity).0,
         };
         let writer_cancel = cancel.clone();
-        let writer = tokio::spawn(async move {
+        let writer = crate::observability::spawn_otel_scoped(async move {
             let mut discard_socket = false;
             loop {
                 tokio::select! {
@@ -1120,7 +1120,7 @@ impl RelayClient {
             }
         });
         self.status.send_replace(Status::Ready(transport.clone()));
-        let warm = tokio::spawn(self.clone().warm(cancel.clone()));
+        let warm = crate::observability::spawn_otel_scoped(self.clone().warm(cancel.clone()));
         let budget = Arc::new(Semaphore::new(SHARED_RECEIVE_BUDGET_BYTES));
         let mut identity_check =
             timer::interval(timer::ids::RELAY_IDENTITY_POLL, Duration::from_secs(1));
@@ -1424,7 +1424,7 @@ impl RelayClient {
                         }
                         stale.cancel.cancel();
                         let client = self.clone();
-                        tokio::spawn(async move {
+                        crate::observability::spawn_otel_scoped(async move {
                             client.dispose_channel(channel, stale).await;
                         });
                     }

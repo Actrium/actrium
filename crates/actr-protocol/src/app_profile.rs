@@ -19,8 +19,12 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 mod connections;
+mod observability;
 mod selection;
 pub use connections::ConnectionOverrides;
+pub use observability::{
+    AppObservability, ObservabilityDefaults, ObservabilityOverrides, check_otlp_endpoint_url,
+};
 pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
 pub const MAX_APP_PROFILE_BYTES: usize = 64 * 1024;
 
@@ -63,6 +67,8 @@ pub struct AppProfile {
     pub policy: RealmPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier: Option<crate::verifier::RealmVerifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observability: Option<AppObservability>,
     /// RFC 3339 signing time, informational only.
     pub issued_at: String,
     pub signature: DetachedSignature,
@@ -774,6 +780,9 @@ impl AppProfile {
         }
         if let Some(verifier) = &self.verifier {
             verifier.validate()?;
+        }
+        if let Some(observability) = &self.observability {
+            observability.validate()?;
         }
         check_endpoint_url(&self.issuer.url, "https")
             .map_err(|error| format!("issuer.url: {error}"))?;
@@ -1668,6 +1677,38 @@ mod tests {
         assert_eq!(es_number(123e18), "123000000000000000000");
         assert_eq!(es_number(1e-7), "1e-7");
         assert_eq!(es_number(0.000001), "0.000001");
+    }
+
+    #[test]
+    fn verifies_signed_observability_and_rejects_malformed_endpoints() {
+        let key = signing_key();
+        let realm_keys = keys(&[("k1", &key, KeyStatus::Active)]);
+        let mut document = unsigned(1);
+        document["observability"] = json!({
+            "endpoint": "otlp+https://otel.example.com",
+            "logs_enabled": true
+        });
+        sign_document(&mut document, "k1", &key);
+        let verified = AppProfile::verify(document.to_string().as_bytes(), NAME, &realm_keys)
+            .expect("valid observability member verifies");
+        assert_eq!(
+            verified.observability,
+            Some(AppObservability {
+                endpoint: "otlp+https://otel.example.com".into(),
+                logs_enabled: true,
+            })
+        );
+
+        for invalid in [
+            json!({"endpoint": "http://otel.example.com:4317"}),
+            json!({"endpoint": "https://127.0.0.1:4317"}),
+            json!({"endpoint": "https://otel.example.com", "unknown": true}),
+        ] {
+            let mut bad = unsigned(1);
+            bad["observability"] = invalid;
+            sign_document(&mut bad, "k1", &key);
+            assert!(AppProfile::verify(bad.to_string().as_bytes(), NAME, &realm_keys).is_err());
+        }
     }
 
     #[test]

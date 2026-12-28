@@ -156,7 +156,7 @@ impl Drop for ConnectionCreatorGuard {
         let dest = self.dest.clone();
         let flight = Arc::clone(&self.flight);
         let revision = self.transports_revision.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             let mut transports = transports.write().await;
             let owns_flight = matches!(
                 transports.get(&dest),
@@ -211,7 +211,7 @@ impl Drop for CreatedDestTransportGuard {
             return;
         };
         let dest = self.dest.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             if let Err(error) = transport.close().await {
                 tracing::warn!(
                     "Failed to close transport abandoned by cancelled creator for {:?}: {}",

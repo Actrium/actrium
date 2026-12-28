@@ -1069,18 +1069,25 @@ nonisolated struct RealmServiceTargetCache: Sendable {
 
     private(set) var target: ActrBindings.ActrId?
     private var verifiedAt: ContinuousClock.Instant?
+    private(set) var generation: UInt64 = 0
     let ttl: Duration
 
     init(ttl: Duration = Self.defaultTTL) {
         self.ttl = ttl
     }
 
+    @discardableResult
     mutating func recordVerified(
         _ target: ActrBindings.ActrId,
+        expectedGeneration: UInt64? = nil,
         at now: ContinuousClock.Instant = .now
-    ) {
+    ) -> Bool {
+        if let expectedGeneration, expectedGeneration != generation {
+            return false
+        }
         self.target = target
         self.verifiedAt = now
+        return true
     }
 
     func isFresh(
@@ -1092,7 +1099,8 @@ nonisolated struct RealmServiceTargetCache: Sendable {
     }
 
     mutating func invalidate(ifTarget target: ActrBindings.ActrId? = nil) {
-        if let target, self.target != target { return }
+        if let target, let current = self.target, current != target { return }
+        generation &+= 1
         self.target = nil
         self.verifiedAt = nil
     }
@@ -1113,8 +1121,84 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let ice: [Ice]
     }
 
+    struct Observability: Decodable, Equatable, Sendable {
+        let endpoint: String
+        let logsEnabled: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case endpoint
+            case logsEnabled = "logs_enabled"
+        }
+
+        init(endpoint: String, logsEnabled: Bool = false) {
+            self.endpoint = endpoint
+            self.logsEnabled = logsEnabled
+        }
+
+        init(from decoder: Swift.Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            endpoint = try container.decode(String.self, forKey: .endpoint)
+            logsEnabled = try container.decodeIfPresent(Bool.self, forKey: .logsEnabled) ?? false
+        }
+    }
+
     private struct ProfileDocument: Decodable {
         let provider: Provider
+        let observability: Observability?
+    }
+
+    static func validateOtlpEndpoint(_ endpoint: String) throws {
+        guard !endpoint.isEmpty,
+              endpoint.utf8.count <= 512,
+              endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == endpoint,
+              !endpoint.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              let components = URLComponents(string: endpoint),
+              let scheme = components.scheme?.lowercased(),
+              ["https", "otlp+https", "otlp+grpcs"].contains(scheme),
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let rawHost = components.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased(),
+              !rawHost.isEmpty else {
+            throw RealmServiceError(message: "The verified Realm profile has an invalid OpenTelemetry endpoint.")
+        }
+        if let port = components.port, !(1...65_535).contains(port) {
+            throw RealmServiceError(message: "The verified Realm profile has an invalid OpenTelemetry port.")
+        }
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        if host.isEmpty
+            || host == "localhost" || host.hasSuffix(".localhost")
+            || host == "local" || host.hasSuffix(".local")
+            || host == "alt" || host.hasSuffix(".alt") {
+            throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public host.")
+        }
+        var ipv4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 {
+            let addr = UInt32(bigEndian: ipv4.s_addr)
+            let b0 = (addr >> 24) & 0xFF
+            let b1 = (addr >> 16) & 0xFF
+            if b0 == 0 || b0 == 10 || b0 == 127
+                || (b0 == 169 && b1 == 254)
+                || (b0 == 172 && (16...31).contains(b1))
+                || (b0 == 192 && b1 == 168)
+                || (b0 == 100 && (64...127).contains(b1))
+                || b0 >= 224 {
+                throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public IPv4 address.")
+            }
+        }
+        var ipv6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 {
+            let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+            let isUnspecified = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
+            let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
+            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+            let isMulticast = bytes[0] == 0xFF
+            if isUnspecified || isLoopback || isUniqueLocal || isLinkLocal || isMulticast {
+                throw RealmServiceError(message: "The verified Realm profile OpenTelemetry endpoint must target a public IPv6 address.")
+            }
+        }
     }
 
     struct Connection: Equatable, Sendable {
@@ -1125,9 +1209,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let stunURLs: [String]
         let turnURLs: [String]
         let verifierProfileSequence: UInt64?
+        let observability: Observability?
 
         init(profile: AppProfileInfo, verifiedProfileBody: Data) throws {
-            let provider = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody).provider
+            let document = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody)
+            let provider = document.provider
+            if let observability = document.observability {
+                try RealmServiceBinding.validateOtlpEndpoint(observability.endpoint)
+            }
             guard let signaling = provider.signaling.sorted(by: { $0.priority < $1.priority }).first,
                   URL(string: signaling.url)?.scheme?.lowercased() == "wss" else {
                 throw RealmServiceError(message: "The verified Realm profile has invalid signaling information.")
@@ -1140,6 +1229,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             stunURLs = iceURLs.filter { $0.hasPrefix("stun:") || $0.hasPrefix("stuns:") }
             turnURLs = iceURLs.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }
             verifierProfileSequence = profile.verifier.map { _ in profile.sequence }
+            observability = document.observability
         }
     }
 
@@ -1200,7 +1290,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let metadata: ActriumSessionMetadata
     private let frontType: String
     private let trustedFrontKey: Data
-    private let configuration: String
+    nonisolated let configuration: String
     private let serviceType: ActrBindings.ActrType
     /// Business routes declared by the verified Front manifest.
     let routes: Set<String>
@@ -1365,6 +1455,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             allow_unbound_streams = \(verifier.allowUnboundStreams ? "true" : "false")
             """
         }
+        if let observability = connection.observability {
+            configuration += try """
+
+            [observability]
+            tracing_enabled = true
+            tracing_endpoint = \(literal(observability.endpoint))
+            tracing_service_name = "actrium-client"
+            logs_enabled = \(observability.logsEnabled)
+            enforce_public_destination = true
+            """
+        }
         self.configuration = configuration
     }
 
@@ -1496,10 +1597,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private func uploadRPC(
         _ request: RealmServiceCall, peer: RuntimeConnection, timeoutMs: UInt64? = nil
     ) async throws -> Data {
-        try await peer.call(
-            route: request.route, capability: routeCapabilities[request.route] ?? "service",
-            payload: request.payload, timeoutMs: timeoutMs ?? UInt64(request.timeoutMs)
-        )
+        do {
+            return try await peer.call(
+                route: request.route, capability: routeCapabilities[request.route] ?? "service",
+                payload: request.payload, timeoutMs: timeoutMs ?? UInt64(request.timeoutMs)
+            )
+        } catch {
+            if Self.shouldInvalidateDiscoveredTarget(error) {
+                targetCache.invalidate(ifTarget: peer.target)
+            }
+            throw error
+        }
     }
 
     private func writeUpload(
@@ -1528,15 +1636,22 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 streamId: streamId, sequence: sequence, payload: payload,
                 metadata: [], timestampMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
-            if let session = pin.peer.session {
-                try await session.sendDataChunk(
-                    route: pin.route, capability: "host:service-stream.send", chunk: chunk,
-                    payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
-                )
-            } else {
-                try await pin.peer.reference.sendDataChunk(
-                    target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
-                )
+            do {
+                if let session = pin.peer.session {
+                    try await session.sendDataChunk(
+                        route: pin.route, capability: "host:service-stream.send", chunk: chunk,
+                        payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
+                    )
+                } else {
+                    try await pin.peer.reference.sendDataChunk(
+                        target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
+                    )
+                }
+            } catch {
+                if Self.shouldInvalidateDiscoveredTarget(error) {
+                    targetCache.invalidate(ifTarget: pin.peer.target)
+                }
+                throw error
             }
         }
         try Task.checkCancellation()
@@ -1892,8 +2007,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             throw RealmServiceError(message: "The Service DataStream cannot be registered.")
         }
         replyStreams[subscriptionId] = ReplyStream(streamId: streamId, fail: fail)
+        var selectedConnection: RuntimeConnection?
         do {
             let connection = try await selectReplyConnection().connection
+            selectedConnection = connection
             try Task.checkCancellation()
             if replyStreams.values.contains(where: { $0.connection?.target == connection.target && $0.peerLost }) {
                 throw RealmServiceError(message: "The previous Service reply stream is closing. Retry the registration.")
@@ -1916,6 +2033,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 throw CancellationError()
             }
         } catch {
+            if let selectedConnection, Self.shouldInvalidateDiscoveredTarget(error) {
+                targetCache.invalidate(ifTarget: selectedConnection.target)
+            }
             if replyStreams[subscriptionId]?.registered != true {
                 replyStreams.removeValue(forKey: subscriptionId)
             }
@@ -2041,8 +2161,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         targetCache
     }
 
-    private func recordVerifiedTarget(_ target: ActrBindings.ActrId) {
-        targetCache.recordVerified(target)
+    private func recordVerifiedTarget(
+        _ target: ActrBindings.ActrId,
+        expectedGeneration: UInt64? = nil
+    ) {
+        targetCache.recordVerified(target, expectedGeneration: expectedGeneration)
     }
 
     private func isCachedTargetFresh() -> Bool {
@@ -2113,6 +2236,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                         // Discover before touching the old session. If A is offline and
                         // B is now the unique Service, resuming A first would surface a
                         // transport error and hide the available replacement.
+                        let cacheGeneration = await self.currentTargetCache().generation
                         let discovery = try await self.eventPeers.resolve(
                             ifGeneration: eventGeneration,
                             reference: connection.reference,
@@ -2129,7 +2253,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                                 )
                             }
                         )
-                        await self.recordVerifiedTarget(recovered.target)
+                        await self.recordVerifiedTarget(recovered.target, expectedGeneration: cacheGeneration)
                         return recovered
                     }
                 )
@@ -2186,6 +2310,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 forceRediscover: forceRediscover,
                 reuse: { connection },
                 rediscover: {
+                    let cacheGeneration = await self.currentTargetCache().generation
                     let discovery = try await self.eventPeers.resolve(
                         ifGeneration: eventGeneration,
                         reference: connection.reference,
@@ -2202,7 +2327,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                             )
                         }
                     )
-                    await self.recordVerifiedTarget(recovered.target)
+                    await self.recordVerifiedTarget(recovered.target, expectedGeneration: cacheGeneration)
                     return recovered
                 }
             )

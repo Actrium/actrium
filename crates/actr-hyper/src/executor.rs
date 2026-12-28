@@ -272,7 +272,7 @@ impl ActrHandle {
             .is_ok()
         {
             // The runner skips work with a closed reply channel.
-            tokio::spawn(async move {
+            crate::observability::spawn_otel_scoped(async move {
                 let _ = receiver.await;
             });
         } else {
@@ -597,7 +597,7 @@ pub(crate) fn spawn_runner_with_mode(
         let (send, mut receive) = mpsc::channel(128);
         let mut status = admission.status();
         let dispatch = tx.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             if status
                 .wait_for(|phase| *phase != crate::oci::Status::Starting)
                 .await
@@ -629,13 +629,17 @@ pub(crate) fn spawn_runner_with_mode(
     };
     let join = match (mode, workload) {
         (RunnerMode::Interleaved, Workload::Linked(handle)) => {
-            tokio::spawn(run_loop_interleaved(handle, rx, dispatch_timeout))
+            crate::observability::spawn_otel_scoped(run_loop_interleaved(
+                handle,
+                rx,
+                dispatch_timeout,
+            ))
         }
         #[cfg(feature = "wasm-engine")]
         (RunnerMode::Interleaved, Workload::Wasm(v2)) if egress_broker.is_none() => {
-            tokio::spawn(v2.run_interleaved(rx, dispatch_timeout))
+            crate::observability::spawn_otel_scoped(v2.run_interleaved(rx, dispatch_timeout))
         }
-        (_, workload) => tokio::spawn(run_loop(workload, rx)),
+        (_, workload) => crate::observability::spawn_otel_scoped(run_loop(workload, rx)),
     };
     let abort = join.abort_handle();
     ActrHandle {

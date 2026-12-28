@@ -398,7 +398,7 @@ describe('CapabilityAuthorizer', () => {
 test('platform support limits calls before any prompt, independently of module grants', async () => {
   for (const platform of ['macos', 'windows', 'android', 'ios'] as const) {
     const supported = supportedCapabilities(platform);
-    const modules = ['host:tab', 'host:speech', 'host:tts'];
+    const modules = ['host:tab', 'host:speech', 'host:tts', 'host:fs', 'host:file-storage'];
     const state = snapshot({
       declaredCapabilities: modules,
       session: { generation: 1, state: 'active', allowedCapabilities: modules },
@@ -409,6 +409,13 @@ test('platform support limits calls before any prompt, independently of module g
     if (platform === 'ios') await expect(title).rejects.toMatchObject({ code: 'capability_not_implemented' });
     else await title;
     await auth.authorize('host:tab.setActiveTopology');
+    for (const method of ['host:file-storage.get', 'host:file-storage.save', 'host:file-storage.remove'] as const) {
+      await auth.authorize(method);
+    }
+    for (const method of ['host:fs.write', 'host:fs.edit'] as const) {
+      if (platform === 'macos') await auth.authorize(method);
+      else await expect(auth.authorize(method)).rejects.toMatchObject({ code: 'capability_not_implemented' });
+    }
     if (platform === 'windows') {
       await expect(auth.authorize('host:speech.recognize')).rejects.toMatchObject({ code: 'capability_not_implemented' });
       await expect(auth.authorize('host:tts.speak')).rejects.toMatchObject({ code: 'capability_not_implemented' });

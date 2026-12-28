@@ -564,6 +564,63 @@ const P2P_CONNECTION_MAX_RETRIES: u32 = 3;
 const P2P_RETRY_INITIAL_DELAY_MS: u64 = 3000;
 const P2P_RETRY_MAX_DELAY_MS: u64 = 15000;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DiscoveryRankingPolicy {
+    DefaultPowerReserve,
+    ExactMatchFirst,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DiscoveredTargetCacheKey {
+    policy: DiscoveryRankingPolicy,
+    target_type: String,
+    client_fingerprint: String,
+}
+
+impl DiscoveredTargetCacheKey {
+    fn default_power_reserve(target_type: &ActrType, client_fingerprint: &str) -> Self {
+        Self {
+            policy: DiscoveryRankingPolicy::DefaultPowerReserve,
+            target_type: target_type.to_string_repr(),
+            client_fingerprint: client_fingerprint.to_string(),
+        }
+    }
+
+    fn exact_match_first(target_type: &ActrType, client_fingerprint: &str) -> Self {
+        Self {
+            policy: DiscoveryRankingPolicy::ExactMatchFirst,
+            target_type: target_type.to_string_repr(),
+            client_fingerprint: client_fingerprint.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct DiscoveredTargetCache {
+    entries: HashMap<DiscoveredTargetCacheKey, ActrId>,
+}
+
+impl DiscoveredTargetCache {
+    fn get(&self, key: &DiscoveredTargetCacheKey) -> Option<ActrId> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: DiscoveredTargetCacheKey, target: ActrId) {
+        self.entries.insert(key, target);
+    }
+
+    fn invalidate_peer(&mut self, peer_id: &str) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, actr_id| actr_id.to_string_repr() != peer_id);
+        before - self.entries.len()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 struct SwRuntime {
     /// Unique client identifier (one per browser tab)
     client_id: String,
@@ -586,10 +643,10 @@ struct SwRuntime {
     turn_credential: Option<actr_protocol::TurnCredential>,
     /// Platform provider for crypto and KV storage
     platform: WebPlatformProvider,
-    /// Per-target-type cache of the most recently discovered `ActrId`.
-    /// Avoids running Issuer discovery on every legacy raw RPC call.
-    /// Entries are invalidated when the corresponding peer connection fails or closes.
-    discovered_targets: HashMap<String, ActrId>,
+    /// Per-(ranking policy, ActrType, client fingerprint) cache of the most
+    /// recently discovered `ActrId`. Isolates policy-specific lookups while
+    /// peer invalidation clears every entry pointing at a retired peer.
+    discovered_targets: DiscoveredTargetCache,
     dom_port: Option<MessagePort>,
     pending_rpcs: HashMap<String, PendingRpcTarget>,
     known_peers: HashSet<String>,
@@ -693,7 +750,7 @@ impl SwRuntime {
             actr_binding_heal_attempted: None,
             turn_credential,
             platform,
-            discovered_targets: HashMap::new(),
+            discovered_targets: DiscoveredTargetCache::default(),
             dom_port: None,
             pending_rpcs: HashMap::new(),
             known_peers: HashSet::new(),
@@ -1717,8 +1774,11 @@ impl SwRuntime {
                 "No default target_actr_type is configured; resolve a dependency alias and discover that ActrType instead",
             )
         })?;
-        let target_type_key = target_type.to_string_repr();
-        if let Some(target) = self.discovered_targets.get(&target_type_key).cloned() {
+        let cache_key = DiscoveredTargetCacheKey::default_power_reserve(
+            &target_type,
+            &self.service_fingerprint,
+        );
+        if let Some(target) = self.discovered_targets.get(&cache_key) {
             return Ok(target);
         }
         let actr_id = self
@@ -1788,8 +1848,7 @@ impl SwRuntime {
                     .cloned()
                     .ok_or_else(|| JsValue::from_str("No candidates"))?;
                 log::info!("[SW] route_candidates: selected {}", target);
-                self.discovered_targets
-                    .insert(target_type_key, target.clone());
+                self.discovered_targets.insert(cache_key, target.clone());
                 Ok(target)
             }
             Some(actr_protocol::route_candidates_response::Result::Error(err)) => {
@@ -1808,12 +1867,11 @@ impl SwRuntime {
     /// so the next outbound RPC issues a fresh Issuer discovery rather than
     /// re-using the dead `ActrId`.
     fn invalidate_discovered_target(&mut self, peer_id: &str) {
-        let before = self.discovered_targets.len();
-        self.discovered_targets
-            .retain(|_, actr_id| actr_id.to_string_repr() != peer_id);
-        if self.discovered_targets.len() != before {
+        let removed = self.discovered_targets.invalidate_peer(peer_id);
+        if removed > 0 {
             log::info!(
-                "[SW] discovered_targets: invalidated entry for peer={}",
+                "[SW] discovered_targets: invalidated {} entry(s) for peer={}",
+                removed,
                 peer_id
             );
         }
@@ -1827,6 +1885,13 @@ impl SwRuntime {
         &mut self,
         target_type: &ActrType,
     ) -> Result<ActrId, JsValue> {
+        let client_fingerprint =
+            crate::dependency_aliases::fingerprint_for(target_type).unwrap_or_default();
+        let cache_key =
+            DiscoveredTargetCacheKey::exact_match_first(target_type, &client_fingerprint);
+        if let Some(target) = self.discovered_targets.get(&cache_key) {
+            return Ok(target);
+        }
         let actr_id = self
             .actr_id
             .clone()
@@ -1853,8 +1918,7 @@ impl SwRuntime {
             target_type: target_type.clone(),
             criteria: Some(criteria),
             client_location: None,
-            client_fingerprint: crate::dependency_aliases::fingerprint_for(target_type)
-                .unwrap_or_default(),
+            client_fingerprint,
             ..Default::default()
         };
 
@@ -1900,6 +1964,7 @@ impl SwRuntime {
                     .cloned()
                     .ok_or_else(|| JsValue::from_str("No candidates"))?;
                 log::info!("[SW] discover_target_for_type: selected {}", target);
+                self.discovered_targets.insert(cache_key, target.clone());
                 Ok(target)
             }
             Some(actr_protocol::route_candidates_response::Result::Error(err)) => Err(
@@ -4823,6 +4888,47 @@ mod cred_ns_tests {
         assert_ne!(a, b);
         let a2 = SwRuntime::build_cred_kv_namespace(&ty("acme", "Echo", "1.0.0"), "tab1");
         assert_eq!(a, a2);
+    }
+
+    fn peer_id(serial: u64) -> ActrId {
+        ActrId {
+            realm: "demo@example.test".to_string(),
+            serial_number: serial,
+        }
+    }
+
+    #[test]
+    fn discovered_target_cache_isolates_policy_and_fingerprint_in_both_orders() {
+        let target_type = ty("acme", "Echo", "1.0.0");
+        let peer_a = peer_id(1);
+        let peer_b = peer_id(2);
+        let default_key = DiscoveredTargetCacheKey::default_power_reserve(&target_type, "svc-fp");
+        let exact_key = DiscoveredTargetCacheKey::exact_match_first(&target_type, "dep-fp");
+        let exact_same_fp_key = DiscoveredTargetCacheKey::exact_match_first(&target_type, "svc-fp");
+
+        // Order 1: default lookup caches peer A; exact-match lookup must miss and cache peer B.
+        let mut cache1 = DiscoveredTargetCache::default();
+        cache1.insert(default_key.clone(), peer_a.clone());
+        assert_eq!(cache1.get(&exact_key), None);
+        assert_eq!(cache1.get(&exact_same_fp_key), None);
+        cache1.insert(exact_key.clone(), peer_b.clone());
+        assert_eq!(cache1.get(&default_key), Some(peer_a.clone()));
+        assert_eq!(cache1.get(&exact_key), Some(peer_b.clone()));
+
+        // Order 2: exact-match lookup caches peer B; default lookup must miss and cache peer A.
+        let mut cache2 = DiscoveredTargetCache::default();
+        cache2.insert(exact_key.clone(), peer_b.clone());
+        assert_eq!(cache2.get(&default_key), None);
+        cache2.insert(default_key.clone(), peer_a.clone());
+        assert_eq!(cache2.get(&exact_key), Some(peer_b.clone()));
+        assert_eq!(cache2.get(&default_key), Some(peer_a.clone()));
+
+        // Peer invalidation clears matching entries across all policies without touching other peers.
+        assert_eq!(cache2.invalidate_peer(&peer_a.to_string_repr()), 1);
+        assert_eq!(cache2.get(&default_key), None);
+        assert_eq!(cache2.get(&exact_key), Some(peer_b.clone()));
+        assert_eq!(cache2.invalidate_peer(&peer_b.to_string_repr()), 1);
+        assert_eq!(cache2.get(&exact_key), None);
     }
 }
 

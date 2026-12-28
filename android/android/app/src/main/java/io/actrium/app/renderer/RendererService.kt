@@ -238,7 +238,8 @@ open class RendererService : Service() {
             tabs[tabId] = tab
             AppLog.i(TAG) { "attachTabEmbedded $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             // The first attach can race the host surface and drop the Guest's
-            // first frames; mark it so the settle/deadline reconfigures once.
+            // first frames; mark it so the presentation/deadline reconfigures
+            // once.
             surfaceRecovery.markNeedsReconfigure(tabId)
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -437,8 +438,9 @@ open class RendererService : Service() {
                                 // but the attach-time fallback (3 s) may
                                 // already have fired while the commit was still
                                 // mounting the candidate. Re-arm here so the
-                                // settle repaint — or the new bounded deadline —
-                                // reconfigures the surface AFTER the Guest drew.
+                                // paced presentation — or the new bounded
+                                // deadline — reconfigures the surface AFTER the
+                                // Guest drew.
                                 surfaceRecovery.markNeedsReconfigure(tabId)
                             } else {
                                 // Activity-window path: the Guest lives in a real
@@ -951,8 +953,9 @@ open class RendererService : Service() {
         @Volatile
         private var active: RendererService? = null
 
-        /** In-process entry point for the Guest Host's settle repaint. The
-         *  Guest Host runs in this process, so no binder hop is needed.
+        /** In-process entry point for the Guest Host's paced presentation
+         *  request. The Guest Host runs in this process, so no binder hop is
+         *  needed.
          *
          *  Embedded path: recovers the embedded surface when the host recreated
          *  it, and — because the renderer process has no Activity driving

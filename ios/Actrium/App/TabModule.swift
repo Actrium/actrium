@@ -128,8 +128,7 @@ class TabModule: NSObject {
             
             // Switch to Target tab
             viewModel.currentSystemTabType = nil
-            viewModel.currentTabId = tab.id
-            viewModel.actriumMode = .focus(tabId: tab.id)
+            viewModel.switchToTab(id: tab.id)
             
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {

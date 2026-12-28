@@ -190,6 +190,8 @@ pub struct InlineApplication {
     pub open: bool,
     #[serde(default)]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
+    #[serde(default, skip_serializing_if = "no_observability_overrides")]
+    pub observability: Option<actr_protocol::app_profile::ObservabilityOverrides>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -216,10 +218,18 @@ pub struct CreatePublishedApplication {
     pub use_afp_owner: bool,
     #[serde(default, skip_serializing_if = "no_connection_overrides")]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
+    #[serde(default, skip_serializing_if = "no_observability_overrides")]
+    pub observability: Option<actr_protocol::app_profile::ObservabilityOverrides>,
 }
 
 fn no_connection_overrides(
     value: &Option<actr_protocol::app_profile::ConnectionOverrides>,
+) -> bool {
+    value.as_ref().is_none_or(|overrides| overrides.is_empty())
+}
+
+fn no_observability_overrides(
+    value: &Option<actr_protocol::app_profile::ObservabilityOverrides>,
 ) -> bool {
     value.as_ref().is_none_or(|overrides| overrides.is_empty())
 }
@@ -588,6 +598,41 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(replay).unwrap()["connection_overrides"],
                 overrides
+            );
+        }
+    }
+
+    #[test]
+    fn managed_observability_noops_preserve_legacy_fingerprint_and_real_values_roundtrip() {
+        for observability in [
+            None,
+            Some(json!(null)),
+            Some(json!({})),
+            Some(json!({"enabled": null, "endpoint": null, "logs_enabled": null})),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+            if let Some(observability) = observability {
+                body["observability"] = observability;
+            }
+            let request: CreatePublishedApplication = serde_json::from_value(body).unwrap();
+            assert_eq!(serde_json::to_string(&request).unwrap(), LEGACY_REQUEST);
+        }
+
+        for observability in [
+            json!({"enabled": false}),
+            json!({"enabled": true, "endpoint": "otlp+https://otel.example.com"}),
+            json!({"enabled": true, "endpoint": "https://otel.example.com:4317", "logs_enabled": true}),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+            body["observability"] = observability.clone();
+            let request: CreatePublishedApplication = serde_json::from_value(body).unwrap();
+            let fingerprint = serde_json::to_string(&request).unwrap();
+            assert_ne!(fingerprint, LEGACY_REQUEST);
+            let replay: CreatePublishedApplication = serde_json::from_str(&fingerprint).unwrap();
+            assert_eq!(serde_json::to_string(&replay).unwrap(), fingerprint);
+            assert_eq!(
+                serde_json::to_value(replay).unwrap()["observability"],
+                observability
             );
         }
     }

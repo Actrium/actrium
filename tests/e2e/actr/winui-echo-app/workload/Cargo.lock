@@ -250,12 +250,14 @@ dependencies = [
  "ed25519-dalek",
  "rand 0.8.8",
  "rusqlite",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.24",
  "uniffi 0.29.5",
  "url",
+ "uuid",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ const V1_SDK_UTILITIES = new Set([
   'StyleSheet',
   'createFilePicker',
   'createFileSaver',
+  'createFileStorage',
   'createUtf8Decoder',
   'createUtf8Encoder',
   'decodeBase64',
