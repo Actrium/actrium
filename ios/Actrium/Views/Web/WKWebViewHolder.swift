@@ -169,7 +169,7 @@ final class WKWebViewHolder: NSObject {
     // MARK: - Snapshot
 
     func takeSnapshot(completion: @escaping @MainActor (UIImage) -> Void) {
-        guard webView.bounds.width > 0, webView.bounds.height > 0 else { return }
+        guard webView.window != nil, webView.bounds.width > 0, webView.bounds.height > 0 else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
         webView.takeSnapshot(with: configuration) { image, error in
