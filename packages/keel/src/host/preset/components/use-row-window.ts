@@ -1,8 +1,8 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { type LayoutChangeEvent, StyleSheet } from 'react-native';
 import { skippedRowCallback } from '../../receiver/row-callback';
 import type { ListSize, RowsFlatListProps } from './flat-list-rows';
-import type { RowJump } from './list-jump';
+import { type RowJump, retainDestination } from './list-jump';
 import type { Motion } from './list-motion';
 import {
   type HistoryLayout,
@@ -44,6 +44,41 @@ export function useMeasuredRows(shown: ReadonlyMap<string, React.ReactNode>) {
   return measured;
 }
 
+// Width belongs to the content, which may stay fixed as the outer viewport resizes.
+// Mounted cells report changes through onLayout and can keep their last known size.
+export function useContentWidth(layout: HistoryLayout, mounted: ReadonlySet<string>) {
+  const [width, setWidth] = React.useState(0);
+  return (next: number) => {
+    if (next <= 0 || next === width) return;
+    if (width) layout.invalidateOffscreen(mounted);
+    // The first measurement also lets the staged tail fill the viewport before positioning.
+    setWidth(next);
+  };
+}
+
+export function historyLayoutEvents(
+  props: RowsFlatListProps,
+  size: ListSize,
+  remeasure: (growing?: boolean) => void,
+  resize: (width: number) => void
+) {
+  return {
+    onLayout: (event: LayoutChangeEvent) => {
+      size.viewport = event.nativeEvent.layout.height;
+      props.onLayout?.({ nativeEvent: { layout: event.nativeEvent.layout } });
+      remeasure();
+    },
+    onContentSizeChange: (width: number, height: number) => {
+      resize(width);
+      const growing = height > size.content;
+      size.content = height;
+      size.contentReady = props.rowIds.length > 0;
+      props.onContentSizeChange?.(width, height);
+      remeasure(growing);
+    },
+  };
+}
+
 function requestHistoryRows(window: HistoryWindow, send: RowsFlatListProps['onRenderRows']) {
   window.pending = Object.is(send(window.rows), skippedRowCallback);
   return !window.pending;
@@ -53,7 +88,8 @@ function useHistoryRange(
   props: RowsFlatListProps,
   layout: HistoryLayout,
   size: ListSize,
-  jump: React.RefObject<RowJump | undefined>
+  jump: React.RefObject<RowJump | undefined>,
+  queued: boolean
 ) {
   const { rowIds: ids, onRenderRows, scrollToEndOnLayout } = props;
   const previous = React.useRef<HistoryWindow | undefined>(undefined);
@@ -70,7 +106,7 @@ function useHistoryRange(
       return;
     }
     // The jump owns the Guest request until it completes or is cancelled.
-    if (jump.current) return;
+    if (queued || jump.current) return;
     const { first, index, count, rows } = current;
     if (count === ids.length && rows.every((id, i) => ids[first + i] === id)) {
       if (current.pending) requestHistoryRows(current, onRenderRows);
@@ -79,7 +115,7 @@ function useHistoryRange(
     const anchor = layout.positions.get(rows[index - first]!) ?? Math.min(ids.length - 1, index);
     // Native anchoring adjusts the offset before the next scroll event. Keep
     // the same offset inside the anchor if a content-size event arrives first.
-    const following = scrollToEndOnLayout && !size.scrolledAway;
+    const following = !size.animation && scrollToEndOnLayout && !size.scrolledAway;
     const top = following ? layout.end(size.viewport) : layout.offset(anchor) + current.inset;
     // The predicted tail selects rows. Only a native event or command moves the reader there.
     if (!following) size.offset = Math.max(0, top);
@@ -91,7 +127,7 @@ function useHistoryRange(
       rows.some((id, i) => replacement[i] !== id)
     )
       requestHistoryRows(previous.current, onRenderRows);
-  }, [ids, layout, onRenderRows, scrollToEndOnLayout, size, jump]);
+  }, [ids, layout, onRenderRows, scrollToEndOnLayout, size, jump, queued]);
   return previous;
 }
 
@@ -116,14 +152,20 @@ function requestWindow(
 }
 
 export function useHistoryWindow(
-  props: RowsFlatListProps,
+  input: RowsFlatListProps,
   layout: HistoryLayout,
   size: ListSize,
   motion: Motion,
-  jump: React.RefObject<RowJump | undefined>
+  jump: React.RefObject<RowJump | undefined>,
+  queued: boolean
 ) {
-  const { rowIds: ids, unmeasuredRowLimit } = props;
-  const previous = useHistoryRange(props, layout, size, jump);
+  const { onRenderRows, rowIds: ids, unmeasuredRowLimit } = input;
+  const send = React.useCallback(
+    (rows: string[]) => onRenderRows(retainDestination(size, layout, rows)),
+    [onRenderRows, size, layout]
+  );
+  const props = { ...input, onRenderRows: send };
+  const previous = useHistoryRange(props, layout, size, jump, queued);
   const recent = React.useRef(new Set<string>()).current;
   return (y: number, content?: number, force = false) => {
     if (jump.current || !ids.length || !size.viewport) return false;
@@ -152,6 +194,30 @@ export function useHistoryWindow(
     previous.current = next;
     return requestWindow(next, props, recent, layout, motion);
   };
+}
+
+// Several native drag samples can arrive before React commits the next render.
+// The first accepted position owns completion, whether it came from input or a command.
+export function useInitialPosition(props: RowsFlatListProps, size: ListSize) {
+  const phase = React.useRef<'waiting' | 'dragging' | 'ready'>('waiting');
+  const [, redraw] = React.useReducer((n: number) => n + 1, 0);
+  const empty = !props.rowIds.length;
+  React.useLayoutEffect(() => {
+    if (!empty) return;
+    phase.current = 'waiting';
+    size.contentReady = false;
+    size.observed = undefined;
+    size.animation = undefined;
+  }, [empty, size]);
+  function complete(y: number) {
+    if (phase.current === 'ready') return true;
+    const result = props.onInitialScrollComplete?.({ x: 0, y });
+    if (Object.is(result, skippedRowCallback)) return false;
+    phase.current = 'ready';
+    redraw();
+    return true;
+  }
+  return { phase, complete, ready: !empty && phase.current === 'ready' };
 }
 
 // Start with the last pair before layout. Once the viewport is known, mount

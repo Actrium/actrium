@@ -51,8 +51,8 @@ export function historyLayout(
       measured.set(id, height);
       offsets = [];
     },
-    clear() {
-      measured.clear();
+    invalidateOffscreen(mounted: ReadonlySet<string>) {
+      for (const id of measured.keys()) if (!mounted.has(id)) measured.delete(id);
       offsets = [];
     },
   };

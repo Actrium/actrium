@@ -12,25 +12,27 @@ const ids = Array.from({ length: 100 }, (_, index) => String(index));
 const tail = ids.slice(-2);
 type Options = {
   os: typeof platforms[number];
-  padding?: { paddingVertical?: number; paddingTop?: number; paddingBottom?: number };
+  padding?: { width?: number; paddingVertical?: number; paddingTop?: number; paddingBottom?: number };
   wide?: boolean;
   start?: boolean;
   follow?: boolean;
   data?: string[];
+  opening?: ScrollRequest;
   skip?: (rows: string[]) => boolean;
 };
 
-function renderList({ os, padding, follow = false, wide, start, data = ids, skip }: Options) {
+function renderList({ os, padding, follow = false, wide, start, data = ids, opening, skip }: Options) {
   const ref = React.createRef<React.ComponentRef<typeof FlatList>>();
   const moves: number[] = [];
   const requests: string[][] = [];
   let list: ReturnType<typeof create>;
   let height = 0;
+  const initial: number[] = [];
   const width = wide ? 800 : 600;
-  const tree = (rows: string[], request?: ScrollRequest) => (
-    <FlatList ref={ref} rowIds={data} renderedRowIds={rows} windowedRows={os !== 'windows'}
+  const tree = (rows: string[], request?: ScrollRequest, keys = data, following = follow) => (
+    <FlatList ref={ref} rowIds={keys} renderedRowIds={rows} windowedRows={os !== 'windows'}
       initialScrollPosition={start ? 'start' : 'end'} nativeEndFollowing={os === 'macos'}
-      scrollToEndOnLayout={follow} contentContainerStyle={padding} scrollRequest={request}
+      onInitialScrollComplete={({ y }) => initial.push(y)} scrollToEndOnLayout={following} contentContainerStyle={padding} scrollRequest={request}
       onRenderRows={keys => skip?.(keys) ? skippedRowCallback : requests.push(keys)}>
       {rows.map(id => <Text key={id}>{id}</Text>)}
     </FlatList>
@@ -41,7 +43,7 @@ function renderList({ os, padding, follow = false, wide, start, data = ids, skip
     native().onContentSizeChange(width, h);
   };
   const mount = () => act(async () => {
-    list = create(tree(data.slice(-8)), { createNodeMock: () => ({
+    list = create(tree(start ? data.slice(0, 8) : data.slice(-8), opening), { createNodeMock: () => ({
       scrollTo: ({ y }: { y: number }) => moves.push(y),
       // RCTScrollView infers the horizontal axis from the content width.
       scrollToEnd: () => moves.push(os === 'ios' && width > 600 ? 0 : Math.max(0, height - 450)),
@@ -51,8 +53,8 @@ function renderList({ os, padding, follow = false, wide, start, data = ids, skip
     native().onLayout({ nativeEvent: { layout: { width: 600, height: 450 } } });
     content(h);
   });
-  const update = (rows: string[], request?: ScrollRequest) =>
-    act(async () => { list.update(tree(rows, request)); });
+  const update = (...args: Parameters<typeof tree>) =>
+    act(async () => { list.update(tree(...args)); });
   const measure = (heights: Record<string, number> = {}) => act(async () => {
     const cells = list.root.findAll(n => typeof n.type === 'string' && n.props.nativeID === 'keel-history-row');
     for (const cell of cells) {
@@ -61,7 +63,7 @@ function renderList({ os, padding, follow = false, wide, start, data = ids, skip
     }
   });
   const close = () => act(async () => { list?.unmount(); });
-  return { ref, moves, requests, mount, layout, native, content, update, measure, close };
+  return { ref, moves, initial, requests, mount, layout, native, content, update, measure, close };
 }
 
 async function check(
@@ -337,6 +339,8 @@ test.each([
     await list.mount();
     await list.measure({ '98': 50, '99': lastHeight });
     await list.layout(98 * 180 + 50 + lastHeight);
+    const before = list.native().children.filter(child => child.props.nativeID === 'keel-history-row');
+    expect(before.map(cell => cell.props.children.props.children)).toEqual(visible);
     await act(async () => frames.flush());
     expect(list.moves).toHaveLength(1);
     const cells = list.native().children.filter(child => child.props.nativeID === 'keel-history-row');
@@ -346,3 +350,183 @@ test.each([
     frames.restore();
   }
 });
+
+test.each(platforms)('%s keeps live row layouts when only the outer width changes', os =>
+  check({ os, padding: { width: 600 } }, 18000, async (list, flush) => {
+    await list.measure();
+    await act(async () => {
+      list.native().onLayout({ nativeEvent: { layout: { width: 750, height: 450 } } });
+      list.content(18000);
+    });
+    await flush();
+    list.ref.current!.scrollToIndex({ index: 97, animated: false });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await flush();
+    expect(list.moves).toEqual([17550, 17460]);
+  })
+);
+
+test.each(platforms)('%s retains the reader in every request when an append requests the end', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await moveReader(list, 3600);
+    await flush();
+    const page = list.requests.at(-1)!;
+    await list.update(page);
+    await list.measure();
+    await flush();
+    const before = list.requests.length;
+    const keys = [...ids, '100'];
+    const req = { id: 1, target: 'end' } as const;
+    await list.update(page, req, keys, true);
+    await act(async () => list.content(18180));
+    await flush();
+    const sent = list.requests.slice(before);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const rows of sent) {
+      expect(rows).toContain('20');
+      expect(rows).toContain('22');
+      expect(rows).toContain('100');
+      expect(rows).not.toContain('55');
+    }
+    expect(list.moves).toEqual([17550]);
+    await list.update(sent.at(-1)!, req, keys, true);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 17730]);
+  })
+);
+
+test.each(platforms)('%s keeps the animated destination during delayed intermediate commits', os =>
+  check({ os }, 18000, async (list, flush) => {
+    list.ref.current!.scrollToIndex({ index: 20, animated: true });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550, 3600]);
+    const before = list.requests.length;
+    for (const y of [14400, 9900, 7200]) {
+      await moveReader(list, y);
+      // A previous command can finish after this animation has already begun.
+      await act(async () => list.native().onMomentumScrollEnd({ nativeEvent: {
+        contentOffset: { x: 0, y }, contentSize: { height: 18000 }, layoutMeasurement: { height: 450 },
+      } }));
+      await flush();
+      const requested = list.requests.at(-1)!;
+      await list.update(requested);
+      await flush();
+    }
+    const transit = list.requests.slice(before);
+    expect(transit.some(keys => keys.includes('40'))).toBe(true);
+    for (const keys of transit) {
+      expect(keys).toContain('20');
+      expect(keys).toContain('22');
+      expect(keys.length).toBeLessThan(45);
+    }
+    await moveReader(list, 3600);
+    await flush();
+    await moveReader(list, 14400);
+    await flush();
+    expect(list.requests.at(-1)).not.toContain('20');
+    expect(list.moves).toEqual([17550, 3600]);
+  })
+);
+
+test.each(['macos', 'windows'] as const)('%s wheel input beats an end request while streaming', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await moveReader(list, 3600);
+    await flush();
+    const req = { id: 1, target: 'end' } as const;
+    await list.update(list.requests.at(-1)!, req);
+    await flush();
+    const late = list.requests.at(-1)!;
+    await act(async () => list.content(18100));
+    await moveReader(list, 3200, 18100);
+    await list.update(late, req);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([17550]);
+    expect(list.requests.at(-1)).toContain('17');
+  })
+);
+
+test.each(['ios', 'android', 'macos'] as const)('%s hands initial positioning to a drag without a reset', os => {
+  const opening = { id: 1, target: 9000 };
+  return check({ os, start: true, opening }, 18000, async (list, flush) => {
+    const late = list.requests.at(-1)!;
+    expect(late).toContain('50');
+    await act(async () => list.native().onScrollBeginDrag());
+    await moveReader(list, 280);
+    await flush();
+    await list.update(late, opening);
+    await list.measure();
+    await flush();
+    expect(list.moves).toEqual([]);
+    expect(list.initial).toEqual([280]);
+    expect(list.requests.at(-1)).toContain('1');
+  });
+});
+
+test.each(platforms)('%s preserves measurements of mounted rows across a real content resize', os =>
+  check({ os }, 18000, async (list, flush) => {
+    await list.measure();
+    await act(async () => {
+      list.native().onLayout({ nativeEvent: { layout: { width: 750, height: 450 } } });
+      list.native().onContentSizeChange(750, 18000);
+    });
+    await flush();
+    list.ref.current!.scrollToIndex({ index: 97, animated: false });
+    await flush();
+    expect(list.moves).toEqual([17550, 17460]);
+  })
+);
+
+test.each(platforms)('%s releases the destination on drag without waiting for animation completion', os =>
+  check({ os }, 18000, async (list, flush) => {
+    list.ref.current!.scrollToIndex({ index: 20, animated: true });
+    await flush();
+    await list.update(list.requests.at(-1)!);
+    await list.measure();
+    await flush();
+    await moveReader(list, 9000);
+    await flush();
+    expect(list.requests.at(-1)).toContain('20');
+    await act(async () => list.native().onScrollBeginDrag());
+    await flush();
+    expect(list.requests.at(-1)).toContain('50');
+    expect(list.requests.at(-1)).not.toContain('20');
+    expect(list.moves).toEqual([17550, 3600]);
+  })
+);
+
+test.each(['ios', 'android', 'macos'] as const)('%s accepts the first drag once even if the frame callback is already queued', os =>
+  check({ os, start: true, opening: { id: 1, target: 9000 } }, 18000, async (list, flush) => {
+    await act(async () => {
+      list.native().onScrollBeginDrag();
+      for (const y of [280, 320]) list.native().onScroll({ nativeEvent: {
+        contentOffset: { x: 0, y }, contentSize: { height: 18000, width: 600 },
+        layoutMeasurement: { height: 450, width: 600 },
+      } });
+    });
+    await flush();
+    expect(list.moves).toEqual([]);
+    expect(list.initial).toEqual([280]);
+  })
+);
+
+test.each(['ios', 'android'] as const)('%s respects a drag ending before the first scroll sample', os =>
+  check({ os, start: true, follow: true, opening: { id: 1, target: 9000 } }, 18000, async (list, flush) => {
+    await act(async () => {
+      list.native().onScrollBeginDrag();
+      list.native().onScrollEndDrag({ nativeEvent: {
+        contentOffset: { y: 280 }, contentSize: { height: 18000 }, layoutMeasurement: { height: 450 },
+      } });
+    });
+    await flush();
+    await act(async () => list.content(18100));
+    await flush();
+    expect(list.moves).toEqual([]);
+    expect(list.initial).toEqual([280]);
+  })
+);

@@ -1,3 +1,4 @@
+import type { NativeScrollEvent } from 'react-native';
 import type { ListSize } from './flat-list-rows';
 import type { HistoryLayout } from './list-window';
 
@@ -71,4 +72,67 @@ export function jumpRows(jump: RowJump, layout: HistoryLayout, rows: string[]) {
   for (const id of jump.origin) if (layout.positions.has(id)) next.add(id);
   if (jump.target !== 'end') next.add(jump.target.id);
   return [...next];
+}
+
+export type ScrollAnimation = {
+  offset: number;
+  direction: number;
+  target: number;
+  rows: string[];
+};
+
+// The native command starts the trip. Keep the measured destination through
+// intermediate Guest commits, while the ordinary window tracks the native offset.
+export function startAnimation(
+  layout: HistoryLayout,
+  size: ListSize,
+  from: number,
+  destination: NonNullable<ReturnType<typeof resolveJump>>
+) {
+  const { y, top, animated } = destination;
+  if (!animated || y === from) return;
+  size.animation = {
+    offset: from,
+    direction: Math.sign(y - from),
+    target: y,
+    rows: layout.visible(top, size.viewport),
+  };
+  size.offset = from;
+}
+
+export function retainDestination(size: ListSize, layout: HistoryLayout, rows: string[]) {
+  if (!size.animation) return rows;
+  const keep = size.animation.rows.filter((id) => layout.positions.has(id));
+  return [...new Set([...rows, ...keep])];
+}
+
+function distanceToTarget(animation: ScrollAnimation, event: NativeScrollEvent) {
+  const end = Math.max(0, event.contentSize.height - event.layoutMeasurement.height);
+  return animation.direction * (Math.min(animation.target, end) - event.contentOffset.y);
+}
+
+// Momentum events have no request ID. An earlier command can finish in transit.
+export function arrived(size: ListSize, event: NativeScrollEvent) {
+  return !!size.animation && Math.abs(distanceToTarget(size.animation, event)) <= 0.5;
+}
+
+export function observeMovement(size: ListSize, event: NativeScrollEvent) {
+  const previous = size.observed ?? size;
+  const offset = event.contentOffset.y;
+  const content = event.contentSize.height;
+  const viewport = event.layoutMeasurement.height;
+  const delta = offset - previous.offset;
+  const extent = content - viewport - (previous.content - previous.viewport);
+  size.observed = { offset, content, viewport };
+
+  // Reflow can move the reading position by exactly the change in scroll range.
+  // A wheel event may also arrive while the tail is still growing.
+  const moved = offset !== size.offset && delta !== 0 && Math.abs(delta - extent) > 0.5;
+  const animation = size.animation;
+  if (!animation) return { delta, moved };
+  const remaining = distanceToTarget(animation, event);
+  const reversing = (offset - animation.offset) * animation.direction < 0;
+  animation.offset = offset;
+  if (remaining <= 0.5 || (moved && reversing)) size.animation = undefined;
+  return { delta, moved: moved && (reversing || remaining < -0.5) };
 }

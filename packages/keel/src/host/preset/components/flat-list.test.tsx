@@ -617,6 +617,8 @@ test('macOS end history mounts only returned rows and keeps measured gaps stable
     await act(async () => { measure(5678); measure(7538); list!.update(tree(['501'])); });
     expect(native().props.children[0].props.style.height).toBe(before + 7538);
     await act(async () => { layout(420); });
+    expect(native().props.children[0].props.style.height).toBe(before + 7538);
+    await act(async () => { native().props.onContentSizeChange(420, 180000); });
     expect(native().props.children[0].props.style.height).toBe(before + 180);
     await act(async () => { list!.update(tree(['501'], {id:1,target:2200})); });
     await act(async () => { frames.flush(); });
