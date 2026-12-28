@@ -173,6 +173,8 @@ class BrowserViewModel: ObservableObject {
 
     /// Mark next time. onDisappear Whether to skip the screenshot (if any)RN Pre-screened when exiting)
     var skipNextDisappearSnapshot = false
+    /// Test seam for verifying pre-switch snapshot capture without a live UIWindow.
+    var captureTabSnapshotOverride: ((UUID) -> Bool)?
 
     // MARK: - Address / Navigation
     // The macOS shell owns a per-tab notion of back/forward; the iOS shell
@@ -831,6 +833,9 @@ class BrowserViewModel: ObservableObject {
         logger.debug("🆕 Start New Tab...")
 
         let resolvedGroupId = resolvedGroupId(groupId)
+        if let previousTabId = currentTabId, tabs.contains(where: { $0.id == previousTabId }) {
+            captureTabSnapshot(for: previousTabId)
+        }
 
         // Create Default RN Tab (same as when application started)
         let newTab = Tab(
@@ -1112,6 +1117,11 @@ class BrowserViewModel: ObservableObject {
 
     func switchToTab(id: UUID) {
         let previousTabId = currentTabId
+        if let previousTabId,
+           previousTabId != id,
+           tabs.contains(where: { $0.id == previousTabId }) {
+            captureTabSnapshot(for: previousTabId)
+        }
         let targetTab = tabs.first(where: { $0.id == id })
 
         if let tab = targetTab {
@@ -3301,6 +3311,9 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
+        if let captureTabSnapshotOverride {
+            return captureTabSnapshotOverride(tabId)
+        }
         // Web tabs snapshot their WKWebView asynchronously; there is no
         // synchronous UIKit view to draw here.
         if isWebTab(tabId) {
@@ -3317,14 +3330,19 @@ extension BrowserViewModel {
             tabId: tabId,
             windowId: windowId
         ),
+              view.window != nil,
               view.bounds.width > 0,
               view.bounds.height > 0 else {
             return false
         }
 
+        var drew = false
         let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
         let image = renderer.image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+            drew = view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        guard drew else {
+            return false
         }
         setTabSnapshot(image, for: tabId)
         return true
