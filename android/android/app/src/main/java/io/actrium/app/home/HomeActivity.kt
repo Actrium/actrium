@@ -435,6 +435,11 @@ class HomeActivity : AppCompatActivity() {
             // commit or a blank switch repaints it.
             renderAddressBarText()
         }
+        // The overview captures the tab it leaves behind only when it opens.
+        // A tab replaced by another page (a system page such as Discovery, a
+        // new tab, the WebView or the start page) must record its last frame
+        // here, or its card falls back to the black card background.
+        guestSurfaceController.onDisplayedGuestLeaving = ::captureGuestCard
         // While the address bar is edited, the Guest's window is kept from
         // taking focus (see onAddressFocusChanged). A touch on the Guest means
         // the user is done with the address bar, so leave editing before the
@@ -1064,6 +1069,20 @@ class HomeActivity : AppCompatActivity() {
             }
             binding.root.removeCallbacks(proceed)
             proceed()
+        }
+    }
+
+    /** Records a guest's last frame as its overview card when the content
+     *  area moves on to another page. Fire-and-forget: the tab is already
+     *  leaving the screen, so the capture never delays the incoming page. */
+    private fun captureGuestCard(tabId: String) {
+        guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
+            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            if (bitmap != null) {
+                GuestTabStore.setSnapshot(tabId, bitmap)
+            } else {
+                AppLog.w(TAG) { "guest card snapshot for $tabId unavailable" }
+            }
         }
     }
 
