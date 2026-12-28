@@ -217,8 +217,7 @@ impl Files<'_> {
     fn apply(&self, op: Request, document: &str) -> Result<Value> {
         let pending = |transfer: u64| self.tmp.join(format!("{document}-{transfer}"));
         if matches!(op, Request::Abort { .. } | Request::Remove { .. }) {
-            self.lock.set_len(0)?;
-            self.cache()?.remove(&self.files);
+            self.invalidate_usage()?;
         }
         match op {
             Request::Write {
@@ -327,6 +326,12 @@ impl Files<'_> {
         Ok(total)
     }
 
+    fn invalidate_usage(&self) -> Result<()> {
+        let shared = self.lock.set_len(0);
+        self.cache()?.remove(&self.files);
+        Ok(shared?)
+    }
+
     fn cache(&self) -> Result<MutexGuard<'_, HashMap<PathBuf, Usage>>> {
         self.usage
             .lock()
@@ -382,8 +387,21 @@ impl Files<'_> {
         Ok(())
     }
 
-    // Publishing moves bytes from pending to committed without changing the total.
     fn finish(&self, dir: &Path, meta: Metadata) -> Result<Value> {
+        let result = self.publish(dir, meta);
+        if let Err(error) = &result {
+            // A failed publish may leave bytes that the next scan will reclaim.
+            self.invalidate_usage().map_err(|cause| {
+                io::Error::other(format!(
+                    "Publish failed ({error}) and quota invalidation failed: {cause}"
+                ))
+            })?;
+        }
+        result
+    }
+
+    // Publishing moves bytes from pending to committed without changing the total.
+    fn publish(&self, dir: &Path, meta: Metadata) -> Result<Value> {
         let part = dir.join("part");
         if meta.size == 0 {
             self.write(dir, 0, &[])?;
@@ -502,6 +520,63 @@ mod tests {
         assert_eq!(SCANS.get(), 1);
     }
 
+    fn leave_quota(files: &Files<'_>, remaining: u64) {
+        for i in 0..4 {
+            let path = files.files.join(i.to_string()).join("content");
+            fs::create_dir_all(&path).unwrap();
+            File::create(path.join("data"))
+                .unwrap()
+                .set_len(MAX_FILE - if i == 0 { remaining } else { 0 })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_publish_reclaims_space_for_a_continuation() {
+        check_failed_publish(false);
+    }
+
+    #[test]
+    fn failed_publish_invalidates_another_stores_cached_total() {
+        check_failed_publish(true);
+    }
+
+    fn check_failed_publish(other_store: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || GuestLocalStorage::new(dir.path().join("db").display().to_string());
+        let writer = open();
+        let other = open();
+        let publisher = if other_store { &other } else { &writer };
+        let files = writer.files("one").unwrap();
+        leave_quota(&files, 5);
+        let active = files.tmp.join("a-1");
+        let abandoned = files.tmp.join("b-1");
+        files.write(&active, 0, b"a").unwrap();
+        files.write(&abandoned, 0, b"bbbb").unwrap();
+        // Force metadata creation to fail after finish creates content/.
+        File::create(abandoned.join("metadata.json")).unwrap();
+        drop(files);
+
+        let finish = Request::Finish {
+            transfer: 1,
+            offset: 4,
+            name: "b".into(),
+            r#type: String::new(),
+        };
+        let result = publisher.files("one").unwrap().apply(finish, "b");
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists));
+        assert!(abandoned.join("content").is_dir());
+
+        let files = writer.files("one").unwrap();
+        files.write(&active, 1, b"xyz").unwrap();
+        assert!(!abandoned.exists());
+        assert_eq!(fs::read(active.join("part")).unwrap(), b"axyz");
+        assert!(matches!(
+            files.write(&active, 4, b"xx"),
+            Err(Error::QuotaExceeded)
+        ));
+    }
+
     #[test]
     fn another_writer_invalidates_the_last_byte_and_abort_releases_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -509,14 +584,7 @@ mod tests {
         let a = open();
         let b = open();
         let files = a.files("one").unwrap();
-        for i in 0..4 {
-            let path = files.files.join(i.to_string()).join("content");
-            fs::create_dir_all(&path).unwrap();
-            File::create(path.join("data"))
-                .unwrap()
-                .set_len(MAX_FILE - if i == 0 { 3 } else { 0 })
-                .unwrap();
-        }
+        leave_quota(&files, 3);
         drop(files);
         let write = |db: &GuestLocalStorage, name: &str, offset| {
             let files = db.files("one").unwrap();
