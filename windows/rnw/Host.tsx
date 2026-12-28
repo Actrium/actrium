@@ -1,8 +1,8 @@
 import './intl-runtime';
 import React from 'react';
 import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
-import { createReporter, tabFailure, type Reporter } from '../../packages/actrium/src/runtime-host/diagnostics';
-import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
+import { createReporter } from '../../packages/actrium/src/runtime-host/diagnostics';
+import { ActrErrorPage, TabErrorBoundary } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { ActrDiscoveryPage, type DiscoveryProgressEvent, type RealmDiscoveryBridge } from '../../packages/actrium/src/system-apps/ActrDiscoveryPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
@@ -26,28 +26,6 @@ function requestLibrary(message: string) {
 
 function copySelectedText(text: string) {
   NativeModules.Clipboard.setString(text);
-}
-
-class GuestErrorBoundary extends React.Component<
-  React.PropsWithChildren<{ log: Reporter; report: (error: string, code: string) => void }>, { crashed: boolean }
-> {
-  state = { crashed: false };
-  private errorId?: string;
-
-  static getDerivedStateFromError() {
-    return { crashed: true };
-  }
-
-  componentDidCatch(error: Error) {
-    this.errorId = tabFailure(this.props.log, 'GUEST_ROOT_CRASHED', error).code;
-    this.props.report('The ACTR Guest stopped unexpectedly.', this.errorId);
-    this.setState({ crashed: true });
-  }
-
-  render() {
-    if (!this.state.crashed) return this.props.children;
-    return this.errorId ? <ActrErrorPage code={this.errorId} /> : null;
-  }
 }
 
 function GuestRuntimeApp({ view, tab }: Props) {
@@ -158,7 +136,10 @@ function GuestRuntimeApp({ view, tab }: Props) {
       {!installed && <ActrErrorPage code="ACTR_HOST_FEATURE_MISSING" />}
       {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
-        <GuestErrorBoundary report={report} log={createReporter(tab.id, tab.url, nativeModules.NativeLogger)}>
+        <TabErrorBoundary
+          report={createReporter(tab.id, tab.url, nativeModules.NativeLogger)}
+          onFailure={code => report('The ACTR Guest stopped unexpectedly.', code)}
+        >
           <GuestSelectionSurface writeText={copySelectedText}>
             <StandaloneGuestApp
               tab={{ ...tab, capabilitySnapshotJSON }}
@@ -170,7 +151,7 @@ function GuestRuntimeApp({ view, tab }: Props) {
               nativeServiceCallReplyGraceMs={5_000}
             />
           </GuestSelectionSurface>
-        </GuestErrorBoundary>
+        </TabErrorBoundary>
       )}
     </View>
   );

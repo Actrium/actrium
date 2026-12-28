@@ -52,14 +52,14 @@ internal object DiagnosticLog {
     private val worker = Executors.newSingleThreadExecutor()
     private val sensitive = Regex("""(?i)(?:https?|actr|file|wss?)://\S+|ri_\S+|[a-z0-9+/=_-]{48,}|(?:authorization|bearer|cookie|password|secret|token|invite|api[_-]?key|payloadBase64).*""")
 
-    fun rendererReport(input: JSONObject): JSONObject {
+    fun rendererReport(input: JSONObject, address: String): JSONObject {
         val id = input.getString("errorId")
         val source = input.getString("source")
         val code = input.getString("code")
         require(id.matches(Regex("(TAB|SVC)_00[12]_[A-F0-9]{8}")))
         require(source == "keel-host" || source == "renderer")
         require(code.matches(Regex("[a-zA-Z0-9_.-]{1,80}")))
-        return report(id, source, code, input.getString("message"), input.optString("tabUrl"))
+        return report(id, source, code, input.getString("message"), address)
     }
 
     private fun address(value: String): String {

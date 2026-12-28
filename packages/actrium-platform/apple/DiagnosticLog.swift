@@ -69,6 +69,9 @@ nonisolated final class DiagnosticLog: Sendable {
 
     static func address(_ value: String) -> String {
         guard let url = URL(string: value) else { return "" }
+        if url.scheme == "about", value.range(of: #"^about:[a-zA-Z-]{1,48}$"#, options: .regularExpression) != nil {
+            return value
+        }
         if url.isFileURL { return "file:///" + url.lastPathComponent }
         guard let scheme = url.scheme, ["actr", "https", "http"].contains(scheme),
               let host = url.host else { return "" }

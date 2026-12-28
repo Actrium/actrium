@@ -487,3 +487,20 @@ test('Select inside StandaloneGuestApp matches the Guest root background when Gu
   expect(pressables).toHaveLength(1);
   expect(flattenStyle(pressables[0]!.props.style).backgroundColor).toBe('#f1f3f5');
 });
+
+test('a renderer crash reports once and replaces raw details with its reference', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { TabErrorBoundary } = await import('./ActrErrorPage');
+  const { createReporter } = await import('./diagnostics');
+  const reports: string[] = [];
+  const report = createReporter('tab', 'actr://example.com/app', {
+    reportError: (_, json) => { reports.push(JSON.parse(json).errorId); },
+  });
+  function Broken(): never { throw new Error('private render failure'); }
+  await act(async () => {
+    renderer = create(<TabErrorBoundary report={report}><Broken /></TabErrorBoundary>);
+  });
+  expect(reports).toHaveLength(1);
+  expect(renderer!.root.findByProps({ selectable: true }).props.children).toBe(reports[0]);
+  expect(renderer!.root.findAllByProps({ children: 'private render failure' })).toHaveLength(0);
+});

@@ -24,6 +24,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
+import { TabErrorBoundary } from './actrium-runtime/src/runtime-host/ActrErrorPage';
 import { appUnavailable, createReporter, tabFailure } from './actrium-runtime/src/runtime-host/diagnostics';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
@@ -425,13 +426,25 @@ function createDiscoveryBridge(tabId, frontRevision) {
   };
 }
 
-function ActriumGuestHost({ tabId, frontRevision }) {
+function GuestRoot({ tabId, frontRevision }) {
+  const report = useMemo(() => createReporter(tabId, undefined, {
+    reportError: (_, json) => invokeHostCapability(tabId, frontRevision, 'host:tab', 'reportError', JSON.parse(json)),
+  }), [tabId, frontRevision]);
+  return (
+    <TabErrorBoundary report={report} fallback={code => (
+      <View style={styles.center}>
+        <Text style={styles.errorText}>{appUnavailable} {code}</Text>
+      </View>
+    )}>
+      <ActriumGuestHost tabId={tabId} frontRevision={frontRevision} report={report} />
+    </TabErrorBoundary>
+  );
+}
+
+function ActriumGuestHost({ tabId, frontRevision, report }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
-  const report = useMemo(() => createReporter(tabId, profile?.address, {
-    reportError: (_, json) => invokeHostCapability(tabId, frontRevision, 'host:tab', 'reportError', JSON.parse(json)),
-  }), [tabId, frontRevision, profile?.address]);
   const failed = useRef(false);
   const fail = (code, cause) => {
     if (failed.current) return;
@@ -673,4 +686,4 @@ const styles = StyleSheet.create({
   systemPlaceholderSubtitle: { fontSize: 14 },
 });
 
-AppRegistry.registerComponent('ActriumGuestHost', () => ActriumGuestHost);
+AppRegistry.registerComponent('ActriumGuestHost', () => GuestRoot);

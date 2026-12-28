@@ -210,7 +210,8 @@ class KeelCapabilityBroker(
         if (request.moduleId == "host:tab" && request.method == "reportError") {
             try {
                 require(request.payloadJson.length <= 16_384)
-                onReportError(DiagnosticLog.rendererReport(input.value))
+                val address = request.profileJson?.let { JSONObject(it).optString("address") }.orEmpty()
+                onReportError(DiagnosticLog.rendererReport(input.value, address))
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure("Invalid error report"))
