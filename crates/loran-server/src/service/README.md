@@ -85,10 +85,9 @@ rules_file = "verifier/v1/rules.json"
 host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json"]
 ```
 
-The bundled Keel manifests cover macOS (`keel-host.json`), Windows
-(`keel-windows-host.json`), Android (`keel-android-host.json`) and iOS
-(`keel-ios-host.json`). Both mobile hosts lack topology updates. Only iOS
-lacks the Guest tab title bridge.
+Android and macOS share the bundled Keel manifest (`keel-host.json`).
+Windows uses `keel-windows-host.json` and iOS uses `keel-ios-host.json`.
+All four Hosts support topology updates. Only iOS lacks the Guest tab title bridge.
 Recompute catalog digests and review the corresponding classes in `rules.json`
 when the method names, module expansions, platform support or components change.
 Existing Realm bindings also need a coordinated policy and signed Profile update.

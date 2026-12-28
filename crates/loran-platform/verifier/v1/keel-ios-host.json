@@ -35,7 +35,7 @@
       "host:speech.recognize": true,
       "host:speech.stop": true,
       "host:system-diagnostics.view": false,
-      "host:tab.setActiveTopology": false,
+      "host:tab.setActiveTopology": true,
       "host:tab.setTitle": false,
       "host:tts.speak": true,
       "host:tts.stop": true

@@ -408,9 +408,7 @@ test('platform support limits calls before any prompt, independently of module g
     const title = auth.authorize('host:tab.setTitle');
     if (platform === 'ios') await expect(title).rejects.toMatchObject({ code: 'capability_not_implemented' });
     else await title;
-    const topology = auth.authorize('host:tab.setActiveTopology');
-    if (platform === 'macos' || platform === 'windows') await topology;
-    else await expect(topology).rejects.toMatchObject({ code: 'capability_not_implemented' });
+    await auth.authorize('host:tab.setActiveTopology');
     if (platform === 'windows') {
       await expect(auth.authorize('host:speech.recognize')).rejects.toMatchObject({ code: 'capability_not_implemented' });
       await expect(auth.authorize('host:tts.speak')).rejects.toMatchObject({ code: 'capability_not_implemented' });

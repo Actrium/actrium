@@ -56,17 +56,19 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
   ), 'utf8'));
   for (const [platform, name] of [
     ['macos', 'keel-host'], ['windows', 'keel-windows-host'],
-    ['android', 'keel-android-host'], ['ios', 'keel-ios-host'],
+    ['android', 'keel-host'], ['ios', 'keel-ios-host'],
   ]) {
     const manifest = JSON.parse(readFileSync(new URL(
       `../../../../crates/loran-platform/verifier/v1/${name}.json`, import.meta.url,
     ), 'utf8'));
     const args = platform === 'macos' ? [] : [`--${platform}`];
     const catalog = JSON.parse(execFileSync('node', [generator, ...args], { encoding: 'utf8' }));
+    expect(catalog.capabilities['host:tab.setActiveTopology']).toBe(true);
     expect(manifest).toEqual({ workload_profile: 'keel.guest/1', catalog });
     const digest = hash('actrium/host-catalog/1', [manifest.workload_profile, catalog]);
     const rule = rules.host_catalogs.find((entry: { catalog_digest: string }) => entry.catalog_digest === digest);
     expect(rule).toBeDefined();
+    expect(rule.capability_classes['host:tab.setActiveTopology']).toBe('NO_EGRESS');
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
     for (const [method, available] of Object.entries(catalog.capabilities)) {
       expect(rule.capability_classes[method] === 'UNIMPLEMENTED_HOST_CAPABILITY').toBe(!available);

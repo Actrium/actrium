@@ -98,7 +98,6 @@ const policies = {
     implemented: true,
   },
   'host:tab.setActiveTopology': {
-    platforms: ['macos', 'windows'],
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: false,
