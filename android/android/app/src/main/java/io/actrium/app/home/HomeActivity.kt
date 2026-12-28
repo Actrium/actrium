@@ -5,7 +5,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -1061,7 +1064,7 @@ class HomeActivity : AppCompatActivity() {
             return
         }
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
-            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = bytes?.let(::decodeCard)
             if (bitmap != null) {
                 GuestTabStore.setSnapshot(tabId, bitmap)
             } else {
@@ -1077,7 +1080,7 @@ class HomeActivity : AppCompatActivity() {
      *  leaving the screen, so the capture never delays the incoming page. */
     private fun captureGuestCard(tabId: String) {
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
-            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = bytes?.let(::decodeCard)
             if (bitmap != null) {
                 GuestTabStore.setSnapshot(tabId, bitmap)
             } else {
@@ -1085,6 +1088,17 @@ class HomeActivity : AppCompatActivity() {
             }
         }
     }
+
+    /** Decodes a renderer capture straight into the card's bitmap format.
+     *  A card is opaque page content, so RGB_565 halves what every tab holds
+     *  in memory compared with the decoder's ARGB default. */
+    private fun decodeCard(bytes: ByteArray): Bitmap? =
+        BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+        )
 
     /** The WebView renders in this process, so PixelCopy captures it directly
      *  (unlike the renderer's embedded surface). A software-Canvas draw can
@@ -1122,20 +1136,23 @@ class HomeActivity : AppCompatActivity() {
         currentWebTabId?.let { tabId -> captureWebSnapshot(tabId) {} }
     }
 
-    /** Downscales a web capture to the width the overview card draws at. The
-     *  card is a few hundred pixels wide, so a full-screen bitmap would only
-     *  sit in memory once per web tab. */
+    /** Turns a web capture into the bitmap the overview card draws: scaled to
+     *  the card width and RGB_565, since a page snapshot is opaque. The card
+     *  is a few hundred pixels wide, so keeping a full-screen ARGB bitmap per
+     *  web tab would only cost memory. */
     private fun cardThumbnail(bitmap: Bitmap): Bitmap {
         val scale = minOf(1f, SNAPSHOT_MAX_WIDTH.toFloat() / bitmap.width)
-        if (scale >= 1f) return bitmap
-        val scaled = Bitmap.createScaledBitmap(
+        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val card = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+        Canvas(card).drawBitmap(
             bitmap,
-            (bitmap.width * scale).toInt().coerceAtLeast(1),
-            (bitmap.height * scale).toInt().coerceAtLeast(1),
-            true,
+            Rect(0, 0, bitmap.width, bitmap.height),
+            Rect(0, 0, width, height),
+            Paint(Paint.FILTER_BITMAP_FLAG),
         )
-        if (scaled !== bitmap) bitmap.recycle()
-        return scaled
+        bitmap.recycle()
+        return card
     }
 
     private fun configureWebView() {
