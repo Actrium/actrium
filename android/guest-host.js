@@ -437,6 +437,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   if (initialGuestPropsRef.current === null) {
     initialGuestPropsRef.current = {
       platformOS: Platform.OS,
+      guestRowRendering: true,
       ...(colorScheme ? { colorScheme } : {}),
     };
   }

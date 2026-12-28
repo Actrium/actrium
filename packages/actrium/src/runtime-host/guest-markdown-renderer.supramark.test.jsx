@@ -541,9 +541,14 @@ test('macOS still clears on primary mouse down and ignores a secondary click', a
   expect(clearSelection).toHaveBeenCalledTimes(1);
 });
 
-describe('desktop diagram viewport', () => {
+describe('scroll viewport', () => {
   let frame;
   const requestFrame = globalThis.requestAnimationFrame;
+  async function subscribe(viewport, listener) {
+    let detach;
+    await act(async () => { detach = viewport.subscribe(listener); });
+    return detach;
+  }
   function flushFrame() {
     const next = frame;
     frame = undefined;
@@ -561,7 +566,7 @@ describe('desktop diagram viewport', () => {
     globalThis.requestAnimationFrame = requestFrame;
   });
 
-  for (const [os, Markdown] of [['macos', Supramark], ['windows', WindowsSupramark]]) {
+  for (const [os, Markdown] of [['macos', Supramark], ['windows', WindowsSupramark], ['ios', Supramark], ['android', Supramark]]) {
     test(`${os} publishes document-relative ranges after positioning and tracks reflow without measuring on scroll`, async () => {
       Platform.OS = os;
       const inner = {};
@@ -588,7 +593,7 @@ describe('desktop diagram viewport', () => {
       const received = mock();
       const viewport = renderer.root.findByType(Renderer).props.viewport;
       expect(viewport).toBeDefined();
-      const unsubscribe = viewport.subscribe(received);
+      const unsubscribe = await subscribe(viewport, received);
       props.onLayout({ nativeEvent: { layout: { height: 500 } } });
       flushFrame();
       expect(received).not.toHaveBeenCalled();
@@ -637,7 +642,7 @@ describe('desktop diagram viewport', () => {
     const list = () => renderer.root.findByType('flat-list').props;
     list().onLayout({ nativeEvent: { layout: { height: 400 } } });
     const ranges = mock();
-    const stop = viewport.subscribe(ranges);
+    const stop = await subscribe(viewport, ranges);
     flushFrame();
     await update('prefix with a closed diagram');
     expect(renderer.root.findByType(Renderer)).toBe(document);
@@ -652,13 +657,136 @@ describe('desktop diagram viewport', () => {
     stop();
     await update('prefix with a closed diagram and another fence', 'complete');
     const second = mock();
-    const detach = viewport.subscribe(second);
+    const detach = await subscribe(viewport, second);
     expect(second).not.toHaveBeenCalled();
     flushFrame();
     detach();
     pending.at(-1).done(0, 100);
     expect(second).not.toHaveBeenCalled();
     expect(document.props.sourceState).toBe('complete');
+  });
+
+  async function movingList() {
+    Platform.OS = 'macos';
+    const measureLayout = mock((_, done) => done(0, 100, 800, 2000));
+    const onScroll = mock();
+    await act(async () => {
+      renderer = create(
+        <GuestFlatList rowIds={['a']} onScroll={onScroll}>
+          <Supramark markdown="diagram" sourceState="complete" />
+        </GuestFlatList>,
+        { createNodeMock: node => node.type === 'flat-list' ? { getInnerViewRef: () => ({}) } : { measureLayout } }
+      );
+    });
+    const viewport = renderer.root.findByType(Renderer).props.viewport;
+    const list = renderer.root.findByType('flat-list').props;
+    list.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    const scroll = y => list.onScroll({ nativeEvent: {
+      contentOffset: { y }, layoutMeasurement: { height: 500 },
+    } });
+    return { measureLayout, onScroll, viewport, list, scroll };
+  }
+
+  test('only opt in to macOS retention once the list actually has deferred content', async () => {
+    const { viewport } = await movingList();
+    const list = () => renderer.root.findByType('flat-list').props;
+    expect(list().retainedRowLimit).toBe(0);
+    expect(list().unmeasuredRowLimit).toBeUndefined();
+    const stop = await subscribe(viewport, mock());
+    flushFrame();
+    expect(list().retainedRowLimit).toBe(4);
+    expect(list().unmeasuredRowLimit).toBe(2);
+    stop();
+    // A displayed SVG unsubscribes. Retain the row for the return trip.
+    expect(list().retainedRowLimit).toBe(4);
+  });
+
+  test('macOS keeps dispatching scroll events but only publishes the latest diagram range after a fling', async () => {
+    const { measureLayout, onScroll, viewport, list, scroll } = await movingList();
+    const received = mock();
+    const stop = await subscribe(viewport, received);
+    flushFrame();
+    scroll(5);
+    expect(received).toHaveBeenLastCalledWith({ top: -95, bottom: 405 });
+    received.mockClear();
+    scroll(310);
+    scroll(780);
+    scroll(370);
+    list.onRowLayout('a', { y: 150 });
+    flushFrame();
+    expect(onScroll).toHaveBeenCalledTimes(4);
+    expect(received).not.toHaveBeenCalled();
+    expect(measureLayout).toHaveBeenCalledTimes(1);
+    measureLayout.mockImplementation((_, done) => done(0, 150, 800, 2000));
+    await Bun.sleep(150);
+    flushFrame();
+    expect(received.mock.calls).toEqual([[{ top: 220, bottom: 720 }]]);
+    stop();
+  });
+
+  test('macOS delays charts arriving mid-fling and discards work for retired rows', async () => {
+    const { measureLayout, viewport, scroll } = await movingList();
+    scroll(1);
+    scroll(500);
+    const old = mock();
+    const stop = await subscribe(viewport, old);
+    flushFrame();
+    stop();
+    const live = mock();
+    const done = await subscribe(viewport, live);
+    scroll(900);
+    expect(measureLayout).not.toHaveBeenCalled();
+    await Bun.sleep(150);
+    flushFrame();
+    expect(old).not.toHaveBeenCalled();
+    expect(live.mock.calls).toEqual([[{ top: 800, bottom: 1300 }]]);
+    done();
+  });
+
+  test('macOS coalesces layout already queued when the direction changes', async () => {
+    const { measureLayout, viewport, scroll } = await movingList();
+    const received = mock();
+    const stop = await subscribe(viewport, received);
+    scroll(5);
+    scroll(500);
+    flushFrame();
+    expect(measureLayout).not.toHaveBeenCalled();
+    await Bun.sleep(45);
+    scroll(200);
+    await Bun.sleep(50);
+    flushFrame();
+    expect(received).not.toHaveBeenCalled();
+    await Bun.sleep(110);
+    flushFrame();
+    expect(received.mock.calls).toEqual([[{ top: 100, bottom: 600 }]]);
+    stop();
+  });
+
+  test('macOS cancels a pending chart refresh on unmount', async () => {
+    const { measureLayout, viewport, scroll } = await movingList();
+    const stop = await subscribe(viewport, mock());
+    flushFrame();
+    scroll(0);
+    scroll(800);
+    await act(async () => { renderer.unmount(); });
+    await Bun.sleep(150);
+    flushFrame();
+    expect(measureLayout).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  test('discrete moves and slow scrolling do not queue a delayed redraw', async () => {
+    const { viewport, scroll } = await movingList();
+    const received = mock();
+    const stop = await subscribe(viewport, received);
+    flushFrame();
+    received.mockClear();
+    scroll(900);
+    scroll(908);
+    scroll(917);
+    expect(received).toHaveBeenCalledTimes(3);
+    expect(received).toHaveBeenLastCalledWith({ top: 817, bottom: 1317 });
+    stop();
   });
 
   test('a missing scroll content ref falls back to eager rendering', async () => {
@@ -680,10 +808,10 @@ describe('desktop diagram viewport', () => {
     unsubscribe();
   });
 
-  test.each(['ios', 'android'])('%s preserves eager rendering even with the new renderer', async os => {
+  test.each(['ios', 'android'])('%s keeps static content outside a scroll view independent', async os => {
     Platform.OS = os;
     await act(async () => {
-      renderer = create(<GuestFlatList rowIds={['a']}><Supramark markdown="diagram" /></GuestFlatList>);
+      renderer = create(<Supramark markdown="diagram" />);
     });
     expect(renderer.root.findByType(Renderer).props.viewport).toBeUndefined();
   });

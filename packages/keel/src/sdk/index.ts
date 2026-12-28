@@ -42,6 +42,7 @@ export type {
   FlatListProps,
   FlatListRowsProps,
   GuestComponent,
+  GuestFlatListProps,
   ImageBackgroundProps,
   ImageProps,
   ImageSource,

@@ -843,6 +843,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         containerHeight,
         containerWidth,
         platformOS: Platform.OS,
+        guestRowRendering: Platform.OS === 'macos' || Platform.OS === 'ios',
         ...guestInsetsConfig(safeAreaRef.current),
         ...guestColorSchemeConfig(colorSchemeRef.current),
       });

@@ -14,6 +14,7 @@ import * as ReactJSXRuntime from 'react/jsx-runtime';
 import type { TextInputProps } from '../../sdk';
 import type { ReviewedUnknown } from '../../shared';
 import type { TextInputEdit, TextInputSyncProps } from '../../shared/text-input';
+import { GuestRowList } from './list-rows';
 
 const GuestTextInput = React.forwardRef<unknown, Omit<TextInputProps, 'ref'>>((props, ref) => {
   const { onChange, onChangeText } = props;
@@ -38,16 +39,25 @@ const GuestTextInput = React.forwardRef<unknown, Omit<TextInputProps, 'ref'>>((p
 });
 
 // Keep the public virtual tag and add synchronization inside the Guest runtime.
-function elementType(type: React.ElementType | string): React.ElementType {
+function elementType(type: React.ElementType | string, props: ReviewedUnknown): React.ElementType {
+  if (
+    type === 'FlatList' &&
+    props &&
+    typeof props === 'object' &&
+    'renderInGuest' in props &&
+    props.renderInGuest === true
+  )
+    return GuestRowList;
+
   return type === 'TextInput' ? GuestTextInput : (type as React.ElementType);
 }
 
 const guestJSXRuntime = {
   ...ReactJSXRuntime,
   jsx: (type: React.ElementType | string, props: ReviewedUnknown, key?: React.Key) =>
-    ReactJSXRuntime.jsx(elementType(type), props, key),
+    ReactJSXRuntime.jsx(elementType(type, props), props, key),
   jsxs: (type: React.ElementType | string, props: ReviewedUnknown, key?: React.Key) =>
-    ReactJSXRuntime.jsxs(elementType(type), props, key),
+    ReactJSXRuntime.jsxs(elementType(type, props), props, key),
 };
 
 // Mark React as loaded (using real React, not shim)
@@ -61,7 +71,7 @@ const guestJSXRuntime = {
     type: React.ElementType,
     props?: React.Attributes | null,
     ...children: React.ReactNode[]
-  ) => React.createElement(elementType(type), props, ...children),
+  ) => React.createElement(elementType(type, props), props, ...children),
 };
 (globalThis as Record<string, unknown>).ReactJSXRuntime = guestJSXRuntime;
 (globalThis as Record<string, unknown>).ReactJSXDevRuntime = guestJSXRuntime;

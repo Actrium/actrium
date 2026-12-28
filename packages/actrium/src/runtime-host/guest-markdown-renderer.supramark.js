@@ -3,7 +3,7 @@ import React, { useCallback, useContext, useLayoutEffect, useMemo } from 'react'
 import { I18nManager, Platform, ScrollView, Text, View } from 'react-native';
 import { DiagramError } from './guest-diagram-error';
 import * as SupramarkRN from '@goaskaway/supramark-rn';
-import { DiagramViewportContext } from './diagram-viewport';
+import { ScrollViewportContext } from './scroll-viewport';
 import { createIndependentMessageScheduler } from './markdown-parse-scheduler.mjs';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext, useCopyCode } from './DocumentSelectionSurface';
@@ -140,7 +140,7 @@ function MarkdownDocument({
   const styles = useMemo(() => (
     paddingHorizontal === undefined ? undefined : { root: { paddingHorizontal } }
   ), [paddingHorizontal]);
-  const scroll = useContext(DiagramViewportContext);
+  const scroll = useContext(ScrollViewportContext);
   const deferred = scroll && typeof SupramarkRN.createSupramarkViewport === 'function';
   const Renderer = deferred ? ViewportDocument : SupramarkRN.Supramark;
   return <Renderer {...(deferred ? { scroll } : {})} markdown={markdown} sourceState={sourceState}

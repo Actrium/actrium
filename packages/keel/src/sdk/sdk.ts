@@ -444,7 +444,7 @@ function asGenericComponent<C>(tag: string): C {
 /** Data lists retain element inference; Guest row lists supply mounted children. */
 export type FlatListComponent = {
   (props: FlatListRowsProps): null;
-  <T>(props: FlatListProps<T>): null;
+  <T>(props: FlatListProps<T> | GuestFlatListProps<T>): null;
 };
 
 /**
@@ -676,6 +676,7 @@ export interface TouchableOpacityProps extends BaseProps {
  * FlatList Component Props
  */
 export interface FlatListProps<T = unknown> extends ScrollContainerProps {
+  renderInGuest?: false;
   data: T[];
   renderItem: (info: { item: T; index: number }) => ReactNode;
   keyExtractor?: (item: T, index: number) => string;
@@ -697,6 +698,19 @@ export interface FlatListProps<T = unknown> extends ScrollContainerProps {
     offset: number;
     index: number;
   };
+}
+
+/**
+ * An on-demand vertical list. Data, renderItem and keyExtractor stay in the Guest.
+ * The Host chooses the viewport. Pinned keys preserve state outside that viewport.
+ */
+export interface GuestFlatListProps<T>
+  extends Omit<FlatListRowsProps, 'rowIds' | 'renderedRowIds' | 'onRenderRows' | 'children'> {
+  renderInGuest: true;
+  data: readonly T[];
+  keyExtractor: (item: T, index: number) => string;
+  renderItem: (info: { item: T; index: number }) => Extract<ReactNode, { type: ReviewedUnknown }>;
+  pinnedRowIds?: readonly string[];
 }
 
 /** A vertical list whose rows are rendered by the Guest reconciler on demand. */

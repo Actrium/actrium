@@ -35,6 +35,7 @@ test.each([
   ['android', false],
   ['ios', false],
   ['macos', true],
+  ['windows', false],
 ])('forwards virtualization props with nativeEndFollowing=%s on %s', async (os, expected) => {
   platformOS = os;
   testGlobals.IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,7 +50,9 @@ test.each([
   });
 
   const [props, forwardedRef] = forwardRefSpy.mock.calls[0]!;
-  expect(props).toMatchObject({ data, renderItem, testID: 'messages', nativeEndFollowing: expected });
+  expect(props).toMatchObject({ data, renderItem, testID: 'messages', nativeEndFollowing: expected, windowedRows: os !== 'windows' });
+  expect(props.retainedRowLimit).toBe(0);
+  expect(props.unmeasuredRowLimit).toBeUndefined();
   expect(forwardedRef).toBe(ref);
   act(() => renderer?.unmount());
 });

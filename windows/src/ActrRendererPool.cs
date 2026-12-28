@@ -127,6 +127,7 @@ internal sealed class ActrRendererProcess
     private readonly Stream outgoing;
     private readonly Stream incoming;
     private readonly SemaphoreSlim writer = new(1, 1);
+    private bool sentFirstFrame;
     private readonly CancellationTokenSource lifetime = new();
     private readonly TaskCompletionSource<string> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
@@ -210,8 +211,12 @@ internal sealed class ActrRendererProcess
             cancellation.ThrowIfCancellationRequested();
             using var stalled = new CancellationTokenSource();
             using var registration = stalled.Token.Register(() => Stop("The renderer pipe stopped accepting data."));
+            // RNW initializes its compositor before reading the first Guest frame.
+            // Allow the startup deadline there, then enforce the normal stall limit.
+            var timeout = TimeSpan.FromSeconds(sentFirstFrame ? 5 : 30);
             await ActrRendererProtocol.WriteFrameAsync(outgoing, data, lifetime.Token,
-                () => stalled.CancelAfter(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+                () => stalled.CancelAfter(timeout)).ConfigureAwait(false);
+            sentFirstFrame = true;
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException)
         {

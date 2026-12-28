@@ -197,3 +197,16 @@ export function RefPropIsTyped() {
     />
   );
 }
+
+export function GuestRenderedRows() {
+  return (
+    <FlatList
+      renderInGuest
+      data={[{ id: 'a', value: 1 }] as const}
+      pinnedRowIds={['a']}
+      initialScrollPosition="end"
+      keyExtractor={item => item.id}
+      renderItem={({ item }) => <Text>{item.value.toFixed(2)}</Text>}
+    />
+  );
+}
