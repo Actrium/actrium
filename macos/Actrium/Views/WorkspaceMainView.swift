@@ -1931,7 +1931,17 @@ private struct TabGridView: View {
                             isDraggingActive = true
                             draggingTabId = tab.id
                             dragSourceSlotIndexFixed = tabSlotPositions[tab.id]
-                            return NSItemProvider(object: tab.id.uuidString as NSString)
+                            let startedTabId = tab.id
+                            return DragTrackingItemProvider(object: tab.id.uuidString as NSString) {
+                                // Only clear if this drag session is still active and not mid-swap.
+                                guard draggingTabId == startedTabId, swappingTabId == nil else { return }
+                                isDraggingActive = false
+                                draggingTabId = nil
+                                dragSourceSlotIndexFixed = nil
+                                dropTargetSlotIndexFixed = nil
+                                dropTargetTabId = nil
+                                hoveringOverTabId = nil
+                            }
                         },
                         onClose: {
                             onCloseTab(tab.id)
@@ -2000,8 +2010,8 @@ private struct TabGridView: View {
                 SlotView(
                     cardWidth: cardWidth,
                     cardHeight: cardHeight,
-                    isDragSource: dragSourceSlotIndexFixed == slotIndex,
-                    isDropTarget: dropTargetSlotIndexFixed == slotIndex
+                    isDragSource: draggingTabId != nil && dragSourceSlotIndexFixed == slotIndex,
+                    isDropTarget: draggingTabId != nil && dropTargetSlotIndexFixed == slotIndex
                 )
                 .position(
                     x: positions[slotIndex].x + cardWidth / 2,
@@ -2018,6 +2028,34 @@ private struct TabGridView: View {
             draggingTabId: $draggingTabId,
             hoveringOverTabId: $hoveringOverTabId
         ))
+        .onChange(of: draggingTabId) { _, newValue in
+            if newValue == nil {
+                isDraggingActive = false
+                dragSourceSlotIndexFixed = nil
+                dropTargetSlotIndexFixed = nil
+                dropTargetTabId = nil
+                hoveringOverTabId = nil
+            }
+        }
+    }
+}
+
+/// Releases drag UI state when AppKit ends a drag session without invoking a
+/// SwiftUI DropDelegate (for example, cancelling with Escape or dropping
+/// outside the window).
+private final class DragTrackingItemProvider: NSItemProvider {
+    private let onEnd: () -> Void
+
+    init(object: any NSItemProviderWriting, onEnd: @escaping () -> Void) {
+        self.onEnd = onEnd
+        super.init(object: object)
+    }
+
+    deinit {
+        let callback = onEnd
+        DispatchQueue.main.async {
+            callback()
+        }
     }
 }
 
