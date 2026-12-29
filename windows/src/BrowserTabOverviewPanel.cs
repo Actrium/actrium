@@ -44,7 +44,6 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     {
         AutoScaleMode = AutoScaleMode.Dpi;
         Dock = DockStyle.Fill;
-        Visible = false;
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer
@@ -71,6 +70,10 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         Controls.Add(searchBox);
         ApplySearchBoxTheme();
         PositionSearchBox();
+
+        // Hide only after child controls are initialized so OnVisibleChanged
+        // never observes a null searchBox.
+        Visible = false;
     }
 
     /// <summary>Applies the palette; metrics re-scale from DeviceDpi at layout time.</summary>
@@ -103,8 +106,14 @@ internal sealed class BrowserTabOverviewPanel : UserControl
 
     private int Dpi => DeviceDpi;
 
+    /// <summary>Reserved header band above the scrollable card grid for the search capsule.</summary>
+    private int SearchHeaderHeight => BrowserTheme.Metrics.Scale(46, Dpi);
+
     private int ContentHeight =>
         BrowserTabOverviewPolicy.ContentHeight(ClientSize.Width, ClientSize.Height, CellCount, Dpi);
+
+    private int MaxScrollOffset =>
+        Math.Max(0, ContentHeight - Math.Max(0, ClientSize.Height - SearchHeaderHeight));
 
     private void ApplyFilter()
     {
@@ -132,8 +141,8 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     private void ApplySearchBoxTheme()
     {
         searchBox.Font = BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, 10f, DeviceDpi);
-        searchBox.BackColor = theme.Surface;
-        searchBox.ForeColor = theme.TextPrimary;
+        searchBox.BackColor = theme.InputBackground;
+        searchBox.ForeColor = theme.InputForeground;
     }
 
     private void PositionSearchBox()
@@ -204,6 +213,14 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         var titleBarSpan = BrowserTabOverviewPolicy.TitleBarHeight(Dpi)
             + BrowserTabOverviewPolicy.TitleBarGap(Dpi);
 
+        var gridClip = new Rectangle(
+            0,
+            SearchHeaderHeight,
+            ClientSize.Width,
+            Math.Max(0, ClientSize.Height - SearchHeaderHeight));
+        var paintState = args.Graphics.Save();
+        args.Graphics.SetClip(gridClip, CombineMode.Intersect);
+
         for (var cellIndex = 0; cellIndex < cardRects.Count; cellIndex++)
         {
             var cellBounds = GetCellBounds(cellIndex);
@@ -214,7 +231,8 @@ internal sealed class BrowserTabOverviewPanel : UserControl
                 cellBounds.Top - titleBarSpan,
                 cellBounds.Right,
                 cellBounds.Bottom);
-            if (union.Bottom < args.ClipRectangle.Top || union.Top > args.ClipRectangle.Bottom)
+            if (union.Bottom < Math.Max(args.ClipRectangle.Top, gridClip.Top)
+                || union.Top > args.ClipRectangle.Bottom)
             {
                 continue;
             }
@@ -229,6 +247,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             }
         }
 
+        args.Graphics.Restore(paintState);
         DrawSearchCapsule(args.Graphics);
     }
 
@@ -239,7 +258,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
 
         var radius = searchCapsuleBounds.Height / 2;
         using var path = RoundedPath(searchCapsuleBounds, radius);
-        using (var fill = new SolidBrush(theme.Surface))
+        using (var fill = new SolidBrush(theme.InputBackground))
         {
             graphics.FillPath(fill, path);
         }
@@ -260,7 +279,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         var iconX = searchCapsuleBounds.Left + BrowserTheme.Metrics.Scale(11, Dpi);
         var iconY = searchCapsuleBounds.Top + ((searchCapsuleBounds.Height - iconSize) / 2);
         var circleSize = iconSize * 0.72f;
-        using var iconPen = new Pen(theme.TextSecondary, Math.Max(1.2f, BrowserTheme.Metrics.Scale(1, Dpi)))
+        using var iconPen = new Pen(theme.BarForegroundMuted, Math.Max(1.2f, BrowserTheme.Metrics.Scale(1, Dpi)))
         {
             StartCap = LineCap.Round,
             EndCap = LineCap.Round,
@@ -459,11 +478,11 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         return path;
     }
 
-    /// <summary>Cell rectangle in client coordinates (grid rect minus scroll).</summary>
+    /// <summary>Cell rectangle in client coordinates (header offset + grid rect minus scroll).</summary>
     private Rectangle GetCellBounds(int cellIndex)
     {
         var gridBounds = cardRects[cellIndex];
-        return gridBounds with { Y = gridBounds.Y - scrollOffset };
+        return gridBounds with { Y = SearchHeaderHeight + gridBounds.Y - scrollOffset };
     }
 
     /// <summary>Close button square in the floating title bar, left-aligned.</summary>
@@ -500,6 +519,11 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         if (searchCapsuleBounds.Contains(args.Location))
         {
             searchBox.Focus();
+            return;
+        }
+
+        if (args.Location.Y < SearchHeaderHeight)
+        {
             return;
         }
 
@@ -549,7 +573,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         var nextOffset = Math.Clamp(
             scrollOffset - (Math.Sign(args.Delta) * scrollStep),
             0,
-            Math.Max(0, ContentHeight - ClientSize.Height));
+            MaxScrollOffset);
         if (nextOffset != scrollOffset)
         {
             scrollOffset = nextOffset;
@@ -567,7 +591,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     {
         PositionSearchBox();
         cardRects = BrowserTabOverviewPolicy.CardRects(ClientSize.Width, ClientSize.Height, CellCount, Dpi);
-        scrollOffset = Math.Clamp(scrollOffset, 0, Math.Max(0, ContentHeight - ClientSize.Height));
+        scrollOffset = Math.Clamp(scrollOffset, 0, MaxScrollOffset);
     }
 }
 
