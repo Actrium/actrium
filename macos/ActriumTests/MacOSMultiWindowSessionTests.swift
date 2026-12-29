@@ -376,11 +376,15 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
 
         // The monitor body consumes an eligible Command-T (returns nil) and adds one tab,
         // and passes unrelated events through untouched.
+        // Exercise the closure that is actually registered with NSEvent, not just the
+        // helper behind it: a closure that returned the event would double-fire ⌘T
+        // once the File menu key equivalent works.
+        let registered = appDelegate.shortcutMonitorHandler
         let cmdT = try commandKeyEvent("t", window: controller.window)
-        XCTAssertNil(appDelegate.handleShortcutEvent(cmdT))
+        XCTAssertNil(registered(cmdT))
         XCTAssertEqual(controller.viewModel.tabs.count, 2)
         let cmdR = try commandKeyEvent("r", window: controller.window)
-        XCTAssertTrue(appDelegate.handleShortcutEvent(cmdR) === cmdR)
+        XCTAssertTrue(registered(cmdR) === cmdR)
         XCTAssertEqual(controller.viewModel.tabs.count, 2)
 
         appDelegate.removeShortcutFallbackMonitor()

@@ -409,8 +409,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func installShortcutFallbackMonitor() {
         guard shortcutEventMonitor == nil else { return }
-        shortcutEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleShortcutEvent(event) ?? event
+        shortcutEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: .keyDown,
+            handler: shortcutMonitorHandler
+        )
+    }
+
+    /// The exact closure registered with the local monitor. `nil` consumes the
+    /// event; returning the event lets normal routing (and the menu) continue.
+    /// A deallocated delegate must not swallow keystrokes.
+    var shortcutMonitorHandler: (NSEvent) -> NSEvent? {
+        { [weak self] event in
+            guard let self else { return event }
+            return self.handleShortcutEvent(event)
         }
     }
 
