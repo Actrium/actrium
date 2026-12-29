@@ -70,6 +70,7 @@ struct WorkspaceMainView: View {
 
     // Viewport size from WorkspaceMainViewport (via Environment)
     @Environment(\.viewportSize) private var viewportSize
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var isACTRDropTarget: Bool = false
     @State private var showingBookmarkSheet: Bool = false
@@ -139,6 +140,7 @@ struct WorkspaceMainView: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         // viewportSize comes from Environment (set by WorkspaceMainViewport)
         let _ = {
             NSLog("📐 [VIEWPORT] viewportSize=%.1fx%.1f, mode=%@",
@@ -748,6 +750,9 @@ struct WorkspaceMainView: View {
             invalidateNativeTabSnapshots()
         }
         .onReceive(bookmarkVM.$bookmarks.dropFirst()) { _ in
+            invalidateNativeTabSnapshots()
+        }
+        .onChange(of: colorScheme) { _, _ in
             invalidateNativeTabSnapshots()
         }
         // shouldAutoFocusAddressBar Move processing to AddressBarContainer It's... onAppear Medium
