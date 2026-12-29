@@ -317,7 +317,7 @@ test('an independent macOS renderer can discover an application without a Verifi
   expect(node(service)).toBe(yellow);
   expect(texts()).not.toContain('Remote application check');
   await tap('inspect-app');
-  expect(texts()).toContain('No verifier is configured to check permissions for this application.');
+  expect(texts()).toContain("Privacy checks aren't turned on for this app.");
   await tap('edge-a-b');
   expect(texts()).toContain('Attach');
   expect(queryCount).toBe(1);
@@ -405,7 +405,7 @@ test('expiry retracts color and closes open node details', async () => {
   expect(texts()).not.toContain('Actr details');
   expect(node(front)).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('Verification check expired. Refresh to check again.');
+  expect(texts()).toContain('This check is out of date. Refresh to check again.');
 });
 
 test('each node expires at its own signed deadline without another request', async () => {
@@ -435,9 +435,9 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   await tap('node-' + front);
   expect(texts()).not.toContain('Show evidence');
   await press('Raw JSON');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can go online and talk to other websites');
   expect(texts()).toContain('net.https');
-  expect(texts()).toContain('You do not have permission to view detailed runtime evidence.');
+  expect(texts()).toContain("You don't have access to view the full technical details.");
   expect(texts().some(text => text.includes(`"actrId": "${front}"`))).toBe(true);
 });
 
@@ -457,7 +457,7 @@ test('a Service change invalidates colors and details and requests a fresh graph
   expect(texts()).not.toContain('Actr details');
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('The service connection changed. Refresh the graph.');
+  expect(texts()).toContain('Connection changed. Refresh to see the latest status.');
 });
 
 test('distinguishes Controlled from Precheck Controlled and explains missing Host evidence', async () => {
@@ -490,9 +490,9 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   expect(node(service)).toBe(deep);
   expect(appColor()).toBe(light);
   await tap('node-' + front);
-  expect(texts()).toContain('Declared permissions passed precheck; host runtime was not independently verified.');
+  expect(texts()).toContain("Doesn't ask to send data out, though the machine running it wasn't double-checked.");
   await tap('node-' + service);
-  expect(texts()).toContain('No data egress permissions were identified under the current policy.');
+  expect(texts()).toContain('Keeps your data inside this app.');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
@@ -539,7 +539,7 @@ test('renders a complete local precheck while the Verifier leaves membership unc
   expect(texts().some(text => text.includes('"coveredPackages": 2'))).toBe(false);
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('The service connection changed. Refresh the graph.');
+  expect(texts()).toContain('Connection changed. Refresh to see the latest status.');
 });
 
 function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]): AssuranceReview {
@@ -662,7 +662,7 @@ test('a red transitive node colors the application and links to its signed findi
   expect(texts().some(text => text.includes('"coveredPackages": 3') && text.includes('"totalPackages": 3')
     && text.includes('"currentConclusions": 3') && text.includes('"totalInstances": 3'))).toBe(true);
   await tap('node-worker-one');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can go online and talk to other websites');
   expect(texts()).toContain('net.https');
 });
 
@@ -718,7 +718,7 @@ test('two instances of the same package have distinct IDs and either can color t
     && text.includes('"currentConclusions": 4') && text.includes('"totalInstances": 4'))).toBe(true);
   await tap('node-worker-two');
   expect(texts()).not.toContain('worker-two');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can go online and talk to other websites');
   expect(texts()).toContain('net.https');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"actrId": "worker-two"'))).toBe(true);
@@ -755,7 +755,7 @@ test('precheck and connection have independent colors and inspectable targets', 
   expect(texts()).toContain('Attach');
   await tap('edge-b-c');
   expect(texts()).toContain('b → c');
-  expect(texts()).toContain('Declared by the Application Profile. No live connection has been confirmed.');
+  expect(texts()).toContain('Shown in the app setup. No live connection right now.');
   await tap('node-worker-one');
   expect(texts()).not.toContain('worker-one');
   await press('Raw JSON');
@@ -835,7 +835,7 @@ test('discovery progress and lookup failure never imply an RPC error', async () 
   await press('First app');
   expect(node('missing-a')).toBe(yellow);
   await tap('node-missing-a');
-  expect(texts()).toContain('Discovering instances…');
+  expect(texts()).toContain('Looking for running parts…');
   await act(async () => finish());
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
@@ -855,7 +855,7 @@ test('a missing Verifier does not imply that a channel was authenticated', async
   await press('First app');
   expect(appColor()).toBe(yellow);
   await tap('inspect-app');
-  expect(texts()).toContain('No verifier is configured to check permissions for this application.');
+  expect(texts()).toContain("Privacy checks aren't turned on for this app.");
   await tap('edge-a-b');
   expect(texts()).not.toContain('Authenticated channel');
 });
@@ -909,7 +909,7 @@ test('signed unknown findings keep their reason and cannot mask an uncontrolled 
   expect(node(front)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('Requests a permission with unknown privacy impact');
+  expect(texts()).toContain("Wants an unfamiliar permission, so we can't tell if it's private");
   expect(texts()).not.toContain('Application membership is not confirmed remotely; status above is summarized from verified components.');
   await press('Close');
   risk = true;
@@ -927,7 +927,7 @@ test('an unsupported bridge status cannot produce a controlled summary', async (
   expect(node(front)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + front);
-  expect(texts()).toContain('Verification signature could not be validated.');
+  expect(texts()).toContain("This check result couldn't be trusted.");
 });
 
 test('native conclusions are yellow, while all verified nodes give a dark green summary', async () => {
@@ -943,7 +943,7 @@ test('native conclusions are yellow, while all verified nodes give a dark green 
   expect(node(service)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
-  expect(texts()).toContain('Runs as native code outside a verifiable sandbox.');
+  expect(texts()).toContain('Runs like a normal program on the device, without extra privacy isolation.');
   await press('Close');
   native = false;
   await press('Refresh');
@@ -1113,7 +1113,7 @@ test('the default renderer draws solid native borders for connected and declared
     expect(borderStyles.find((entry: { borderStyle?: string } | undefined) => entry?.borderStyle)).toMatchObject({ borderStyle: 'solid' });
   }
   await tap('edge-b-c');
-  expect(texts()).toContain('Declared by the Application Profile. No live connection has been confirmed.');
+  expect(texts()).toContain('Shown in the app setup. No live connection right now.');
 });
 
 test('Windows joins aligned strokes and draws one centered arrow per target', async () => {
@@ -1486,9 +1486,9 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('web-search-container');
   expect(texts()).toContain('afp-dev.askaway.chat/web-search-container@0.1.2');
-  expect(texts()).toContain('Does not meet the current privacy policy.');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
-  expect(texts()).toContain('• Can copy content to your system clipboard');
+  expect(texts()).toContain("Doesn't pass the privacy check.");
+  expect(texts()).toContain('• Can go online and talk to other websites');
+  expect(texts()).toContain('• Can copy things to your clipboard');
   expect(texts()).toContain('Raw JSON');
   for (const hidden of [
     'More info', 'Show evidence', 'Publisher', 'Package', 'Topology', 'Discovery',
@@ -1540,8 +1540,8 @@ test('an unsupported host permission as the sole finding explains the policy fai
   expect(appColor()).toBe(red);
   await tap('node-' + front);
   expect(texts()).toContain('Actr details');
-  expect(texts()).toContain('Does not meet the current privacy policy.');
-  expect(texts()).toContain('• Requests an unsupported host permission');
+  expect(texts()).toContain("Doesn't pass the privacy check.");
+  expect(texts()).toContain("• Wants a device feature that isn't supported");
   expect(texts()).toContain('service.tell');
   expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
 });
@@ -1574,7 +1574,7 @@ test('application overview hides package lookup rows and discovery error fields 
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
   expect(texts()).toContain('Unknown');
-  expect(texts()).toContain('Privacy guarantees could not be fully verified yet.');
+  expect(texts()).toContain("Couldn't verify whether your data stays private yet.");
   for (const hidden of [
     'a · Instances unchecked',
     'b · Instances unchecked',
@@ -1587,4 +1587,45 @@ test('application overview hides package lookup rows and discovery error fields 
   await press('Raw JSON');
   expect(texts().some(text => text.includes(`"discoveryError": "${discoveryFailure}"`))).toBe(true);
   expect(texts().some(text => text.includes('"a": "Instances unchecked"') && text.includes('"b": "Instances unchecked"'))).toBe(true);
+});
+
+test('confidential OCI findings render plain-language copy without raw scope digest pills while keeping the digest in Raw JSON', async () => {
+  const scopeCommitment = 'cc817f978fe4fdaeccd178945634f4eebd095d9b471d8af713cf560e1df3d50d';
+  await show(async scope => ({
+    source: scope,
+    reviewId: 'review-' + scope.discoveryId,
+    application: { status: 'CONTROLLED', validUntilMs: Date.now() + 30_000 },
+    rows: [
+      {
+        actrId: 'front-' + scope.sourceTabId,
+        status: 'CONTROLLED',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'front-digest',
+        findings: [],
+      },
+      {
+        actrId: 'service-' + scope.sourceTabId,
+        status: 'CONTROLLED',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'service-digest',
+        findings: [
+          { code: 'CONFIDENTIAL_RUNTIME_VERIFIED', result: 'CONTROLLED' },
+          { code: 'CONFIDENTIAL_RUNTIME_SCOPE', capabilityId: scopeCommitment, result: 'CONTROLLED' },
+          { code: 'CONFIDENTIAL_OCI_EGRESS_CLOSED', result: 'CONTROLLED' },
+        ],
+      },
+    ],
+  }));
+  await press('First app');
+  await tap('node-' + service);
+  expect(texts()).toContain('Controlled');
+  expect(texts()).toContain('Keeps your data inside this app.');
+  expect(texts()).toContain('• Protected by locked-down, verified hardware.');
+  expect(texts()).toContain('• Runs on hardware set aside just for this app version.');
+  expect(texts()).toContain('• Cut off from the internet and cannot save data on the server.');
+  expect(texts()).not.toContain('CONFIDENTIAL_OCI_EGRESS_CLOSED');
+  expect(texts()).not.toContain(scopeCommitment);
+
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes(`"capabilityId": "${scopeCommitment}"`))).toBe(true);
 });

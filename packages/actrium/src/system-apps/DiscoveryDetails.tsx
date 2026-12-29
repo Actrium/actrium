@@ -150,6 +150,14 @@ function Verdict({
   );
 }
 
+const missingStateDescriptions: Record<string, string> = {
+  'Shared candidates · membership unconfirmed': "Found running parts, but we're not sure where they belong yet.",
+  'Discovering instances…': 'Looking for running parts…',
+  'No current managed binding': 'Not connected right now.',
+  'No instances discovered': 'Not running right now.',
+  'Instances unchecked': "Haven't checked if this is running yet.",
+};
+
 function nodeDiscoveryState(props: Props, item: DiscoveredPackage) {
   const instance = item.instances.find(i => i.id === (props.selection.kind === 'Node' ? props.selection.id : undefined));
   const source = instance?.connected ? 'Authenticated endpoint'
@@ -357,7 +365,7 @@ function PrimaryContents(props: Props) {
         <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
         <Field label="From" value={connection.frontId} />
         <Field label="To" value={connection.serviceId} />
-      </> : <Text style={styles.text}>Declared by the Application Profile. No live connection has been confirmed.</Text>}
+      </> : <Text style={styles.text}>Shown in the app setup. No live connection right now.</Text>}
     </>;
   }
   if (selection.kind === 'Candidate') {
@@ -366,7 +374,7 @@ function PrimaryContents(props: Props) {
     return <>
       <Verdict health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} />
       <Field label="Possible packages" value={shared.references.join(', ')} />
-      <Text style={styles.mutedNote}>The package reference for this candidate is unconfirmed.</Text>
+      <Text style={styles.mutedNote}>We're not sure which part of the app this belongs to yet.</Text>
     </>;
   }
 
@@ -375,7 +383,7 @@ function PrimaryContents(props: Props) {
   const { instance, missing } = nodeDiscoveryState(props, item);
   const health = instance && summary.instanceHealth.get(instance.id);
   return <>
-    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missing} />}
+    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missingStateDescriptions[missing] ?? missing} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
       (!row && health.status === 'UNKNOWN' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)}
       findings={row?.findings} />}
