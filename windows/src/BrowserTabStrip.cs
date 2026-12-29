@@ -804,11 +804,10 @@ internal sealed class BrowserTabStrip : Panel
             {
                 var visibleHeader = headerRect;
                 visibleHeader.Offset(-offset, 0);
-                // Clicking the chevron (left 22dp) toggles collapse; clicking the label/count opens the editor.
+                // Clicking the chevron (left 22dp) toggles collapse; right-clicking
+                // the group header background opens the group menu.
                 if (args.X <= visibleHeader.Left + Scale(22))
                     GroupToggleCollapseRequested?.Invoke(this, new BrowserTabGroupRequestedEventArgs(gid));
-                else
-                    OpenGroupEditor(gid);
             }
             return;
         }

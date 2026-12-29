@@ -1760,28 +1760,19 @@ struct MainWindowTabsView: View {
             .buttonStyle(.plain)
             .help(group.isCollapsed ? "Expand Group" : "Collapse Group")
 
-            // Unnamed groups show no label at all — the chevron (and the
-            // member count) identify the header. Renaming stays available
-            // through the header context menu.
+            // Group name and count are display-only; right-clicking the
+            // group header background opens the group menu.
             if !group.name.isEmpty {
-                Button {
-                    exitEditingMode()
-                    groupNameDraft = group.name
-                    editingGroupID = group.id
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(displayName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(displayName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
 
-                        Text("\(tabCount)")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(tabCount)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .help("Edit Tab Group")
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text("\(tabCount)")
                     .font(.system(size: 10, weight: .semibold))
@@ -1797,6 +1788,7 @@ struct MainWindowTabsView: View {
             height: 30,
             alignment: .leading
         )
+        .contentShape(Rectangle())
         // No chip fill of its own: the group wash already covers the header
         // area, and a second fill would composite into a darker patch.
         // The editor popover anchors to the whole header so it presents even
