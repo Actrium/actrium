@@ -106,7 +106,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbarInteraction = toolbarInteraction
         window.activeTabIDProvider = { [weak viewModel] in viewModel?.currentTabId }
         viewModel.onRequestWindowClose = { [weak self] in
-            self?.window?.performClose(nil)
+            guard let window = self?.window else { return }
+            if window.delegate?.windowShouldClose?(window) ?? true {
+                // Order the window off-screen and close directly instead of
+                // performClose(nil) so closing via ⌘W matches clicking the close
+                // button without performClick's highlight/flush delay or flashing
+                // white in dark mode while runtime views tear down.
+                window.orderOut(nil)
+                window.close()
+            }
         }
 
         configureWindow(window)
@@ -293,6 +301,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var onWindowClosed: ((MainWindowController) -> Void)?
 
     func windowWillClose(_ notification: Notification) {
+        window?.orderOut(nil)
         viewModel.releaseRuntimeForWindowClose()
         onWindowClosed?(self)
     }
