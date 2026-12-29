@@ -98,8 +98,8 @@ public struct GuestLocalStorageCall: Codable, Sendable {
             switch method {
             case "write", "edit": return action == operation.rawValue
             case "save": return ["write", "finish", "abort"].contains(action)
-            case "get": return ["get", "open"].contains(action)
-            default: return action == "remove"
+            case "get": return ["get", "open", "retain", "restore", "refresh"].contains(action)
+            default: return action == "remove" || action == "forget"
             }
         }
         guard key.utf8.count <= 1024 && (value?.utf8.count ?? 0) <= 64 * 1024,

@@ -72,6 +72,7 @@ internal sealed partial class MainForm
                 storage.RegisterPreview = windowsHost.FileReferences.RegisterStored;
 #if ACTRIUM_CORE_BINDINGS
                 storage.EditReference = windowsHost.EditReferenceAsync;
+                storage.Original = windowsHost.OriginalAsync;
 #endif
             }
             session = new ActrTabSession(presentation, package, address,

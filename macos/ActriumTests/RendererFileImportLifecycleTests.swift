@@ -656,6 +656,48 @@ struct RendererFileImportLifecycleTests {
         #expect(try broker.file(id, tabId: tab, reloadKey: 1) === updated)
     }
 
+    @Test func retainedOriginalRequiresItsOwnOriginAndCurrentGrant() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("hello".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let id = original.reference.fileId
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        let database = GuestLocalStorage(path: ":memory:")
+        func send(_ action: String, _ host: RendererFileImport, origin: String = "one",
+                  allowed: Bool = true) async throws -> GuestLocalStorageReply {
+            let storage = RendererLocalStorage(database: database)
+            storage.fileImport = host
+            storage.canAccessOriginal = { _, _ in allowed }
+            let manifest = #"{"hostModules":{"file-storage":{"rpc":["get","remove"]}}}"#
+            let config: [String: Any] = ["localStorageOrigin": origin, "reloadKey": 1,
+                                         "capabilityManifestJSON": manifest, "permissions": ["host:file-storage"]]
+            let raw = storage.prepare(tabId: tab, config: config)["localStorageDocumentId"] as? String
+            let document = try #require(UUID(uuidString: raw ?? ""))
+            let data = try JSONEncoder().encode(["action": action, "fileId": id.uuidString])
+            let call = GuestLocalStorageCall(id: UUID(), documentId: document,
+                                            operation: action == "forget" ? .fileRemove : .fileGet,
+                                            key: "", value: String(decoding: data, as: UTF8.self))
+            let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
+            let reply = try await storage.reply(to: json, tabId: tab)
+            return try JSONDecoder().decode(GuestLocalStorageReply.self, from: Data(try #require(reply).utf8))
+        }
+        #expect(try await send("retain", broker).error == nil)
+        broker.close(tabId: tab)
+        let reopened = RendererFileImport()
+        #expect(try await send("restore", reopened, origin: "two").error != nil)
+        #expect(try await send("restore", reopened, allowed: false).error != nil)
+        #expect(try await send("restore", reopened).value?.contains(id.uuidString) == true)
+        let file = try reopened.file(id, tabId: tab, reloadKey: 1)
+        #expect(try file.read(offset: 0, count: 5) == Data("hello".utf8))
+        #expect(try await send("forget", reopened).error == nil)
+        #expect(try await send("restore", reopened).error != nil)
+    }
+
     private func request(
         _ broker: RendererFileImport, tabId: UUID, reloadKey: Int, reference: Bool? = nil,
         source: GuestFileImportCall.Source = .photos, authorizedWindow: @escaping () -> NSWindow?

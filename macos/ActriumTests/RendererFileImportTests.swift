@@ -6,6 +6,23 @@ import Testing
 
 @MainActor
 struct RendererFileImportTests {
+    @Test func originalGrantSurvivesReopeningButRejectsReplacement() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("first".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let selected = try RendererLocalFile(url: url)
+        let grant = try selected.originalGrant()
+        let id = selected.reference.fileId
+        let restored = try RendererLocalFile.restore(grant, id: id)
+        #expect(restored.reference.fileId == id)
+        #expect(restored.version != selected.version)
+        #expect(try restored.read(offset: 0, count: 5) == Data("first".utf8))
+        try Data("other".utf8).write(to: url, options: .atomic)
+        #expect(throws: (any Error).self) { try RendererLocalFile.restore(grant, id: id) }
+        let copy = try RendererLocalFile(url: url, source: .storedCopy)
+        #expect(throws: (any Error).self) { try copy.originalGrant() }
+    }
+
     @Test func requiresBothTheFrontDeclarationAndPickerUsage() {
         let manifest = #"{"hostModules":{"file-import":{"rpc":["pick"]}}}"#
         let capability = GuestFileImportCall.capability

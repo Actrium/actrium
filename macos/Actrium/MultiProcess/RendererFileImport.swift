@@ -422,6 +422,26 @@ final class RendererFileImport {
         }
     }
 
+    func restoreOriginal(_ grant: String, id: UUID, tabId: UUID, reloadKey: Int,
+                         authorized: () -> Bool) async throws -> RendererLocalFile {
+        let lease = try fileIO.reserve(tabId: tabId)
+        let restored = try await lease.perform { try RendererLocalFile.restore(grant, id: id) }
+        guard authorized() else { throw PreviewFailure.revoked }
+        if let scope = references[tabId], scope.reloadKey == reloadKey, let live = scope.files[id] {
+            guard live.source == .pickedFile else { throw PreviewFailure.revoked }
+            return live
+        }
+        try register([restored], tabId: tabId, reloadKey: reloadKey)
+        return restored
+    }
+
+    func forgetOriginal(_ id: UUID, tabId: UUID, reloadKey: Int) {
+        guard references[tabId]?.reloadKey == reloadKey,
+              references[tabId]?.files[id]?.source == .pickedFile else { return }
+        if nativePreviews[tabId]?.fileId == id { nativePreviews.removeValue(forKey: tabId)?.finish() }
+        references[tabId]?.files.removeValue(forKey: id)
+    }
+
     func registerStored(_ url: URL, tabId: UUID, reloadKey: Int) throws -> String {
         let file = try RendererLocalFile(url: url, source: .storedCopy)
         try register([file], tabId: tabId, reloadKey: reloadKey)
