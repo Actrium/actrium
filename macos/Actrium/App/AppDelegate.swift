@@ -439,7 +439,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     /// Body of the local monitor: returns `nil` to consume the event, or the
     /// event itself to let normal routing continue.
     func handleShortcutEvent(_ event: NSEvent) -> NSEvent? {
-        handleNewTabShortcutIfEligible(event) ? nil : event
+        if handleNewTabShortcutIfEligible(event) || handleCloseTabShortcutIfEligible(event) {
+            return nil
+        }
+        return event
+    }
+
+    /// Handles Command-W for browser windows when macOS delivers the keystroke
+    /// to `NSApp.sendEvent` before SwiftUI's suppressed-scene menu bar has been
+    /// opened for the first time. Auxiliary windows, sheets, and modal panels
+    /// are left untouched so AppKit enforces their standard dismissal rules.
+    func handleCloseTabShortcutIfEligible(
+        _ event: NSEvent,
+        modalWindow: NSWindow? = NSApp.modalWindow
+    ) -> Bool {
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .function, .numericPad])
+        guard modifiers == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "w",
+              modalWindow == nil,
+              let eventWindow = event.window,
+              let controller = windowControllers.first(where: { $0.window === eventWindow }),
+              eventWindow.attachedSheet == nil else {
+            return false
+        }
+        focusedViewModel = controller.viewModel
+        controller.viewModel.closeCurrentTab()
+        return true
     }
 
     /// Handles Command-T when macOS delivers the keystroke to `NSApp.sendEvent`
