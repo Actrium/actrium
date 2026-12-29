@@ -1017,7 +1017,7 @@ test('the Guest can reopen, preview, export and delete a streamed file after reb
       get: async input => await files.get(input) as Awaited<ReturnType<typeof host['host:file-storage']['get']>>,
       remove: async input => { await files.remove(input); },
     }, {
-      read: async input => await access.read(input) as string,
+      read: async input => await access.read(input) as { base64: string; version?: string },
       openPreview: async input => { await access.openPreview(input); },
       release: async input => { await access.release(input); },
     });
@@ -1176,18 +1176,38 @@ test('picked references require a separate grant and keep their live ID after an
   ]);
 });
 
-test('original reads cannot cross a save, even when size and ID stay the same', async () => {
+test('unversioned original reads follow the latest save and report its version', async () => {
   const fileId = '12345678-1234-1234-1234-123456789abc';
   const version = '12345678-1234-1234-1234-123456789def';
-  let current = fileId.toUpperCase();
+  const first = fileId.toUpperCase();
+  let current = first;
   const modules = createTestHostModules({
     readFile: async () => ({ version: current, base64: 'YQ==' }),
   });
   const { read } = modules['host:file-import'];
-  expect(await read({ fileId, offset: 0 })).toBe('YQ==');
+  // A fresh reference is readable and reports the first version.
+  expect(await read({ fileId, offset: 0 })).toEqual({ base64: 'YQ==', version: first });
+  // A save no longer makes the reference unreadable: the next read is the latest.
   current = version;
-  await expect(read({ fileId, offset: 1 })).rejects.toThrow('changed');
-  expect(await read({ fileId, offset: 0, version })).toBe('YQ==');
-  current = fileId;
-  await expect(read({ fileId, offset: 1, version })).rejects.toThrow('changed');
+  expect(await read({ fileId, offset: 1 })).toEqual({ base64: 'YQ==', version });
+  // A read pinned to the current version still succeeds.
+  expect(await read({ fileId, offset: 0, version })).toEqual({ base64: 'YQ==', version });
+  // A pinned version is still strict and carries the current version on failure.
+  const failure = await Promise.resolve(read({ fileId, offset: 0, version: fileId }))
+    .catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    name: 'HostError', method: 'file-import.read', code: 'file-changed', retryable: true, version,
+  });
+  current = first;
+  const stale = await Promise.resolve(read({ fileId, offset: 1, version }))
+    .catch((error: unknown) => error);
+  expect(stale).toMatchObject({ method: 'file-import.read', code: 'file-changed', version: first });
+});
+
+test('platforms without file versions serve unversioned reads only', async () => {
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const modules = createTestHostModules({ readFile: async () => 'YQ==' });
+  const { read } = modules['host:file-import'];
+  expect(await read({ fileId, offset: 0 })).toEqual({ base64: 'YQ==' });
+  await expect(read({ fileId, offset: 0, version: fileId })).rejects.toThrow('changed');
 });
