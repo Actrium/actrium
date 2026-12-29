@@ -27245,7 +27245,7 @@ fn normalize_browser_storage_sync_payload(
                     session_id,
                     tab_index,
                     tab_id,
-                    title: normalize_text(&payload.title, "New Tab"),
+                    title: normalize_text(&payload.title, "Start Page"),
                     address,
                     created_at_unix_seconds: normalize_unix_seconds(
                         payload.created_at_unix_seconds,
@@ -28180,7 +28180,7 @@ fn normalize_session_tab(index: usize, tab: BrowserSessionTab) -> Option<Browser
     let id = normalize_session_tab_id(&tab.id, index, &address);
     Some(BrowserSessionTab {
         id,
-        title: normalize_text(&tab.title, "New Tab"),
+        title: normalize_text(&tab.title, "Start Page"),
         address,
     })
 }
@@ -29296,7 +29296,7 @@ fn parse_browser_storage_session_tab_input(
         tab_id,
         previous_tab_index,
         tab_index: previous_tab_index,
-        title: normalize_text(&title, "New Tab"),
+        title: normalize_text(&title, "Start Page"),
         address,
         created_at_unix_seconds: normalize_unix_seconds(
             browser_storage_value_i64(
@@ -34611,7 +34611,7 @@ mod tests {
                 .unwrap_or_default()
                 .contains('-')
         );
-        assert_eq!(plan["normalizedTabs"][2]["title"], json!("New Tab"));
+        assert_eq!(plan["normalizedTabs"][2]["title"], json!("Start Page"));
         assert_eq!(
             plan["normalizedTabs"][2]["orderingAction"],
             json!("renumberedActiveTab")
@@ -35717,7 +35717,7 @@ mod tests {
         assert!(!normalized.tabs[0].id.is_empty());
         assert!(!normalized.tabs[1].id.is_empty());
         assert_eq!(normalized.tabs[0].address, HOME_ADDRESS);
-        assert_eq!(normalized.tabs[1].title, "New Tab");
+        assert_eq!(normalized.tabs[1].title, "Start Page");
     }
 
     #[test]
@@ -36581,7 +36581,7 @@ mod tests {
             BrowserStorageSyncPayload::SessionTab(payload) => {
                 assert_eq!(payload.session_id, "session-1");
                 assert_eq!(payload.tab_index, 0);
-                assert_eq!(payload.title, "New Tab");
+                assert_eq!(payload.title, "Start Page");
                 assert_eq!(payload.address, "about:blank");
                 assert!(!payload.tab_id.is_empty());
             }

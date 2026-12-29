@@ -4370,7 +4370,7 @@ mod tests {
             r#"{"version":99,"activeTabIndex":9,"tabs":[{"title":"","address":"ACTRO://BOOKMARKS"}]}"#.to_string(),
         );
         assert!(session.contains(r#""activeTabIndex":0"#));
-        assert!(session.contains(r#""title":"New Tab"#));
+        assert!(session.contains(r#""title":"Start Page"#));
         assert!(session.contains(r#""address":"actro://bookmarks"#));
         assert_eq!(
             browser_session_snapshot_normalize_json(
