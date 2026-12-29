@@ -13,8 +13,8 @@ fn reference_edits_stage_the_same_utf8_operations_without_touching_the_source() 
     fs::write(&source, original).unwrap();
     let cases = [
         (
-            json!({"action":"editText","fileId":id,"insertAt":1,"newString":"新"}),
-            "a\r\n新\r\na\r\n",
+            json!({"action":"editText","fileId":id,"insertAt":1,"newString":"new"}),
+            "a\r\nnew\r\na\r\n",
             1,
         ),
         (

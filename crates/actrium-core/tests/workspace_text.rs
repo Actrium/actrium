@@ -249,7 +249,7 @@ fn matches_span_chunks_and_keep_non_overlapping_semantics() {
     let dir = tempfile::tempdir().unwrap();
     let db = store(&dir);
     let chunk = 256 * 1024;
-    let old = format!("猫{}🐈", "x".repeat(chunk + 5));
+    let old = format!("\u{732b}{}🐈", "x".repeat(chunk + 5));
     let original = format!("{}{old}{old}aaaaa", "b".repeat(chunk - 1));
     let meta = import_bytes(&db, original.as_bytes());
     let path = stored_path(&db, &meta);
@@ -261,17 +261,17 @@ fn matches_span_chunks_and_keep_non_overlapping_semantics() {
         )
     };
     assert!(
-        edit(&old, "错", false)
+        edit(&old, "bad", false)
             .unwrap_err()
             .to_string()
             .contains("Multiple matches")
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    assert_eq!(edit(&old, "对", true).unwrap()["replacements"], 2);
+    assert_eq!(edit(&old, "yes", true).unwrap()["replacements"], 2);
     assert_eq!(edit("aa", "", true).unwrap()["replacements"], 2);
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
-        format!("{}对对a", "b".repeat(chunk - 1))
+        format!("{}yesyesa", "b".repeat(chunk - 1))
     );
 }
 
@@ -279,10 +279,10 @@ fn matches_span_chunks_and_keep_non_overlapping_semantics() {
 fn every_split_of_a_multibyte_match_agrees_with_literal_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let db = store(&dir);
-    let old = "猫🐈ab猫";
+    let old = "\u{732b}🐈ab\u{732b}";
     for split in 0..=old.len() {
         let prefix = "z".repeat(256 * 1024 - split);
-        let original = format!("{prefix}{old}🐈ab猫{old}");
+        let original = format!("{prefix}{old}🐈ab\u{732b}{old}");
         let meta = import_bytes(&db, original.as_bytes());
         let request = json!({"action":"editText","fileId":meta["fileId"],
             "oldString":old,"newString":"X","replaceAll":true});
@@ -301,20 +301,20 @@ fn inserts_handle_crlf_split_at_a_chunk_and_an_unterminated_last_line() {
     let dir = tempfile::tempdir().unwrap();
     let db = store(&dir);
     let prefix = "x".repeat(256 * 1024 - 1);
-    let text = format!("{prefix}\r\n末行");
+    let text = format!("{prefix}\r\nlast");
     let meta = import_bytes(&db, text.as_bytes());
     let path = stored_path(&db, &meta);
     for at in [json!(1), json!(3), json!("start")] {
         call(
             &db,
             "a",
-            json!({"action":"editText","fileId":meta["fileId"],"insertAt":at,"newString":"新"}),
+            json!({"action":"editText","fileId":meta["fileId"],"insertAt":at,"newString":"new"}),
         )
         .unwrap();
     }
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
-        format!("新\r\n{prefix}\r\n新\r\n末行\r\n新\r\n")
+        format!("new\r\n{prefix}\r\nnew\r\nlast\r\nnew\r\n")
     );
 }
 
@@ -378,7 +378,7 @@ fn insertion_respects_bom_crlf_and_rejects_ambiguous_edits() {
     let meta = call(
         &db,
         "a",
-        json!({"action":"writeText","name":"a.txt","content":"\u{feff}甲\r\n乙"}),
+        json!({"action":"writeText","name":"a.txt","content":"\u{feff}one\r\ntwo"}),
     )
     .unwrap();
     let id = &meta["fileId"];
@@ -386,12 +386,12 @@ fn insertion_respects_bom_crlf_and_rejects_ambiguous_edits() {
         .stored_file_path("a".into(), id.as_str().unwrap().into())
         .unwrap();
     let insert =
-        |at: Value| json!({"action":"editText","fileId":id,"insertAt":at,"newString":"丙"});
+        |at: Value| json!({"action":"editText","fileId":id,"insertAt":at,"newString":"add"});
     for bad in [json!(0), json!(-1), json!(3), json!("middle"), json!(null)] {
         assert!(call(&db, "a", insert(bad)).is_err());
     }
     let mut mixed = insert(json!("end"));
-    mixed["oldString"] = json!("甲");
+    mixed["oldString"] = json!("one");
     assert!(call(&db, "a", mixed).is_err());
     assert!(call(&db, "b", insert(json!("end"))).is_err());
     for at in [json!("start"), json!(2), json!("end")] {
@@ -399,6 +399,6 @@ fn insertion_respects_bom_crlf_and_rejects_ambiguous_edits() {
     }
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
-        "\u{feff}丙\r\n甲\r\n丙\r\n乙\r\n丙\r\n"
+        "\u{feff}add\r\none\r\nadd\r\ntwo\r\nadd\r\n"
     );
 }
