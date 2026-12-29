@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../.." && pwd)"
-source_png="$repo_root/ios/Actrium/Resources/actrium-logo.icon/Assets/actrium.png"
+source_png="$repo_root/ios/Actrium/Resources/actrium-logo.icon/Assets/Actrium 2.png"
 
 command -v python3 >/dev/null || { echo "Missing python3" >&2; exit 1; }
 [[ -f "$source_png" ]] || { echo "Missing source artwork: $source_png" >&2; exit 1; }
