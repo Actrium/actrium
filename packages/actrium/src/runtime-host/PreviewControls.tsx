@@ -20,21 +20,32 @@ export function Action({ id, label, onPress, color, disabled, title }: {
   </Pressable>;
 }
 
+type Navigation = { index: number; count: number; jump: (index: number) => void };
+
+export function PageNavigation({ navigation, controls, loading = false }: {
+  navigation: Navigation; controls: PreviewControls; loading?: boolean;
+}) {
+  const { accent, foreground } = controls;
+  return <>
+    <Action id="preview-previous" label="‹" title="Previous page" disabled={loading || navigation.index === 0}
+      onPress={() => navigation.jump(navigation.index - 1)} color={accent} />
+    <Text testID="preview-page" style={{ color: foreground, fontVariant: ['tabular-nums'] }}>
+      {`${navigation.index + 1} / ${navigation.count}`}
+    </Text>
+    <Action id="preview-next" label="›" title="Next page" disabled={loading || navigation.index + 1 === navigation.count}
+      onPress={() => navigation.jump(navigation.index + 1)} color={accent} />
+  </>;
+}
+
 export function ZoomBar({ zoom, setZoom, controls, navigation }: {
   zoom: number; setZoom: (value: number) => void; controls: PreviewControls;
-  navigation?: { index: number; count: number; jump: (index: number) => void };
+  navigation?: Navigation;
 }) {
-  const { accent, foreground, border } = controls;
+  const { accent, border } = controls;
   return <View testID="preview-tools" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     borderTopColor: border, borderTopWidth: 1, minHeight: 52 }}>
     {navigation && <>
-      <Action id="preview-previous" label="‹" title="Previous page" disabled={navigation.index === 0}
-        onPress={() => navigation.jump(navigation.index - 1)} color={accent} />
-      <Text testID="preview-page" style={{ color: foreground, fontVariant: ['tabular-nums'] }}>
-        {`${navigation.index + 1} / ${navigation.count}`}
-      </Text>
-      <Action id="preview-next" label="›" title="Next page" disabled={navigation.index + 1 === navigation.count}
-        onPress={() => navigation.jump(navigation.index + 1)} color={accent} />
+      <PageNavigation navigation={navigation} controls={controls} />
       <View style={{ width: 1, height: 18, marginHorizontal: 6, backgroundColor: border }} />
     </>}
     <Action id="preview-zoom-out" label="−" title="Zoom out" color={accent}

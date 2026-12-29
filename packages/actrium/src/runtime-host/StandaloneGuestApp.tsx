@@ -673,14 +673,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       }),
       readFile: async ({ fileId, offset }) => {
         if (disposed || !accessReferencedFile) throw new Error('The selected file reader is unavailable.');
-        const data = await accessReferencedFile('read', fileId, offset);
-        if (typeof data !== 'string') throw new Error('The selected file did not return a read chunk.');
-        return data;
+        return accessReferencedFile('read', fileId, offset);
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
       openFilePreview: async (fileId, reference, name) => {
         if (disposed) throw new Error('The attachment preview is unavailable.');
-        const access = async (operation: 'pdfPage' | 'external', index = 0) => {
+        const access = async (operation: 'pdfPage' | 'preview' | 'external', index = 0) => {
           await authorizer.authorize('host:file-import.openPreview');
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           return accessReferencedFile(operation, fileId, index);
@@ -710,7 +708,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           const result = await accessReferencedFile('preview', fileId, 0);
           if (result == null) return;
-          return { fileId, ...textPreview(result), openExternal };
+          const loadPage = Platform.OS === 'macos' ? (index: number) => access('preview', index) : undefined;
+          return { fileId, ...textPreview(result, loadPage), openExternal };
         });
       },
       releaseCachedFile: async (fileId, reference) => {

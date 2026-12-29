@@ -173,50 +173,232 @@ fn abandoned_text_writes_are_not_counted_as_resumable_uploads() {
     assert!(!interrupted.exists());
 }
 
-fn save_text(db: &GuestLocalStorage, size: usize) -> Value {
+fn import_bytes(db: &GuestLocalStorage, bytes: &[u8]) -> Value {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let chunk = 256 * 1024;
-    for offset in (0..size).step_by(chunk) {
-        let base64 = STANDARD.encode(vec![b'a'; chunk.min(size - offset)]);
-        call(
-            db,
-            "a",
-            json!({"action":"write","transfer":1,"offset":offset,"base64":base64}),
-        )
-        .unwrap();
+    const CHUNK: usize = 256 * 1024;
+    for (index, chunk) in bytes.chunks(CHUNK).enumerate() {
+        let request = json!({
+            "action":"write", "transfer":1, "offset":index * CHUNK, "base64":STANDARD.encode(chunk)
+        });
+        call(db, "a", request).unwrap();
     }
-    call(db,"a",json!({"action":"finish","transfer":1,"offset":size,"name":"large.txt","type":"text/plain"})).unwrap()
+    let finish = json!({
+        "action":"finish", "transfer":1, "offset":bytes.len(), "name":"large.txt", "type":"text/plain"
+    });
+    call(db, "a", finish).unwrap()
+}
+
+fn stored_path(db: &GuestLocalStorage, meta: &Value) -> std::path::PathBuf {
+    db.stored_file_path("a".into(), meta["fileId"].as_str().unwrap().into())
+        .unwrap()
+        .into()
 }
 
 #[test]
-fn text_mutations_bound_both_input_and_expansion_without_limiting_storage() {
+fn text_edits_share_the_storage_limit_and_never_publish_an_oversized_result() {
+    use std::io::{Read, Seek, SeekFrom};
     let dir = tempfile::tempdir().unwrap();
     let db = store(&dir);
-    let limit = 16 * 1024 * 1024;
-    let at_limit = save_text(&db, limit);
-    let over_limit = save_text(&db, limit + 1);
-    let edit = |meta: &Value| {
+    let limit = 256 * 1024 * 1024;
+    let meta = import_bytes(&db, &[b'a'; 1024]);
+    let id = &meta["fileId"];
+    let path = stored_path(&db, &meta);
+    let edit = |old: &str, new: &str| {
         call(
             &db,
             "a",
-            json!({"action":"editText","fileId":meta["fileId"],"oldString":"a","newString":"aa","replaceAll":true}),
+            json!({"action":"editText","fileId":id,"oldString":old,"newString":new,"replaceAll":true}),
         )
     };
-    let rewrite = |meta: &Value| {
+    let append = |line: &str| {
         call(
             &db,
             "a",
-            json!({"action":"writeText","fileId":meta["fileId"],"content":"x"}),
+            json!({"action":"editText","fileId":id,"insertAt":"end","newString":line}),
         )
     };
-    for rejected in [edit(&at_limit), edit(&over_limit), rewrite(&over_limit)] {
-        assert!(rejected.unwrap_err().to_string().contains("16 MiB"));
-    }
-    for meta in [&at_limit, &over_limit] {
+
+    let grown = edit("a", &"b".repeat(256 * 1024 - 1)).unwrap();
+    assert_eq!(grown["size"], limit - 1024);
+    assert_eq!(grown["replacements"], 1024);
+    let suffix = "x".repeat(1022);
+    assert_eq!(append(&suffix).unwrap()["size"], limit);
+    assert!(matches!(append("more"), Err(GuestFileError::QuotaExceeded)));
+    assert!(matches!(
+        edit("b", &"c".repeat(4096)),
+        Err(GuestFileError::QuotaExceeded)
+    ));
+    let mut file = std::fs::File::open(&path).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), limit);
+    file.seek(SeekFrom::End(-1025)).unwrap();
+    let mut tail = String::new();
+    file.read_to_string(&mut tail).unwrap();
+    assert_eq!(tail, format!("b\n{suffix}\n"));
+    assert_eq!(edit(&suffix, "ok").unwrap()["size"], limit - 1020);
+    call(
+        &db,
+        "a",
+        json!({"action":"writeText","fileId":id,"content":"rewritten"}),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"rewritten");
+}
+
+#[test]
+fn matches_span_chunks_and_keep_non_overlapping_semantics() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let chunk = 256 * 1024;
+    let old = format!("\u{732b}{}🐈", "x".repeat(chunk + 5));
+    let original = format!("{}{old}{old}aaaaa", "b".repeat(chunk - 1));
+    let meta = import_bytes(&db, original.as_bytes());
+    let path = stored_path(&db, &meta);
+    let edit = |old: &str, new: &str, all: bool| {
+        call(
+            &db,
+            "a",
+            json!({"action":"editText","fileId":meta["fileId"],"oldString":old,"newString":new,"replaceAll":all}),
+        )
+    };
+    assert!(
+        edit(&old, "bad", false)
+            .unwrap_err()
+            .to_string()
+            .contains("Multiple matches")
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(edit(&old, "yes", true).unwrap()["replacements"], 2);
+    assert_eq!(edit("aa", "", true).unwrap()["replacements"], 2);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("{}yesyesa", "b".repeat(chunk - 1))
+    );
+}
+
+#[test]
+fn every_split_of_a_multibyte_match_agrees_with_literal_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let old = "\u{732b}🐈ab\u{732b}";
+    for split in 0..=old.len() {
+        let prefix = "z".repeat(256 * 1024 - split);
+        let original = format!("{prefix}{old}🐈ab\u{732b}{old}");
+        let meta = import_bytes(&db, original.as_bytes());
+        let request = json!({"action":"editText","fileId":meta["fileId"],
+            "oldString":old,"newString":"X","replaceAll":true});
+        let result = call(&db, "a", request).unwrap();
+        assert_eq!(result["replacements"], original.matches(old).count());
         assert_eq!(
-            call(&db, "a", json!({"action":"get","fileId":meta["fileId"]})).unwrap(),
-            *meta
+            std::fs::read_to_string(stored_path(&db, &meta)).unwrap(),
+            original.replace(old, "X"),
+            "split {split}"
         );
     }
-    assert_eq!(rewrite(&at_limit).unwrap()["size"], 1);
+}
+
+#[test]
+fn inserts_handle_crlf_split_at_a_chunk_and_an_unterminated_last_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let prefix = "x".repeat(256 * 1024 - 1);
+    let text = format!("{prefix}\r\nlast");
+    let meta = import_bytes(&db, text.as_bytes());
+    let path = stored_path(&db, &meta);
+    for at in [json!(1), json!(3), json!("start")] {
+        call(
+            &db,
+            "a",
+            json!({"action":"editText","fileId":meta["fileId"],"insertAt":at,"newString":"new"}),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("new\r\n{prefix}\r\nnew\r\nlast\r\nnew\r\n")
+    );
+}
+
+#[test]
+fn invalid_late_bytes_abort_all_edits_and_remove_the_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let mut data = vec![b'x'; 256 * 1024 + 7];
+    data[0] = b'a';
+    for byte in [0, 0xff, 0xf0] {
+        *data.last_mut().unwrap() = byte;
+        let meta = import_bytes(&db, &data);
+        let id = &meta["fileId"];
+        let path = stored_path(&db, &meta);
+        let tmp = path.ancestors().nth(4).unwrap().join("tmp");
+        for request in [
+            json!({"action":"editText","fileId":id,"oldString":"a","newString":"A"}),
+            json!({"action":"editText","fileId":id,"insertAt":"start","newString":"A"}),
+            json!({"action":"writeText","fileId":id,"content":"A"}),
+        ] {
+            assert!(call(&db, "a", request).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), data);
+            assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn insert_lines_preserves_original_bytes_and_file_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let original = (1..=16384)
+        .map(|n| format!("Line {n:05} | Actrium attachment preview test...................\n"))
+        .collect::<String>();
+    assert_eq!(original.len(), 1024 * 1024);
+    let meta = import_bytes(&db, original.as_bytes());
+    let id = &meta["fileId"];
+    let path = stored_path(&db, &meta);
+    let insert = |at: Value, text: &str| json!({"action":"editText","fileId":id,"insertAt":at,"newString":text});
+    let result = call(&db, "a", insert(json!("end"), "123123")).unwrap();
+    assert_eq!(result["fileId"], *id);
+    assert_eq!(result["replacements"], 1);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{original}123123\n")
+    );
+    call(&db, "a", insert(json!(8192), "middle")).unwrap();
+    call(&db, "a", insert(json!("start"), "first")).unwrap();
+    let mut expected = original;
+    expected.insert_str(8192 * 64, "middle\n");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("first\n{expected}123123\n")
+    );
+}
+
+#[test]
+fn insertion_respects_bom_crlf_and_rejects_ambiguous_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let meta = call(
+        &db,
+        "a",
+        json!({"action":"writeText","name":"a.txt","content":"\u{feff}one\r\ntwo"}),
+    )
+    .unwrap();
+    let id = &meta["fileId"];
+    let path = db
+        .stored_file_path("a".into(), id.as_str().unwrap().into())
+        .unwrap();
+    let insert =
+        |at: Value| json!({"action":"editText","fileId":id,"insertAt":at,"newString":"add"});
+    for bad in [json!(0), json!(-1), json!(3), json!("middle"), json!(null)] {
+        assert!(call(&db, "a", insert(bad)).is_err());
+    }
+    let mut mixed = insert(json!("end"));
+    mixed["oldString"] = json!("one");
+    assert!(call(&db, "a", mixed).is_err());
+    assert!(call(&db, "b", insert(json!("end"))).is_err());
+    for at in [json!("start"), json!(2), json!("end")] {
+        call(&db, "a", insert(at)).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "\u{feff}add\r\none\r\nadd\r\ntwo\r\nadd\r\n"
+    );
 }

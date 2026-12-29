@@ -254,7 +254,7 @@ const placeholderInputs: ReadonlyArray<
 ];
 
 describe('placeholder host module contracts', () => {
-  test('declares every third-party Front capability as a contract method', () => {
+  test('declares every callable third-party Front capability as a contract method', () => {
     const hostModules = contract.hostModules as Record<
       string,
       Record<string, { kind?: string }>
@@ -271,6 +271,10 @@ describe('placeholder host module contracts', () => {
       if (FRONT_CAPABILITY_DEFINITIONS[capability].audience === 'system') continue;
       const moduleId = capabilityModule(capability);
       const method = capabilityMethod(capability);
+      if (FRONT_CAPABILITY_DEFINITIONS[capability].grantOnly) {
+        expect(hostModules[moduleId]?.[method]).toBeUndefined();
+        continue;
+      }
       const kind = hostModules[moduleId]?.[method]?.kind;
       expect(kind === 'rpc' || kind === 'subscription').toBe(true);
     }

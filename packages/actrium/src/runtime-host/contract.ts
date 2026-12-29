@@ -142,7 +142,7 @@ export type CachedFileImport = {
   fileId: string; name: string; size: number; type?: string; thumbnailBase64?: string; canPreview?: boolean;
 };
 export type CachedFileInput = { fileId: string; reference?: boolean };
-export type FileReadInput = { fileId: string; offset: number };
+export type FileReadInput = { fileId: string; offset: number; version?: string };
 export type FileImportPickInput = {
   source?: 'files' | 'photos';
   accept?: string[];
@@ -178,9 +178,12 @@ function parseExport(value: unknown): FileExportSaveInput {
   return { action, transfer, offset, base64 };
 }
 
-type StoredFile = { fileId: string; name: string; size: number; type: string };
+type StoredFile = { fileId: string; version?: string; name: string; size: number; type: string };
 type TextWrite = ({ name: string } | { fileId: string }) & { content: string };
-type TextEdit = { fileId: string; oldString: string; newString: string; replaceAll?: boolean };
+type TextEdit = { fileId: string; newString: string } & (
+  | { oldString: string; replaceAll?: boolean }
+  | { insertAt: 'start' | 'end' | number }
+);
 type EditedFile = StoredFile & { replacements: number };
 
 export function encodeStoredFileRequest(key: string, request: object): string {
@@ -215,8 +218,18 @@ function parseTextWrite(value: unknown): TextWrite {
 
 function parseTextEdit(value: unknown): TextEdit {
   const input = asObject(value, 'fs.edit');
+  const fileId = parseCachedFileId(input.fileId).toLowerCase();
+  const { insertAt } = input;
+  if (insertAt !== undefined) {
+    if (input.oldString !== undefined || input.replaceAll !== undefined ||
+        (insertAt !== 'start' && insertAt !== 'end' &&
+          !(typeof insertAt === 'number' && Number.isSafeInteger(insertAt) && insertAt > 0))) {
+      throw new Error('Specify start, end or a positive line number for insertion.');
+    }
+    return { fileId, insertAt, newString: requireString(input.newString, 'newString') };
+  }
   return {
-    fileId: parseCachedFileId(input.fileId).toLowerCase(),
+    fileId,
     oldString: requireString(input.oldString, 'oldString'),
     newString: requireString(input.newString, 'newString', true),
     replaceAll: optionalBoolean(input.replaceAll, 'replaceAll') ?? false,
@@ -244,7 +257,7 @@ function parseStorageWrite(value: unknown): StorageWrite {
 export function parseStoredFile(value: unknown): StoredFile {
   const file = parsePickedFile(value, 'stored file');
   if (!('fileId' in file)) throw new Error('Expected stored file metadata.');
-  return { fileId: file.fileId, type: file.type ?? '', name: file.name, size: file.size };
+  return { ...fileVersion(value), fileId: file.fileId, type: file.type ?? '', name: file.name, size: file.size };
 }
 
 export type FileExportSaveOutput = { saved: boolean };
@@ -276,10 +289,16 @@ function parseCachedFileInput(value: unknown): CachedFileInput {
   };
 }
 
+function fileVersion(value: unknown): { version?: string } {
+  const { version } = asObject(value, 'file');
+  return version === undefined ? {} : { version: parseCachedFileId(version) };
+}
+
 function parseFileRead(value: unknown): FileReadInput {
   const input = asObject(value, 'file read input');
   return {
     fileId: parseCachedFileId(input.fileId),
+    ...fileVersion(input),
     offset: requireNumber(input.offset, 'file read offset', { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }),
   };
 }

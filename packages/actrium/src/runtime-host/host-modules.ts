@@ -21,7 +21,7 @@ import type {
 import { parseEditedFile, parseStoredFile } from './contract';
 import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import { capabilityMethod, capabilityModule, type FrontCapability } from './capabilities';
-import { HOST_SUPPORTED_CAPABILITIES } from './capability-model';
+import { FRONT_CAPABILITY_DEFINITIONS, HOST_SUPPORTED_CAPABILITIES } from './capability-model';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
 import type { NativeServiceStreams } from './service-streams';
@@ -56,6 +56,7 @@ export type HostModules = HostModulesImplementation<ActriumContract>;
 function supportedMethods(): Readonly<Record<string, ReadonlySet<string>>> {
   const methods: Record<string, Set<string>> = {};
   for (const name of HOST_SUPPORTED_CAPABILITIES) {
+    if (FRONT_CAPABILITY_DEFINITIONS[name].grantOnly) continue;
     (methods[capabilityModule(name)] ??= new Set()).add(capabilityMethod(name));
   }
   return methods;
@@ -125,7 +126,7 @@ export function createHostModules(options: {
   saveFile?: HostModules['host:file-export']['save'];
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (fileId: string, reference?: boolean) => Promise<void>;
-  readFile?: (input: FileReadInput) => Promise<string>;
+  readFile?: (input: FileReadInput) => Promise<unknown>;
   fileThumbnail?: (fileId: string) => Promise<string | null>;
   recognizeSpeech?: (
     input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler
@@ -134,6 +135,7 @@ export function createHostModules(options: {
   tts?: GuestTTS;
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
+  const originals = new Set<string>();
   const previewNames = new Map<string, string>();
   let requestSequence = 0;
   const voiceUnavailable = (message: string): Error => {
@@ -188,6 +190,13 @@ export function createHostModules(options: {
   ): Promise<T> {
     await options.authorizeCapability(`host:fs.${method}`);
     if (!options.storedFile) throw new Error('File storage is unavailable.');
+    const id = 'fileId' in input && typeof input.fileId === 'string' ? input.fileId.toLowerCase() : undefined;
+    if (id && originals.has(id)) {
+      await options.authorizeCapability('host:file-reference.write');
+      const file = parse(await options.storedFile(method, { ...input, action: method + 'Text', reference: true }));
+      if (file.fileId.toLowerCase() !== id) throw new Error('Unexpected file reference.');
+      return file;
+    }
     const result = await options.storedFile(method, { ...input, action: method + 'Text' });
     const file = parse(result);
     stored.set(file.fileId, file);
@@ -483,14 +492,27 @@ export function createHostModules(options: {
           throw new Error('The file picker returned a different attachment representation.');
         }
         for (const file of selected.files) {
-          if ('fileId' in file) previewNames.set(file.fileId.toLowerCase(), file.name);
+          if (!('fileId' in file)) continue;
+          const id = file.fileId.toLowerCase();
+          previewNames.set(id, file.name);
+          if (input.reference && input.source !== 'photos') originals.add(id);
         }
         return selected;
       },
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
         if (!options.readFile) throw new Error('The selected file reader is unavailable.');
-        return options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
+        const chunk = await options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
+        if (typeof chunk === 'string' && input.version === undefined) return chunk;
+        if (!chunk || typeof chunk !== 'object' || !('base64' in chunk) || typeof chunk.base64 !== 'string' ||
+            !('version' in chunk) || typeof chunk.version !== 'string') {
+          throw new Error('The selected file did not return a valid read chunk.');
+        }
+        // A fresh picker ID is also its first version. Saves return a new version under the same ID.
+        if (chunk.version.toLowerCase() !== (input.version ?? input.fileId).toLowerCase()) {
+          throw new Error('The selected file changed during the read.');
+        }
+        return chunk.base64;
       },
       thumbnail: async ({ fileId }) => {
         await options.authorizeCapability('host:file-import.thumbnail');
@@ -508,6 +530,7 @@ export function createHostModules(options: {
         if (!options.releaseCachedFile) throw new Error('The attachment cache is unavailable.');
         if (reference === undefined) await options.releaseCachedFile(fileId);
         else await options.releaseCachedFile(fileId, reference);
+        originals.delete(fileId.toLowerCase());
         previewNames.delete(fileId.toLowerCase());
       },
     },

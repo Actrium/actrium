@@ -109,6 +109,7 @@ fn bundled_policy() -> Result<LoadedPolicy, String> {
     let manifests = [
         include_bytes!("../../verifier/v1/keel-host.json").as_slice(),
         include_bytes!("../../verifier/v1/keel-macos-host.json"),
+        include_bytes!("../../verifier/v1/keel-macos-reference-host.json"),
         include_bytes!("../../verifier/v1/keel-windows-host.json"),
         include_bytes!("../../verifier/v1/keel-ios-host.json"),
         include_bytes!("../../verifier/v1/wasm-host.json"),

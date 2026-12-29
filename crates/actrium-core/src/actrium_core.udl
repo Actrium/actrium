@@ -1,4 +1,8 @@
 namespace actrium_core {
+    /// Stage an edit in a new Host-owned file. Only the native Host can commit it.
+    [Throws=GuestFileError]
+    u64 stage_reference_text(string source_path, string output_path, string request, u64 remaining_millis);
+
     /// Parse and validate an actr-package/2 TOML manifest.
     [Throws=CoreError]
     ActrPackageManifestInfo parse_actr_package_manifest(string source);

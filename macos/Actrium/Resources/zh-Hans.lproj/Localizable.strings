@@ -1,5 +1,6 @@
 /* 权限请求弹窗 */
 "permission.capability.title" = "允许“%@”使用 %@ 吗？";
+"permission.referenceWrite.message" = "此应用可以直接修改你选择的原文件。更改会保存在 Actrium 之外的原文件中。";
 "permission.capability.message" = "你可以选择仅本次允许或始终允许。";
 "permission.capability.defaultRequester" = "此应用";
 "permission.button.allowSession" = "仅本次允许";

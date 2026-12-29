@@ -12078,6 +12078,19 @@ public func stableContentFingerprint(input: String) -> String  {
 })
 }
 /**
+ * Stage an edit in a new Host-owned file. Only the native Host can commit it.
+ */
+public func stageReferenceText(sourcePath: String, outputPath: String, request: String, remainingMillis: UInt64)throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeGuestFileError_lift) {
+    uniffi_actrium_core_fn_func_stage_reference_text(
+        FfiConverterString.lower(sourcePath),
+        FfiConverterString.lower(outputPath),
+        FfiConverterString.lower(request),
+        FfiConverterUInt64.lower(remainingMillis),$0
+    )
+})
+}
+/**
  * Return the host-supported contract name.
  */
 public func supportedContractName() -> String  {
@@ -12996,6 +13009,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_func_stable_content_fingerprint() != 56044) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_func_stage_reference_text() != 57472) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_func_supported_contract_name() != 60107) {

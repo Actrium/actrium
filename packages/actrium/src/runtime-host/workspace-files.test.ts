@@ -63,3 +63,29 @@ test('text requests fit both the inner UTF-8 limit and the escaped bridge payloa
   const edit = { action: 'editText', fileId, oldString: 'a', newString: '\\'.repeat(175_000) };
   expect(() => encodeStoredFileRequest('', edit)).toThrow('too large');
 });
+
+test('line insertion requires one valid location and cannot also replace text', () => {
+  const parse = fs.edit.schema!.parseInput!;
+  const input = { fileId, newString: '123123', insertAt: 'end' };
+  for (const insertAt of ['start', 'end', 8192] as const) {
+    expect(parse({ ...input, insertAt })).toEqual({ ...input, insertAt });
+  }
+  for (const insertAt of [0, -1, 1.5, 'middle', null]) {
+    expect(() => parse({ ...input, insertAt })).toThrow();
+  }
+  for (const extra of [{ oldString: 'a' }, { replaceAll: true }, { newString: '' }]) {
+    expect(() => parse({ ...input, ...extra })).toThrow();
+  }
+});
+
+test('original edit and write results preserve the version for subsequent reads', () => {
+  const version = '12345678-1234-1234-1234-123456789def';
+  const file = { fileId, name: 'a.txt', size: 2, type: 'text/plain', version };
+  expect(fs.write.schema!.parseOutput!(file)).toEqual(file);
+  const edited = { ...file, replacements: 1 };
+  expect(fs.edit.schema!.parseOutput!(edited)).toEqual(edited);
+  const read = contract.hostModules['host:file-import'].read.schema!.parseInput!;
+  const input = { fileId, offset: 1, version };
+  expect(read(input)).toEqual(input);
+  expect(() => read({ ...input, version: '' })).toThrow();
+});

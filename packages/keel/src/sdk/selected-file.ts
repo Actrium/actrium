@@ -1,10 +1,16 @@
 import { createUtf8Decoder, decodeBase64 } from '../guest/runtime/reconciler/sandbox-compat';
 import type { FileImageSource } from '../shared/style-types';
 
-export type SelectedFileMetadata = { fileId: string; name: string; size: number; type: string };
+export type SelectedFileMetadata = {
+  fileId: string;
+  version?: string;
+  name: string;
+  size: number;
+  type: string;
+};
 export type SelectedFileAccess = {
   /** Fetch one bounded chunk starting at the given byte offset. */
-  read(input: { fileId: string; offset: number }): Promise<string>;
+  read(input: { fileId: string; offset: number; version?: string }): Promise<string>;
   openPreview?(input: { fileId: string; reference: true }): Promise<void>;
   release(input: { fileId: string; reference: true }): Promise<void>;
 };
@@ -33,6 +39,7 @@ export class File {
   static readonly maxBufferBytes = 32 * 1024 * 1024;
 
   readonly fileId: string;
+  readonly version?: string;
   readonly name: string;
   readonly size: number;
   readonly type: string;
@@ -40,6 +47,7 @@ export class File {
 
   constructor(metadata: SelectedFileMetadata, access: SelectedFileAccess) {
     this.fileId = metadata.fileId;
+    this.version = metadata.version;
     this.name = metadata.name;
     this.size = metadata.size;
     this.type = metadata.type;
@@ -56,8 +64,11 @@ export class File {
 
   /** Issue one Host read per chunk, when the consumer advances the iterator. */
   async *stream(): AsyncGenerator<Uint8Array, void> {
+    const version = this.version === undefined ? {} : { version: this.version };
     for (let offset = 0; offset < this.size; ) {
-      const chunk = decodeBase64(await this.#access.read({ fileId: this.fileId, offset }));
+      const chunk = decodeBase64(
+        await this.#access.read({ fileId: this.fileId, offset, ...version })
+      );
       if (chunk.byteLength === 0 || chunk.byteLength > this.size - offset) {
         throw new Error('The selected file changed during the read.');
       }

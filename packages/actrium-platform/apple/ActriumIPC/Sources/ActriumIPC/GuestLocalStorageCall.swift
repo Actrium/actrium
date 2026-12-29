@@ -4,6 +4,7 @@ public struct GuestLocalStorageCall: Codable, Sendable {
     public static let requestEvent = "com.actrium.localStorage.request"
     public static let responseEvent = "com.actrium.localStorage.response"
     public static let timeoutSeconds = 5
+    public static let referenceEditTimeoutSeconds = 600
     public static let maxRequestBytes = 7 * 1024 * 1024
     public static let maxSingleRequestBytes = 512 * 1024
 
@@ -68,7 +69,25 @@ public struct GuestLocalStorageCall: Codable, Sendable {
         self.value = value
         self.replacement = replacement
         self.deadlineUptimeNanoseconds = deadlineUptimeNanoseconds
-            ?? (DispatchTime.now() + .seconds(Self.timeoutSeconds)).uptimeNanoseconds
+            ?? Self.deadline(forReference: Self.referenceMutation(operation, value) != nil)
+    }
+
+    public static func deadline(forReference reference: Bool) -> UInt64 {
+        let seconds = reference ? referenceEditTimeoutSeconds : timeoutSeconds
+        return (DispatchTime.now() + .seconds(seconds)).uptimeNanoseconds
+    }
+
+    // Use the same envelope for the renderer watchdog and the Host dispatch.
+    private static func referenceMutation(_ operation: Operation, _ value: String?) -> [String: Any]? {
+        guard operation == .editText || operation == .writeText, let value, value.utf8.count <= 360_000,
+              var request = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+              request["action"] as? String == operation.rawValue,
+              request.removeValue(forKey: "reference") as? Bool == true else { return nil }
+        return request
+    }
+
+    public var referenceMutation: [String: Any]? {
+        Self.referenceMutation(operation, value)
     }
 
     public var hasValidArguments: Bool {

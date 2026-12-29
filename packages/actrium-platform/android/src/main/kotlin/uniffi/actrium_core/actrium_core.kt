@@ -1315,6 +1315,8 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1845,6 +1847,8 @@ fun uniffi_actrium_core_checksum_func_runtime_tab_unread_from_fields(
 fun uniffi_actrium_core_checksum_func_runtime_tab_update_from_fields(
 ): Short
 fun uniffi_actrium_core_checksum_func_stable_content_fingerprint(
+): Short
+fun uniffi_actrium_core_checksum_func_stage_reference_text(
 ): Short
 fun uniffi_actrium_core_checksum_func_supported_contract_name(
 ): Short
@@ -2520,6 +2524,8 @@ fun uniffi_actrium_core_fn_func_runtime_tab_update_from_fields(`tabId`: RustBuff
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_stable_content_fingerprint(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_stage_reference_text(`sourcePath`: RustBuffer.ByValue,`outputPath`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`remainingMillis`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
 fun uniffi_actrium_core_fn_func_supported_contract_name(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_supported_contract_version(uniffi_out_err: UniffiRustCallStatus,
@@ -3446,6 +3452,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_stable_content_fingerprint() != 56044.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_stage_reference_text() != 57472.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_supported_contract_name() != 60107.toShort()) {
@@ -12186,6 +12195,19 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_stable_content_fingerprint(
         FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Stage an edit in a new Host-owned file. Only the native Host can commit it.
+         */
+    @Throws(GuestFileException::class) fun `stageReferenceText`(`sourcePath`: kotlin.String, `outputPath`: kotlin.String, `request`: kotlin.String, `remainingMillis`: kotlin.ULong): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCallWithError(GuestFileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_stage_reference_text(
+        FfiConverterString.lower(`sourcePath`),FfiConverterString.lower(`outputPath`),FfiConverterString.lower(`request`),FfiConverterULong.lower(`remainingMillis`),_status)
 }
     )
     }

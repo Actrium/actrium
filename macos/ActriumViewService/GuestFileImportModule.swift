@@ -125,9 +125,14 @@ final class GuestFileImportModule: NSObject {
                 } else if let page = response.page, let data = response.data {
                     resolve(["count": page.count, "width": page.width, "height": page.height,
                              "base64": data.base64EncodedString()])
+                } else if action == .read, let version = response.version, let data = response.data {
+                    resolve(["base64": data.base64EncodedString(), "version": version.uuidString])
                 } else if let name = response.previewName {
                     let text: Any = response.data.map { String(decoding: $0, as: UTF8.self) as Any } ?? NSNull()
-                    resolve(["name": name, "text": text])
+                    var result: [String: Any] = ["name": name, "text": text]
+                    if let count = response.textPageCount { result["pageCount"] = count }
+                    if let version = response.version { result["version"] = version.uuidString }
+                    resolve(result)
                 } else {
                     resolve(response.data?.base64EncodedString())
                 }

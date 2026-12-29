@@ -213,7 +213,7 @@ struct RendererFileImportLifecycleTests {
 
     @Test func textPreviewReadsTheOwnedReferenceWithinBudget() async throws {
         let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
-        for (ext, count) in [("TXT", 0), ("md", 1), ("markdown", 65536), ("json", 65537)] {
+        for (ext, count) in [("TXT", 0), ("md", 1), ("markdown", 65536), ("json", 65537), ("txt", 1024 * 1024)] {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(ext)")
             let bytes = Data(repeating: 65, count: count)
             try bytes.write(to: url)
@@ -228,11 +228,71 @@ struct RendererFileImportLifecycleTests {
             let reply = await access(broker, call, tabId: tab)
             #expect(reply.error == nil)
             #expect(reply.previewName == url.lastPathComponent)
-            #expect(reply.data == (count > 65536 ? nil : bytes))
+            #expect(reply.data == bytes)
             broker.close(tabId: tab)
             let stale = await access(broker, call, tabId: tab)
             #expect(stale.error != nil)
         }
+    }
+
+    @Test func previewAtSixteenMiBReadsBoundedPagesAndKeepsUTF8Intact() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        try Data().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let page = 1024 * 1024
+        let writer = try FileHandle(forWritingTo: url)
+        let block = Data(repeating: 65, count: page)
+        for _ in 0..<16 { try writer.write(contentsOf: block) }
+        try writer.seek(toOffset: UInt64(page - 2))
+        try writer.write(contentsOf: Data("😀".utf8))
+        try writer.seek(toOffset: UInt64(16 * page - 3))
+        try writer.write(contentsOf: Data("end".utf8))
+        try writer.close()
+        let file = try RendererLocalFile(url: url)
+        let broker = RendererFileImport()
+        let tab = UUID()
+        let id = try #require(UUID(uuidString: broker.registerStored(url, tabId: tab, reloadKey: 1)))
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        broker.previewWindow = { _, _ in window }
+        func preview(_ index: Int) async -> GuestFileAccessReply {
+            await access(broker, .init(reloadKey: 1, fileId: id, operation: .preview, offset: index), tabId: tab)
+        }
+        let first = await preview(0)
+        #expect(first.textPageCount == 16)
+        #expect(first.version != nil)
+        #expect(first.data?.count == page - 2)
+        let second = await preview(1)
+        #expect(second.version == first.version)
+        #expect(second.data?.prefix(4) == Data("😀".utf8))
+        #expect(second.data?.count == page + 2)
+        let last = await preview(15)
+        #expect(last.data?.suffix(3) == Data("end".utf8))
+        #expect(try last.encodedJSON().utf8.count < 10_000_000)
+        #expect(await preview(16).error != nil)
+        #expect(try file.textPreviewPage(15).suffix(3) == Data("end".utf8))
+    }
+
+    @Test func largeReferencePreviewKeepsTheTextOnDisk() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        try Data([65]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try FileHandle(forWritingTo: url)
+        try writer.truncate(atOffset: UInt64(16 * 1024 * 1024 + 1))
+        try writer.close()
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let file = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(file)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        broker.previewWindow = { _, _ in window }
+        let id = file.reference.fileId
+        let preview = await access(broker, .init(reloadKey: 1, fileId: id, operation: .preview), tabId: tab)
+        #expect(preview.error == nil)
+        #expect(preview.previewName == url.lastPathComponent)
+        #expect(preview.data == nil)
+        let read = await access(broker, .init(reloadKey: 1, fileId: id, operation: .read, offset: 0), tabId: tab)
+        #expect(read.data?.count == GuestFileAccessCall.chunkBytes)
     }
 
     @Test func inactiveAndRevokedPreviewsDoNotReportAStaleFile() async throws {
@@ -450,11 +510,157 @@ struct RendererFileImportLifecycleTests {
         #expect(third.files.map(\.name) == ["retry.txt"])
     }
 
+    @Test func revocationDuringStagingAndReleasedIDsNeverChangeOriginals() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("original".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let original = try RendererLocalFile(url: url)
+        let id = original.reference.fileId
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        let write = #"{"action":"writeText","fileId":"\#(id)","content":"changed"}"#
+        let deadline = GuestLocalStorageCall.deadline(forReference: true)
+        await #expect(throws: RendererReferenceEdit.Expired.self) {
+            try await broker.editReference(id, tabId: tab, reloadKey: 1, request: write, deadline: 0) { true }
+        }
+        var authorized = true
+        await #expect(throws: RendererFileImport.PreviewFailure.self) {
+            try await broker.editReference(id, tabId: tab, reloadKey: 1, request: write, deadline: deadline) {
+                defer { authorized = false }
+                return authorized
+            }
+        }
+        _ = await access(broker, .init(reloadKey: 1, fileId: id, operation: .release), tabId: tab)
+        await #expect(throws: RendererLocalFile.Failure.unavailable) {
+            try await broker.editReference(id, tabId: tab, reloadKey: 1, request: write, deadline: deadline) { true }
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "original")
+    }
+
+    private func pickOriginal(_ url: URL, failReopen: Bool = false) async throws -> (RendererFileImport, UUID, UUID) {
+        try Data("old".utf8).write(to: url)
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = failReopen ? RendererFileImport(
+            reopen: { _, _ in throw RendererLocalFile.Failure.unavailable }, makePicker: { picker }
+        ) : RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        return (broker, tab, original.reference.fileId)
+    }
+
+    @Test func readsTrackTheSavedVersionAcrossFileSizeChanges() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (broker, tab, id) = try await pickOriginal(url)
+        let read = GuestFileAccessCall(reloadKey: 1, fileId: id, operation: .read, offset: 0)
+        var version = id
+        #expect(await access(broker, read, tabId: tab).version == version)
+        for content in ["new", "longer", "x"] {
+            let write = #"{"action":"writeText","fileId":"\#(id)","content":"\#(content)"}"#
+            let result = try await broker.editReference(
+                id, tabId: tab, reloadKey: 1, request: write, deadline: GuestLocalStorageCall.deadline(forReference: true)
+            ) { true }
+            let reply = await access(broker, read, tabId: tab)
+            let next = try #require(reply.version)
+            #expect(next != version)
+            #expect(result.contains(next.uuidString))
+            #expect(reply.data == Data(content.utf8))
+            version = next
+        }
+    }
+
+    @Test func aSavedFileThatCannotReopenInvalidatesTheOldReference() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (broker, tab, id) = try await pickOriginal(url, failReopen: true)
+        let write = #"{"action":"writeText","fileId":"\#(id)","content":"new"}"#
+        await #expect(throws: RendererLocalFile.Failure.savedButUnavailable) {
+            try await broker.editReference(id, tabId: tab, reloadKey: 1, request: write,
+                                           deadline: GuestLocalStorageCall.deadline(forReference: true)) { true }
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "new")
+        #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(id, tabId: tab, reloadKey: 1) }
+    }
+
+    @Test func onlyLivePickerFilesCanBeCommitted() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("before".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try RendererLocalFile(url: url)
+        let request = #"{"action":"writeText","fileId":"\#(file.reference.fileId)","content":"after"}"#
+        let deadline = GuestLocalStorageCall.deadline(forReference: true)
+        for source in [RendererLocalFile.Source.photo, .storedCopy] {
+            let alias = try RendererLocalFile(url: url, source: source)
+            #expect(throws: RendererLocalFile.Failure.unavailable) {
+                try RendererReferenceEdit(file: alias, request: request, deadline: deadline)
+            }
+        }
+        let staged = try RendererReferenceEdit(file: file, request: request, deadline: deadline)
+        try Data("changed elsewhere".utf8).write(to: url)
+        #expect(throws: RendererLocalFile.Failure.changed) { try staged.commit(to: file) }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "changed elsewhere")
+    }
+
+    @Test func referenceWritesRequireLiveAccessAndPreserveThePickerID() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("note.txt")
+        try Data("hello".utf8).write(to: url)
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        let storage = RendererLocalStorage(database: GuestLocalStorage(path: ":memory:"))
+        storage.fileImport = broker
+        let id = original.reference.fileId
+        let manifest = #"{"hostModules":{"fs":{"rpc":["edit","write"]},"file-import":{"rpc":["pick"]}}}"#
+        let config: [String: Any] = ["localStorageOrigin": "test", "reloadKey": 1, "capabilityManifestJSON": manifest,
+                                     "permissions": ["host:fs.edit", "host:fs.write", "host:file-import.pick", "host:file-reference.write"]]
+        let document = try #require(UUID(uuidString: storage.prepare(tabId: tab, config: config)["localStorageDocumentId"] as? String ?? ""))
+        func send(_ operation: GuestLocalStorageCall.Operation, _ fields: [String: Any]) async throws -> GuestLocalStorageReply {
+            var input = fields
+            input["action"] = operation.rawValue
+            input["fileId"] = id.uuidString
+            input["reference"] = true
+            let data = try JSONSerialization.data(withJSONObject: input)
+            let call = GuestLocalStorageCall(id: UUID(), documentId: document, operation: operation, key: "", value: String(decoding: data, as: UTF8.self))
+            let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
+            let response = try await storage.reply(to: json, tabId: tab)
+            return try JSONDecoder().decode(GuestLocalStorageReply.self, from: Data(try #require(response).utf8))
+        }
+        let edit = ["oldString": "hello", "newString": "updated"]
+        #expect(try await send(.editText, edit).error != nil)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "hello")
+        storage.canWriteReference = { $0 == tab && $1 == 1 }
+        let saved = try await send(.editText, edit)
+        #expect(saved.error == nil)
+        #expect(saved.value?.contains(id.uuidString) == true)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "updated")
+        #expect(try await send(.editText, ["insertAt": "end", "newString": "next"]).error == nil)
+        #expect(try await send(.writeText, ["content": "final"]).error == nil)
+        let updated = try broker.file(id, tabId: tab, reloadKey: 1)
+        #expect(updated.reference.fileId == id)
+        #expect(updated.version != original.version)
+        #expect(try updated.read(offset: 0, count: 100) == Data("final".utf8))
+        try Data("external".utf8).write(to: url, options: .atomic)
+        #expect(try await send(.writeText, ["content": "stale"]).error != nil)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "external")
+        #expect(try broker.file(id, tabId: tab, reloadKey: 1) === updated)
+    }
+
     private func request(
         _ broker: RendererFileImport, tabId: UUID, reloadKey: Int, reference: Bool? = nil,
-        authorizedWindow: @escaping () -> NSWindow?
+        source: GuestFileImportCall.Source = .photos, authorizedWindow: @escaping () -> NSWindow?
     ) async throws -> GuestFileImportReply {
-        let call = GuestFileImportCall(reloadKey: reloadKey, source: .photos, accept: [], multiple: true, reference: reference)
+        let call = GuestFileImportCall(reloadKey: reloadKey, source: source, accept: [], multiple: true, reference: reference)
         let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
         let response = try await broker.reply(to: json, tabId: tabId) { _ in authorizedWindow() }
         let encoded = try #require(response)

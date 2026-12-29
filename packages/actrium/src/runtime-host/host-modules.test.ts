@@ -1139,3 +1139,55 @@ test('a committed write still succeeds if cleanup needs a retry', async () => {
   expect(await modules['host:fs'].write({ fileId, content: 'b' })).toEqual(meta);
   expect(warnings).toEqual(['workspace_storage_cleanup', 'workspace_preview_cleanup']);
 });
+
+test('picked references require a separate grant and keep their live ID after an edit', async () => {
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const file = { fileId, name: 'note.txt', type: 'text/plain', size: 1 };
+  const calls: string[] = [];
+  let allow = false;
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => {
+      calls.push(capability);
+      if (capability === 'host:file-reference.write' && !allow) throw Error('Denied');
+    },
+    pickFiles: async () => ({ files: [file] }),
+    storedFile: async (method, request) => {
+      expect(request).toMatchObject({ fileId, reference: true });
+      calls.push(method);
+      return { ...file, replacements: 1 };
+    },
+    readFile: async input => { calls.push(input.fileId); return 'YQ=='; },
+    releaseCachedFile: async id => { calls.push(id); },
+  });
+  const picker = modules['host:file-import'];
+  await picker.pick({ source: 'files', reference: true });
+  const fs = modules['host:fs'];
+  await expect(fs.write({ fileId, content: 'a' })).rejects.toThrow('Denied');
+  expect(calls).toEqual(['host:file-import.pick', 'host:fs.write', 'host:file-reference.write']);
+  allow = true;
+  await fs.edit({ fileId, insertAt: 'end', newString: 'b' });
+  await fs.write({ fileId, content: 'c' });
+  await picker.read({ fileId, offset: 0 });
+  await picker.release({ fileId, reference: true });
+  expect(calls.slice(3)).toEqual([
+    'host:fs.edit', 'host:file-reference.write', 'edit',
+    'host:fs.write', 'host:file-reference.write', 'write',
+    'host:file-import.read', fileId, 'host:file-import.release', fileId,
+  ]);
+});
+
+test('original reads cannot cross a save, even when size and ID stay the same', async () => {
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const version = '12345678-1234-1234-1234-123456789def';
+  let current = fileId.toUpperCase();
+  const modules = createTestHostModules({
+    readFile: async () => ({ version: current, base64: 'YQ==' }),
+  });
+  const { read } = modules['host:file-import'];
+  expect(await read({ fileId, offset: 0 })).toBe('YQ==');
+  current = version;
+  await expect(read({ fileId, offset: 1 })).rejects.toThrow('changed');
+  expect(await read({ fileId, offset: 0, version })).toBe('YQ==');
+  current = fileId;
+  await expect(read({ fileId, offset: 1, version })).rejects.toThrow('changed');
+});

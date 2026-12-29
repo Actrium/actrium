@@ -12,6 +12,11 @@ test('only the four text extensions produce a host text preview', () => {
   }
 });
 
+test('macOS previews preserve the end of a 1 MiB attachment', () => {
+  const text = 'a'.repeat(1024 * 1024 - 7) + '123123\n';
+  expect(textPreview({ name: 'large.txt', text }, async () => null).text === text).toBe(true);
+});
+
 test('large files require an explicit handoff and are never truncated', () => {
   expect(textPreview({ name: 'x.txt', text: null }).text).toBeNull();
   expect(() => textPreview({ name: 'x.txt', text: 'a'.repeat(65537) })).toThrow();
@@ -52,4 +57,27 @@ test('releasing an attachment while the native document loads prevents display',
   await pending;
   await requests.open('b', async () => null, (value: string) => shown.push(value), async () => 'current');
   expect(shown).toEqual(['current']);
+});
+
+test('macOS accepts at most sixteen 1 MiB pages and checks subsequent replies', async () => {
+  const page = { name: 'large.txt', text: 'first', pageCount: 16, version: 'original' };
+  const preview = textPreview(page, async index => ({ ...page, text: '\uFEFFpage ' + index }));
+  expect(preview.pages?.count).toBe(16);
+  expect(await preview.pages!.load(15)).toBe('\uFEFFpage 15');
+  await expect(preview.pages!.load(16)).rejects.toThrow();
+  expect(() => textPreview({ ...page, pageCount: 17 }, async () => page)).toThrow();
+  expect(() => textPreview({ ...page, text: null }, async () => page)).toThrow();
+  expect(() => textPreview(page)).toThrow();
+  const stale = textPreview(page, async () => ({ ...page, pageCount: 2 }));
+  await expect(stale.pages!.load(1)).rejects.toThrow();
+});
+
+test('a paged preview stays on the version opened on the first page', async () => {
+  const page = { name: 'large.txt', text: 'first', pageCount: 2 };
+  const first = { ...page, version: 'original' };
+  for (const next of [page, { ...page, version: 'updated' }]) {
+    const preview = textPreview(first, async () => next);
+    await expect(preview.pages!.load(1)).rejects.toThrow();
+  }
+  expect(() => textPreview(page, async () => first)).toThrow();
 });

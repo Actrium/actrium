@@ -7,6 +7,31 @@ import Testing
 
 @MainActor
 struct RendererLocalStorageTimeoutTests {
+    @Test func onlyReferenceMutationsUseTheLongerDeadline() throws {
+        for operation in [GuestLocalStorageCall.Operation.writeText, .editText] {
+            var fields: [String: Any] = ["action": operation.rawValue, "fileId": UUID().uuidString]
+            if operation == .writeText {
+                fields["content"] = #"{"reference":true}"#
+            } else {
+                fields["newString"] = "reference"
+                fields["insertAt"] = "end"
+            }
+            let now = DispatchTime.now()
+            let stored = try JSONSerialization.data(withJSONObject: fields)
+            let copy = call(UUID(), operation, key: "", value: String(decoding: stored, as: UTF8.self))
+            fields["reference"] = true
+            let picked = try JSONSerialization.data(withJSONObject: fields)
+            let original = call(UUID(), operation, key: "", value: String(decoding: picked, as: UTF8.self))
+            #expect(original.hasValidArguments && copy.hasValidArguments)
+            #expect(original.deadlineUptimeNanoseconds >= (now + .seconds(600)).uptimeNanoseconds)
+            #expect(original.deadlineUptimeNanoseconds <= (DispatchTime.now() + .seconds(600)).uptimeNanoseconds)
+            #expect(copy.deadlineUptimeNanoseconds >= (now + .seconds(5)).uptimeNanoseconds)
+            #expect(copy.deadlineUptimeNanoseconds <= (DispatchTime.now() + .seconds(5)).uptimeNanoseconds)
+        }
+        let other = call(UUID(), .setItem, value: #"{"reference":true}"#)
+        #expect(other.deadlineUptimeNanoseconds <= (DispatchTime.now() + .seconds(5)).uptimeNanoseconds)
+    }
+
     @Test func expiredQueuedWritesAndDeletesNeverChangeStoredData() async throws {
         for operation in [GuestLocalStorageCall.Operation.setItem, .removeItem] {
             let store = TimeoutStorage(path: ":memory:")

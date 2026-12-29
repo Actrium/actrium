@@ -427,3 +427,20 @@ test('platform support limits calls before any prompt, independently of module g
     auth.dispose();
   }
 });
+
+test('workspace and picker grants do not authorize writes to an original file', () => {
+  const capability = 'host:file-reference.write';
+  const declared = ['host:fs', 'host:file-import'];
+  const prior = snapshot({
+    declaredCapabilities: declared, grants: { 'host:file-import.pick': 'granted' },
+    session: { generation: 1, state: 'active', allowedCapabilities: [...declared, capability] },
+  });
+  expect(evaluateCapabilityAccess(capability, prior)).toMatchObject({ code: 'capability_not_declared' });
+  const current = { ...prior, declaredCapabilities: [...declared, capability] };
+  expect(evaluateCapabilityAccess(capability, current)).toMatchObject({ code: 'permission_required' });
+  for (const status of ['granted', 'denied'] as const) {
+    const access = { ...current, grants: { ...current.grants, [capability]: status } };
+    expect(evaluateCapabilityAccess(capability, access).allowed).toBe(status === 'granted');
+    expect(evaluateCapabilityAccess('host:fs.edit', access).allowed).toBe(true);
+  }
+});

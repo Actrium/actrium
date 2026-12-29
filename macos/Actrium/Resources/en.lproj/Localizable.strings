@@ -1,5 +1,6 @@
 /* Permission Prompts */
 "permission.capability.title" = "Allow \"%@\" to use %@?";
+"permission.referenceWrite.message" = "This application can change the original files you select. These changes are saved outside Actrium.";
 "permission.capability.message" = "You can allow this for the current session or always.";
 "permission.capability.defaultRequester" = "this application";
 "permission.button.allowSession" = "Allow This Session";

@@ -47,6 +47,7 @@ final class RendererFileImport {
     }
 
     var previewWindow: ((UUID, Int) throws -> NSWindow)?
+    private let reopen: (URL, UUID) throws -> RendererLocalFile
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
@@ -62,10 +63,12 @@ final class RendererFileImport {
     init(
         timeout: TimeInterval = TimeInterval(GuestFileImportCall.timeoutSeconds),
         fileIO: RendererFileIO = RendererFileIO(),
+        reopen: @escaping (URL, UUID) throws -> RendererLocalFile = { try RendererLocalFile(url: $0, id: $1) },
         makePicker: @escaping () -> any FileImportPicking
     ) {
         self.timeout = timeout
         self.fileIO = fileIO
+        self.reopen = reopen
         self.makePicker = makePicker
     }
 
@@ -113,6 +116,29 @@ final class RendererFileImport {
             throw RendererLocalFile.Failure.unavailable
         }
         return file
+    }
+
+    func editReference(
+        _ id: UUID, tabId: UUID, reloadKey: Int, request: String, deadline: UInt64, authorized: () -> Bool
+    ) async throws -> String {
+        guard authorized() else { throw PreviewFailure.revoked }
+        let selected = try file(id, tabId: tabId, reloadKey: reloadKey)
+        let lease = try fileIO.reserve(tabId: tabId)
+        let edit = try await lease.perform { try RendererReferenceEdit(file: selected, request: request, deadline: deadline) }
+
+        // A release, reload, concurrent edit or permission change can race staging.
+        try Task.checkCancellation()
+        guard authorized(), try file(id, tabId: tabId, reloadKey: reloadKey) === selected else {
+            throw PreviewFailure.revoked
+        }
+        let url = try edit.commit(to: selected)
+        // The old descriptor now points at the replaced file, even if reopening fails.
+        references[tabId]?.files.removeValue(forKey: id)
+        let updated: RendererLocalFile
+        do { updated = try reopen(url, id) }
+        catch { throw RendererLocalFile.Failure.savedButUnavailable }
+        references[tabId]?.files[id] = updated
+        return try edit.reply(for: updated)
     }
 
     func uploadFile(_ id: UUID, tabId: UUID, reloadKey: Int) throws -> RendererUploadFile {
@@ -208,12 +234,7 @@ final class RendererFileImport {
                 let name = selected.reference.name
                 let ext = (name as NSString).pathExtension.lowercased()
                 if call.operation == .preview, ["txt", "md", "markdown", "json"].contains(ext) {
-                    let size = selected.reference.size
-                    let bytes: Data? = try await lease.perform {
-                        size <= 64 * 1024 ? try selected.read(offset: 0, count: size) : nil
-                    }
-                    _ = try authorizedPreviewWindow(call, tabId: tabId)
-                    return .init(id: call.id, data: bytes, previewName: name)
+                    return try await textPreview(call, tabId: tabId, selected: selected, lease: lease)
                 }
                 let url = try await lease.perform { try selected.documentURL() }
                 _ = try authorizedPreviewWindow(call, tabId: tabId)
@@ -229,11 +250,32 @@ final class RendererFileImport {
                 case .release, .preview, .pdfPage, .previewLayout, .external: nil
                 }
             }
-            _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-            return .init(id: call.id, data: data)
+            guard try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey) === selected else {
+                throw RendererLocalFile.Failure.changed
+            }
+            let version = call.operation == .read && selected.source == .pickedFile ? selected.version : nil
+            return .init(id: call.id, data: data, version: version)
         } catch {
             return .init(id: call.id, error: error.localizedDescription)
         }
+    }
+
+    private func textPreview(
+        _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
+    ) async throws -> GuestFileAccessReply {
+        _ = try authorizedPreviewWindow(call, tabId: tabId)
+        let name = selected.reference.name
+        guard selected.reference.size <= GuestFileAccessCall.textPreviewBytes else {
+            return .init(id: call.id, previewName: name)
+        }
+        let bytes = try await lease.perform { try selected.textPreviewPage(call.offset ?? 0) }
+        _ = try authorizedPreviewWindow(call, tabId: tabId)
+        guard try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey) === selected else {
+            throw RendererLocalFile.Failure.changed
+        }
+        return .init(id: call.id, data: bytes, previewName: name,
+                     textPageCount: selected.textPageCount > 1 ? selected.textPageCount : nil,
+                     version: selected.version)
     }
 
     private func authorizedPreviewWindow(_ call: GuestFileAccessCall, tabId: UUID) throws -> NSWindow {
@@ -381,7 +423,7 @@ final class RendererFileImport {
     }
 
     func registerStored(_ url: URL, tabId: UUID, reloadKey: Int) throws -> String {
-        let file = try RendererLocalFile(url: url, stored: true)
+        let file = try RendererLocalFile(url: url, source: .storedCopy)
         try register([file], tabId: tabId, reloadKey: reloadKey)
         return file.reference.fileId.uuidString
     }
@@ -516,7 +558,7 @@ private final class NativeFilePicker: FileImportPicking {
                     if let error { throw error }
                     guard let url else { throw Failure.unreadableItem }
                     // Open the descriptor before the provider removes its temporary file.
-                    return try Self.selectedFile(url, reference: reference, limit: limit, type: UTType(type))
+                    return try Self.selectedFile(url, reference: reference, limit: limit, type: UTType(type), source: .photo)
                 }
                 Task { @MainActor in self?.finishPhoto(result) }
             }
@@ -545,8 +587,10 @@ private final class NativeFilePicker: FileImportPicking {
         }
     }
 
-    nonisolated private static func selectedFile(_ url: URL, reference: Bool, limit: Int, type: UTType? = nil) throws -> File {
-        if reference { return .reference(try RendererLocalFile(url: url, type: type)) }
+    nonisolated private static func selectedFile(
+        _ url: URL, reference: Bool, limit: Int, type: UTType? = nil, source: RendererLocalFile.Source = .pickedFile
+    ) throws -> File {
+        if reference { return .reference(try RendererLocalFile(url: url, type: type, source: source)) }
         return .inline(try readFile(url, limit: limit))
     }
 
