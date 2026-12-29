@@ -430,13 +430,10 @@ struct ActriumApp: App {
                 .keyboardShortcut("t", modifiers: .command)
 
                 Button("Close the current tab") {
-                    // If a utility/panel window (e.g. Settings) is key, close it directly
-                    // without performClose's synchronous button-click highlight/flush cycle.
+                    // If a utility/panel window (e.g. Settings) or sheet is key, close it via
+                    // standard ⌘W so AppKit enforces close-button and sheet dismissal rules.
                     if let keyWindow = NSApp.keyWindow, keyWindow != NSApp.mainWindow {
-                        if keyWindow.delegate?.windowShouldClose?(keyWindow) ?? true {
-                            keyWindow.orderOut(nil)
-                            keyWindow.close()
-                        }
+                        keyWindow.performClose(nil)
                     } else if let viewModel = focusedViewModel {
                         // Only animate when removing a tab from a multi-tab window.
                         // Wrapping the last-tab window close in a global SwiftUI
