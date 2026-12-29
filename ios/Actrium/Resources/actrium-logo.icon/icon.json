@@ -21,13 +21,12 @@
       "hidden" : false,
       "layers" : [
         {
-          "blend-mode" : "normal",
           "glass" : false,
-          "image-name" : "actrium.png",
-          "name" : "actrium",
-          "opacity" : 1,
+          "hidden" : false,
+          "image-name" : "Actrium 2.png",
+          "name" : "Actrium 2",
           "position" : {
-            "scale" : 0.85,
+            "scale" : 0.92,
             "translation-in-points" : [
               0,
               0
@@ -35,23 +34,21 @@
           }
         }
       ],
-      "lighting" : "individual",
       "shadow-specializations" : [
         {
           "value" : {
             "kind" : "layer-color",
-            "opacity" : 0.3
+            "opacity" : 0.6
           }
         },
         {
           "idiom" : "square",
           "value" : {
             "kind" : "layer-color",
-            "opacity" : 0.6
+            "opacity" : 0.5
           }
         }
       ],
-      "specular" : true,
       "translucency" : {
         "enabled" : true,
         "value" : 0.5
