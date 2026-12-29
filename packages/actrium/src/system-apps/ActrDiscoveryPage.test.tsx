@@ -435,7 +435,7 @@ test('signed findings stay visible after raw evidence is denied', async () => {
   await tap('node-' + front);
   expect(texts()).not.toContain('Show evidence');
   await press('Raw JSON');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can send your data to external websites or online services');
   expect(texts()).toContain('net.https');
   expect(texts()).toContain('You do not have permission to view detailed runtime evidence.');
   expect(texts().some(text => text.includes(`"actrId": "${front}"`))).toBe(true);
@@ -460,7 +460,7 @@ test('a Service change invalidates colors and details and requests a fresh graph
   expect(texts()).toContain('The service connection changed. Refresh the graph.');
 });
 
-test('distinguishes Controlled from Precheck Controlled and explains missing Host evidence', async () => {
+test('shows the same verification summary for the application and its Actrs', async () => {
   await show(async scope => {
     const validUntilMs = Date.now() + 5_000;
     return {
@@ -489,10 +489,13 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   expect(node(front)).toBe(light);
   expect(node(service)).toBe(deep);
   expect(appColor()).toBe(light);
+  const precheck = 'No known permissions were found to send or save your data outside this app, but full verification is incomplete.';
+  await tap('inspect-app');
+  expect(texts()).toContain(precheck);
   await tap('node-' + front);
-  expect(texts()).toContain('Declared permissions passed precheck; host runtime was not independently verified.');
+  expect(texts()).toContain(precheck);
   await tap('node-' + service);
-  expect(texts()).toContain('No data egress permissions were identified under the current policy.');
+  expect(texts()).toContain('No permissions were found to send or save your data outside this app, and the device or server running it has been independently verified.');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
@@ -651,19 +654,40 @@ test('topology refresh keeps both inactive replicas inspectable and excludes the
     && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
 });
 
-test('a red transitive node colors the application and links to its signed finding', async () => {
+test('a red transitive node and the application show the same summary and signed finding', async () => {
   downstream = ['worker-one'];
   await show(async scope => graphReview(scope, [['worker-one', 'UNCONTROLLED']]));
   await press('First app');
   expect(appColor()).toBe(red);
   expect(node('worker-one')).toBe(red);
   await tap('inspect-app');
+  const summary = 'One or more permissions or runtime conditions go beyond keeping your data inside this app.';
+  expect(texts()).toContain(summary);
+  expect(texts()).toContain('• Can send your data to external websites or online services');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"coveredPackages": 3') && text.includes('"totalPackages": 3')
     && text.includes('"currentConclusions": 3') && text.includes('"totalInstances": 3'))).toBe(true);
   await tap('node-worker-one');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain(summary);
+  expect(texts()).toContain('• Can send your data to external websites or online services');
   expect(texts()).toContain('net.https');
+});
+
+test('a runtime finding explains a red verdict without replacing the summary or repeating per instance', async () => {
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    for (const row of result.rows) {
+      row.status = 'UNCONTROLLED';
+      row.findings = [{ code: 'UNKNOWN_PROFILE', result: 'UNCONTROLLED' }];
+    }
+    return result;
+  });
+  await press('First app');
+  for (const target of ['inspect-app', 'node-' + front]) {
+    await tap(target);
+    expect(texts()).toContain('One or more permissions or runtime conditions go beyond keeping your data inside this app.');
+    expect(texts().filter(text => text === '• Uses an unrecognized runtime type, so its permissions cannot be verified.')).toHaveLength(1);
+  }
 });
 
 test('only bound instances affect the graph and verdict even if an unrelated replica has a red row', async () => {
@@ -718,7 +742,7 @@ test('two instances of the same package have distinct IDs and either can color t
     && text.includes('"currentConclusions": 4') && text.includes('"totalInstances": 4'))).toBe(true);
   await tap('node-worker-two');
   expect(texts()).not.toContain('worker-two');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
+  expect(texts()).toContain('• Can send your data to external websites or online services');
   expect(texts()).toContain('net.https');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"actrId": "worker-two"'))).toBe(true);
@@ -943,7 +967,7 @@ test('native conclusions are yellow, while all verified nodes give a dark green 
   expect(node(service)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
-  expect(texts()).toContain('Runs as native code outside a verifiable sandbox.');
+  expect(texts()).toContain('Runs directly on the device or server without verifiable privacy isolation.');
   await press('Close');
   native = false;
   await press('Refresh');
@@ -1458,7 +1482,7 @@ test('node details show friendly capability descriptions and move raw metadata a
             validUntilMs: assuranceDeadline,
             findings: [
               { code: 'POSSIBLE_EGRESS', capabilityId: 'net.https', result: 'UNCONTROLLED' },
-              { code: 'POSSIBLE_EGRESS', capabilityId: 'host:clipboard.writeText', result: 'UNCONTROLLED' },
+              { code: 'POSSIBLE_EGRESS', capabilityId: 'fs.data.read-write', result: 'UNCONTROLLED' },
             ],
           },
         ],
@@ -1474,6 +1498,8 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Application details');
   expect(texts()).toContain('Safe Chat');
   expect(texts()).toContain('afp-dev.askaway.chat/safe-chat@1');
+  expect(texts()).not.toContain('net.https');
+  expect(texts()).not.toContain('fs.data.read-write');
 
   // When displayName is provided on a package, show displayName + publisher/name@version.
   await tap('node-' + service);
@@ -1486,9 +1512,9 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('web-search-container');
   expect(texts()).toContain('afp-dev.askaway.chat/web-search-container@0.1.2');
-  expect(texts()).toContain('Does not meet the current privacy policy.');
-  expect(texts()).toContain('• Can connect to external websites or APIs over HTTPS');
-  expect(texts()).toContain('• Can copy content to your system clipboard');
+  expect(texts()).toContain('One or more permissions or runtime conditions go beyond keeping your data inside this app.');
+  expect(texts()).toContain('• Can send your data to external websites or online services');
+  expect(texts()).toContain('• Can read and modify persistent files on the device or server across restarts');
   expect(texts()).toContain('Raw JSON');
   for (const hidden of [
     'More info', 'Show evidence', 'Publisher', 'Package', 'Topology', 'Discovery',
@@ -1540,8 +1566,8 @@ test('an unsupported host permission as the sole finding explains the policy fai
   expect(appColor()).toBe(red);
   await tap('node-' + front);
   expect(texts()).toContain('Actr details');
-  expect(texts()).toContain('Does not meet the current privacy policy.');
-  expect(texts()).toContain('• Requests an unsupported host permission');
+  expect(texts()).toContain('One or more permissions or runtime conditions go beyond keeping your data inside this app.');
+  expect(texts()).toContain('• Requests a device permission that is not supported');
   expect(texts()).toContain('service.tell');
   expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
 });

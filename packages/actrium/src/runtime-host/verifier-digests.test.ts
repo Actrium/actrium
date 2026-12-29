@@ -92,7 +92,7 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
     expect(rule.capability_classes['host:speech.recognize']).toBe(speech);
     expect(rule.capability_classes['host:tts.speak']).toBe(speech);
     expect(rule.capability_classes['host:tab.setTitle']).toBe(
-      platform === 'ios' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'POSSIBLE_EGRESS',
+      platform === 'ios' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'NO_EGRESS',
     );
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
     for (const [method, available] of Object.entries(catalog.capabilities)) {
@@ -101,7 +101,7 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
   }
 });
 
-test('the bundled policy covers old and new desktop catalogs and classifies original writes as possible egress', () => {
+test('the bundled policy covers old and new desktop catalogs and classifies original writes as NO_EGRESS', () => {
   const base = new URL('../../../../crates/loran-platform/verifier/v1/', import.meta.url);
   const load = (name: string) => JSON.parse(readFileSync(new URL(name + '.json', base), 'utf8'));
   const rules = load('rules').host_catalogs;
@@ -112,7 +112,7 @@ test('the bundled policy covers old and new desktop catalogs and classifies orig
     expect(rule?.workload_profile).toBe(workload_profile);
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
     if (name.endsWith('-reference-host')) {
-      expect(rule.capability_classes['host:file-reference.write']).toBe('POSSIBLE_EGRESS');
+      expect(rule.capability_classes['host:file-reference.write']).toBe('NO_EGRESS');
     }
   }
 });

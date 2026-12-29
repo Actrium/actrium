@@ -1,4 +1,4 @@
-import { effectiveHealth, type AssuranceStatus, type Health, type NodeHealth } from './discovery-assurance';
+import { effectiveHealth, type AssuranceStatus, type Finding, type Health, type NodeHealth } from './discovery-assurance';
 
 type ProfilePackage = {
   reference: string;
@@ -152,7 +152,14 @@ export function summarizeDiscovery(
   else if (!activePackages.some(item => item.shared) && activePackages.length > 0 && coveredPackages === activePackages.length) {
     status = results.includes('PRECHECK_CONTROLLED') ? 'PRECHECK_CONTROLLED' : 'CONTROLLED';
   }
+  const findings = new Map<string, Finding>();
+  for (const { id } of uncontrolled) {
+    for (const finding of byId.get(id)!.findings) {
+      if (finding.result === 'UNCONTROLLED') findings.set(`${finding.code}:${finding.capabilityId ?? ''}`, finding);
+    }
+  }
   return {
+    findings: [...findings.values()],
     activeIds, instanceHealth: instances, shared: [...shared], health: { status },
     coveredPackages, currentConclusions, totalInstances: activeIds.size, totalPackages: activePackages.length, uncontrolled,
   };

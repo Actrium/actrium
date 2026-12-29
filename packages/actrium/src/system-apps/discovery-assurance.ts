@@ -43,25 +43,25 @@ export type AssuranceBridge = {
 };
 
 export const assuranceSummaries: Record<AssuranceStatus, string> = {
-  CONTROLLED: 'No data egress permissions were identified under the current policy.',
-  PRECHECK_CONTROLLED: 'Declared permissions passed precheck; host runtime was not independently verified.',
+  CONTROLLED: 'No permissions were found to send or save your data outside this app, and the device or server running it has been independently verified.',
+  PRECHECK_CONTROLLED: 'No known permissions were found to send or save your data outside this app, but full verification is incomplete.',
   UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
-  UNCONTROLLED: 'Does not meet the current privacy policy.',
+  UNCONTROLLED: 'One or more permissions or runtime conditions go beyond keeping your data inside this app.',
 };
 
 export const assuranceReasons: Record<string, string> = {
-  NATIVE_RUNTIME: 'Runs as native code outside a verifiable sandbox.',
+  NATIVE_RUNTIME: 'Runs directly on the device or server without verifiable privacy isolation.',
   CONFIDENTIAL_RUNTIME_VERIFIED: 'Current confidential runtime admission verified.',
   CONFIDENTIAL_RUNTIME_SCOPE: 'Deployment and GPU lease commitment',
-  UNKNOWN_PROFILE: 'Uses an unrecognized runtime profile.',
-  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host permission catalog could not be verified.',
+  UNKNOWN_PROFILE: 'Uses an unrecognized runtime type, so its permissions cannot be verified.',
+  UNKNOWN_HOST_CAPABILITY_CATALOG: 'The permissions available on this device or server could not be verified.',
   UNKNOWN_HOST_COMPONENT: 'Uses an interface component not recognized by the verifier.',
-  UNIMPLEMENTED_HOST_CAPABILITY: 'Requests an unsupported host permission',
-  POSSIBLE_EGRESS: 'Can send or store data outside verified app boundaries',
+  UNIMPLEMENTED_HOST_CAPABILITY: 'Requests a device permission that is not supported',
+  POSSIBLE_EGRESS: 'Can send or save your data outside this app',
   UI_OUTPUT: 'Displays user interface on your screen.',
   UNCLASSIFIED_CAPABILITY: 'Requests a permission with unknown privacy impact',
   UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package archive was not available to the verifier.',
-  UNVERIFIED_HOST_EVIDENCE: 'Declared permissions passed precheck; host runtime was not independently verified.',
+  UNVERIFIED_HOST_EVIDENCE: assuranceSummaries.PRECHECK_CONTROLLED,
   EVIDENCE_UNAVAILABLE: 'This component has not reported its verification status yet.',
   EVIDENCE_INVALID: 'Runtime verification report could not be validated.',
   ASSURANCE_PENDING: 'Verification in progress…',
@@ -82,22 +82,10 @@ export const assuranceReasons: Record<string, string> = {
 };
 
 const egressCapabilityDescriptions: Record<string, string> = {
-  'net.https': 'Can connect to external websites or APIs over HTTPS',
-  'net.http': 'Can make unencrypted HTTP requests to external networks',
-  'fs.data.read-write': 'Can save persistent files to storage',
-  'wasi.data.read-write': 'Can save persistent files to storage',
-  'host:local-storage.setItem': 'Can store data locally on this device',
-  'host:local-storage.replaceItems': 'Can store or replace local data on this device',
-  'host:clipboard.writeText': 'Can copy content to your system clipboard',
-  'host:file-export.save': 'Can export or save files to your device',
-  'host:file-import.openPreview': 'Can open imported files in an external preview',
-  'host:speech.recognize': 'Can send audio to speech recognition services',
-  'host:tts.speak': 'Can send text to speech synthesis services',
-  'host:tab.setTitle': 'Can update the tab title',
-  'host:oci.guest-log': 'Can write container logs on the host',
-  'host:wasm.guest-log': 'Can write runtime logs on the host',
-  'host:wasm.legacy-rpc': 'Can send legacy RPC calls without scoped boundary checks',
-  'actr.stream.send': 'Can send data streams outside scoped RPC checks',
+  'net.https': 'Can send your data to external websites or online services',
+  'net.http': 'Can send your data to external destinations without encryption',
+  'fs.data.read-write': 'Can read and modify persistent files on the device or server across restarts',
+  'wasi.data.read-write': 'Can read and modify persistent files in a granted folder across restarts',
 };
 
 export function describeFinding({ code, capabilityId }: Finding): { description: string; capabilityId?: string } {

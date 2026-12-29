@@ -108,7 +108,7 @@ function Field({ label, value }: { label: string; value?: string | null }) {
 }
 
 function Verdict({
-  health, code, findings, indicatorId = 'detail-status',
+  health, code, findings = [], indicatorId = 'detail-status',
 }: {
   health: Health;
   code?: string;
@@ -116,14 +116,19 @@ function Verdict({
   indicatorId?: string;
 }) {
   const statusInfo = appearance[health.status] ?? appearance.UNKNOWN;
-  const reasonCode = code ?? health.unavailableCode;
-  const singleReasonFinding = !reasonCode && findings?.length === 1 && !findings[0].capabilityId
-    ? (assuranceReasons[findings[0].code] ?? findings[0].code)
-    : undefined;
-  const summary = reasonCode
-    ? (assuranceReasons[reasonCode] ?? reasonCode)
-    : singleReasonFinding ?? assuranceSummaries[health.status];
-  const visibleFindings = singleReasonFinding ? [] : (findings ?? []);
+  let summary = assuranceSummaries[health.status];
+  let visibleFindings: Finding[] = [];
+  if (health.status === 'UNCONTROLLED') {
+    visibleFindings = findings.filter(finding => finding.result === 'UNCONTROLLED');
+  } else if (health.status === 'UNKNOWN') {
+    const reason = code ?? health.unavailableCode;
+    if (reason) summary = assuranceReasons[reason] ?? reason;
+    if (!reason && findings.length === 1 && !findings[0].capabilityId) {
+      summary = describeFinding(findings[0]).description;
+    } else {
+      visibleFindings = findings;
+    }
+  }
   return (
     <View style={[styles.verdictCard, { borderLeftColor: statusInfo.color }]}>
       <View style={styles.row}>
@@ -331,7 +336,8 @@ function PrimaryContents(props: Props) {
   if (selection.kind === 'Overview') {
     const primaryReason = reason && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined;
     return <>
-      <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
+      <Verdict health={summary.health} findings={summary.findings}
+        code={summary.currentConclusions === 0 ? primaryReason : undefined} />
       {summary.currentConclusions > 0 && primaryReason && (
         <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
       )}
