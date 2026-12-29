@@ -480,7 +480,11 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
           status: 'CONTROLLED',
           validUntilMs,
           stateDigestHex: 'service-digest',
-          findings: [],
+          findings: [
+            { code: 'CONFIDENTIAL_RUNTIME_VERIFIED', result: 'CONTROLLED' },
+            { code: 'CONFIDENTIAL_RUNTIME_SCOPE', result: 'CONTROLLED', capabilityId: 'runtime-scope-digest' },
+            { code: 'EGRESS_CLOSED', result: 'CONTROLLED' },
+          ],
         },
       ],
     };
@@ -492,7 +496,28 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   await tap('node-' + front);
   expect(texts()).toContain('Declared permissions passed precheck; host runtime was not independently verified.');
   await tap('node-' + service);
-  expect(texts()).toContain('No data egress permissions were identified under the current policy.');
+  expect(texts()).toContain('The runtime and its data transfer restrictions were independently verified.');
+  const proof = ['CONFIDENTIAL_RUNTIME_VERIFIED', 'runtime-scope-digest', 'EGRESS_CLOSED'];
+  for (const value of proof) expect(texts().some(text => text.includes(value))).toBe(false);
+  await press('Raw JSON');
+  for (const value of proof) expect(texts().some(text => text.includes(value))).toBe(true);
+});
+
+test('runtime admission alone keeps the verdict unknown and preserves warnings', async () => {
+  await show(async scope => {
+    const result = review(scope, 'UNKNOWN');
+    result.rows[0].findings = [
+      { code: 'CONFIDENTIAL_RUNTIME_VERIFIED', result: 'UNKNOWN' },
+      { code: 'CONFIDENTIAL_RUNTIME_SCOPE', result: 'UNKNOWN', capabilityId: 'runtime-scope-digest' },
+      { code: 'RUNTIME_WARNING', result: 'UNKNOWN' },
+    ];
+    return result;
+  });
+  await press('First app');
+  await tap('node-' + front);
+  expect(node(front)).toBe(yellow);
+  expect(texts()).toContain('RUNTIME_WARNING');
+  expect(texts()).not.toContain('runtime-scope-digest');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {

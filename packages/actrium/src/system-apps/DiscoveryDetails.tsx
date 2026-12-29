@@ -107,6 +107,11 @@ function Field({ label, value }: { label: string; value?: string | null }) {
   ) : null;
 }
 
+// Signed proof details stay in Raw JSON. The verdict summarizes the guarantees.
+const proofDetails = new Set([
+  'EGRESS_CLOSED', 'CONFIDENTIAL_RUNTIME_VERIFIED', 'CONFIDENTIAL_RUNTIME_SCOPE',
+]);
+
 function Verdict({
   health, code, findings, indicatorId = 'detail-status',
 }: {
@@ -117,13 +122,14 @@ function Verdict({
 }) {
   const statusInfo = appearance[health.status] ?? appearance.UNKNOWN;
   const reasonCode = code ?? health.unavailableCode;
-  const singleReasonFinding = !reasonCode && findings?.length === 1 && !findings[0].capabilityId
-    ? (assuranceReasons[findings[0].code] ?? findings[0].code)
+  const reasons = findings?.filter(finding => !proofDetails.has(finding.code)) ?? [];
+  const singleReasonFinding = !reasonCode && reasons.length === 1 && !reasons[0].capabilityId
+    ? (assuranceReasons[reasons[0].code] ?? reasons[0].code)
     : undefined;
   const summary = reasonCode
     ? (assuranceReasons[reasonCode] ?? reasonCode)
     : singleReasonFinding ?? assuranceSummaries[health.status];
-  const visibleFindings = singleReasonFinding ? [] : (findings ?? []);
+  const visibleFindings = singleReasonFinding ? [] : reasons;
   return (
     <View style={[styles.verdictCard, { borderLeftColor: statusInfo.color }]}>
       <View style={styles.row}>

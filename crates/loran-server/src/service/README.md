@@ -180,8 +180,11 @@ Keep this status route private to the Verifier. Baseline-backed receipts require
 the status even if the port is omitted. Previously issued projections retain
 only their signed lifetime.
 
-The bundled OCI catalog includes `gpu.cuda`. Its precheck classification
-remains unknown. Runtime GPU assurance comes from an authenticated grant.
+For Keel, WASM and OCI, a verified package that passes the capability
+policy without independent Host verification receives `PRECHECK_CONTROLLED`.
+The `UNVERIFIED_HOST_EVIDENCE` finding explains the missing Host verification.
+The precheck accounts for implicit Host capabilities, including the WASM
+bridges exposed outside scoped mode.
 
 When the selected Actor has no ordinary state report, the Discovery query can
 return an ActrAssurance carrying the signed `CONFIDENTIAL_RUNTIME_VERIFIED`
@@ -190,8 +193,15 @@ GPU lease generation. The query verifies the startup-once runtime admission and
 the current Realm Profile, rechecks the registration and active lease after
 signing, and caps the Discovery result by the configured policy TTL and any
 release-baseline or state-report deadline. A revoked, fenced or replaced
-admission is unavailable on the next Discovery query. Without verified closed
-egress, the result keeps the package's egress verdict unknown.
+admission is unavailable on the next Discovery query. The projection adds
+`EGRESS_CLOSED` and returns `CONTROLLED` only when the runtime-specific
+checks also establish closed egress. The signed precheck and confidential
+admission must refer to the same `ActrStateRef` (Actr ID, principal, revision
+and state digest). Currently only OCI supports this proof. The authenticated
+local manifest can resolve an unavailable package, and hardware appraisal
+can resolve the bundled policy's unclassified `gpu.cuda` capability.
+An admission without that proof yields `UNKNOWN`. An explicit
+`UNCONTROLLED` verdict from the package policy takes precedence.
 
 Hardware attestation, startup-once `RuntimeAdmission`, GPU exclusivity,
 generation fencing, and explicit cleanup stay enforced at startup. After

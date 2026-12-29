@@ -43,7 +43,7 @@ export type AssuranceBridge = {
 };
 
 export const assuranceSummaries: Record<AssuranceStatus, string> = {
-  CONTROLLED: 'No data egress permissions were identified under the current policy.',
+  CONTROLLED: 'The runtime and its data transfer restrictions were independently verified.',
   PRECHECK_CONTROLLED: 'Declared permissions passed precheck; host runtime was not independently verified.',
   UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
   UNCONTROLLED: 'Does not meet the current privacy policy.',
@@ -51,8 +51,6 @@ export const assuranceSummaries: Record<AssuranceStatus, string> = {
 
 export const assuranceReasons: Record<string, string> = {
   NATIVE_RUNTIME: 'Runs as native code outside a verifiable sandbox.',
-  CONFIDENTIAL_RUNTIME_VERIFIED: 'Current confidential runtime admission verified.',
-  CONFIDENTIAL_RUNTIME_SCOPE: 'Deployment and GPU lease commitment',
   UNKNOWN_PROFILE: 'Uses an unrecognized runtime profile.',
   UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host permission catalog could not be verified.',
   UNKNOWN_HOST_COMPONENT: 'Uses an interface component not recognized by the verifier.',
@@ -61,7 +59,7 @@ export const assuranceReasons: Record<string, string> = {
   UI_OUTPUT: 'Displays user interface on your screen.',
   UNCLASSIFIED_CAPABILITY: 'Requests a permission with unknown privacy impact',
   UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package archive was not available to the verifier.',
-  UNVERIFIED_HOST_EVIDENCE: 'Declared permissions passed precheck; host runtime was not independently verified.',
+  UNVERIFIED_HOST_EVIDENCE: assuranceSummaries.PRECHECK_CONTROLLED,
   EVIDENCE_UNAVAILABLE: 'This component has not reported its verification status yet.',
   EVIDENCE_INVALID: 'Runtime verification report could not be validated.',
   ASSURANCE_PENDING: 'Verification in progress…',

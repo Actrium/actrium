@@ -69,7 +69,7 @@ struct Current {
     scope: [u8; 32],
     not_after_ms: u64,
     warnings: Vec<String>,
-    controlled: bool,
+    egress_closed: bool,
 }
 
 pub(super) struct RpcAdmission {
@@ -176,7 +176,7 @@ impl Source {
     ) -> Result<Current> {
         let record = self.current_record(actor, now).await?;
         let placement = self.current_placement(&record, now).await?;
-        let (execution, grant, egress_closed) =
+        let (execution, grant, no_egress_grants) =
             self.authenticate(context, actor, identity, &record, &placement, now)?;
         let (baseline_deadline, authority_digest) = self
             .baseline_deadline(context, &execution.realm, &record, &grant)
@@ -194,10 +194,10 @@ impl Source {
                 &signed_claims["closed_oci_network"],
                 &signed_claims["guest_log_capture"],
                 baseline_deadline != u64::MAX,
-                egress_closed,
+                no_egress_grants,
                 grant.assessment.warnings.is_empty(),
             );
-        let mut controlled = false;
+        let mut egress_closed = false;
         if eligible {
             let runtime = RuntimeEvidence {
                 execution: &execution,
@@ -212,12 +212,12 @@ impl Source {
                 let report = state::load(&mut connection, actor).await?;
                 drop(connection);
                 if let Some(report) = report
-                    && report.state()? == &execution.subject
+                    && let Ok(assurance) = report.assurance(context, now)
+                    && let Some(claims) = assurance.claims.as_ref()
+                    && matches_runtime_precheck(&execution.subject, claims)
                     && report.evidence.policy_digest.as_ref() == context.policy.digest
                     && evidence_digest(&report.evidence).map_err(|_| Error::Invalid)?
                         == execution.subject.actr_state_digest.as_ref()
-                    && let Ok(assurance) = report.assurance(context, now)
-                    && let Some(claims) = assurance.claims.as_ref()
                     && package::compare_manifest(
                         context,
                         &identity.kind,
@@ -227,7 +227,7 @@ impl Source {
                     )?
                     && closed_report(&context.policy, &report.evidence)
                 {
-                    controlled = true;
+                    egress_closed = true;
                     not_after_ms = not_after_ms.min(claims.not_after_ms);
                 }
             }
@@ -248,13 +248,13 @@ impl Source {
             subject: execution.subject.clone(),
             authority_digest,
             not_after_ms,
-            controlled,
+            egress_closed,
             warnings: grant.assessment.warnings,
         })
     }
 
     /// Read the current startup-once runtime admission for RPC authorization,
-    /// independent of Discovery's `controlled` assessment, release-baseline
+    /// independent of Discovery's egress assessment, release-baseline
     /// status polling, and `actr-state` reports.
     pub(super) async fn read_for_rpc(
         &self,
@@ -690,6 +690,35 @@ fn has_closed_egress(deployment: &loran_asp::protocol::Deployment) -> bool {
         && deployment.workload_config.is_empty()
 }
 
+/// state::Current::assurance has checked the signature, policy, lifetime and
+/// equality of the signed subject and the report. Bind that exact state to
+/// the admission, including the principal, revision and evidence digest.
+fn matches_runtime_precheck(subject: &ActrStateRef, claims: &AssuranceClaims) -> bool {
+    if claims.subject.as_ref() != Some(subject) {
+        return false;
+    }
+    match claims.result() {
+        AssuranceResult::PrecheckControlled => true,
+        // Only the authenticated local manifest and measured GPU can resolve
+        // missing package or GPU evidence. Both still require closed_report.
+        AssuranceResult::Unknown => {
+            !claims.findings.is_empty()
+                && claims.findings.iter().all(|finding| {
+                    finding.result() == AssuranceResult::Unknown
+                        && ((finding.code == "UNVERIFIED_PACKAGE_ARTIFACT"
+                            && finding.capability_id.is_none())
+                            || unclassified_gpu(finding))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn unclassified_gpu(finding: &Finding) -> bool {
+    finding.code == "UNCLASSIFIED_CAPABILITY"
+        && finding.capability_id.as_deref() == Some("gpu.cuda")
+}
+
 /// The GPU is classified only on this hardware-appraised path. It does not
 /// acquire a generic no-egress classification in the Realm's Host catalog.
 fn closed_report(policy: &LoadedPolicy, evidence: &SubmitActrStateEvidenceRequest) -> bool {
@@ -720,14 +749,12 @@ fn closed_report(policy: &LoadedPolicy, evidence: &SubmitActrStateEvidenceReques
     {
         return false;
     }
-    let (result, findings) = policy.evaluate(evidence, true, true);
+    // Recheck permissions against the independently authenticated manifest.
+    // Runtime isolation is established separately by closed_oci_matches.
+    let (result, findings) = policy.evaluate(evidence, true, false);
     match result {
-        AssuranceResult::Controlled => findings.is_empty(),
-        AssuranceResult::Unknown => {
-            findings.len() == 1
-                && findings[0].code == "UNCLASSIFIED_CAPABILITY"
-                && findings[0].capability_id.as_deref() == Some("gpu.cuda")
-        }
+        AssuranceResult::PrecheckControlled => true,
+        AssuranceResult::Unknown => matches!(findings.as_slice(), [only] if unclassified_gpu(only)),
         _ => false,
     }
 }
@@ -785,6 +812,45 @@ fn execution(audit: &Audit) -> Result<Execution> {
     Ok(execution)
 }
 
+/// Admission verifies the confidential runtime independently of egress.
+/// Only a runtime-specific closure check can promote the verdict.
+fn runtime_findings(
+    egress_closed: bool,
+    scope: [u8; 32],
+    warnings: Vec<String>,
+) -> (AssuranceResult, Vec<Finding>) {
+    let result = if egress_closed {
+        AssuranceResult::Controlled
+    } else {
+        AssuranceResult::Unknown
+    };
+    let mut findings = vec![
+        Finding {
+            code: "CONFIDENTIAL_RUNTIME_VERIFIED".into(),
+            result: result as i32,
+            capability_id: None,
+        },
+        Finding {
+            code: "CONFIDENTIAL_RUNTIME_SCOPE".into(),
+            result: result as i32,
+            capability_id: Some(hex::encode(scope)),
+        },
+    ];
+    findings.extend(warnings.into_iter().map(|code| Finding {
+        code,
+        result: AssuranceResult::Unknown as i32,
+        capability_id: None,
+    }));
+    if egress_closed {
+        findings.push(Finding {
+            code: "EGRESS_CLOSED".into(),
+            result: AssuranceResult::Controlled as i32,
+            capability_id: None,
+        });
+    }
+    (result, findings)
+}
+
 pub(super) async fn project(
     server: &Verifier,
     caller: &Caller,
@@ -800,35 +866,8 @@ pub(super) async fn project(
         .ok_or(Error::Missing)?;
     let now = now_ms();
     let current = source.read(server, context, actor, identity, now).await?;
-    let result = if current.controlled {
-        AssuranceResult::Controlled
-    } else {
-        AssuranceResult::Unknown
-    };
-    let mut findings = vec![
-        Finding {
-            code: "CONFIDENTIAL_RUNTIME_VERIFIED".into(),
-            result: result as i32,
-            capability_id: None,
-        },
-        Finding {
-            code: "CONFIDENTIAL_RUNTIME_SCOPE".into(),
-            result: result as i32,
-            capability_id: Some(hex::encode(current.scope)),
-        },
-    ];
-    findings.extend(current.warnings.into_iter().map(|code| Finding {
-        code,
-        result: AssuranceResult::Unknown as i32,
-        capability_id: None,
-    }));
-    if current.controlled {
-        findings.push(Finding {
-            code: "CONFIDENTIAL_OCI_EGRESS_CLOSED".into(),
-            result: AssuranceResult::Controlled as i32,
-            capability_id: None,
-        });
-    }
+    let (result, findings) =
+        runtime_findings(current.egress_closed, current.scope, current.warnings);
     let claims = AssuranceClaims {
         layout_version: LAYOUT_VERSION,
         subject: Some(current.subject.clone()),
@@ -907,7 +946,7 @@ pub(super) async fn project(
         || latest.subject != current.subject
         || latest.scope != current.scope
         || latest.authority_digest != current.authority_digest
-        || latest.controlled != current.controlled
+        || latest.egress_closed != current.egress_closed
         || latest.not_after_ms < claims.not_after_ms
         || now_ms() >= claims.not_after_ms
     {
@@ -1078,6 +1117,80 @@ mod tests {
         config.controlled_oci = Some(approved);
         config.controlled_oci.as_mut().unwrap().syd_policy_sha256 = "missing".into();
         assert!(Source::new(&config).is_err());
+    }
+
+    #[test]
+    fn admission_requires_the_exact_signed_precheck_state() {
+        let subject = ActrStateRef {
+            actr_id: "1.demo@example.test".into(),
+            principal_id: principal_id("example.test", "member"),
+            revision: 1,
+            actr_state_digest: vec![1; 32].into(),
+        };
+        let mut claims = AssuranceClaims {
+            subject: Some(subject.clone()),
+            result: AssuranceResult::PrecheckControlled as i32,
+            ..Default::default()
+        };
+        assert!(matches_runtime_precheck(&subject, &claims));
+        for other in [
+            ActrStateRef {
+                revision: 2,
+                ..subject.clone()
+            },
+            ActrStateRef {
+                principal_id: principal_id("example.test", "other"),
+                ..subject.clone()
+            },
+            ActrStateRef {
+                actr_state_digest: vec![2; 32].into(),
+                ..subject.clone()
+            },
+        ] {
+            assert!(!matches_runtime_precheck(&other, &claims));
+        }
+        claims.result = AssuranceResult::Uncontrolled as i32;
+        assert!(!matches_runtime_precheck(&subject, &claims));
+        claims.result = AssuranceResult::Unknown as i32;
+        assert!(!matches_runtime_precheck(&subject, &claims));
+        claims.findings.push(Finding {
+            code: "UNCLASSIFIED_CAPABILITY".into(),
+            capability_id: Some("gpu.cuda".into()),
+            result: AssuranceResult::Unknown as i32,
+        });
+        assert!(matches_runtime_precheck(&subject, &claims));
+        claims.findings.push(Finding {
+            code: "UNVERIFIED_PACKAGE_ARTIFACT".into(),
+            result: AssuranceResult::Unknown as i32,
+            capability_id: None,
+        });
+        assert!(matches_runtime_precheck(&subject, &claims));
+        claims.findings[0].capability_id = Some("other".into());
+        assert!(!matches_runtime_precheck(&subject, &claims));
+    }
+
+    #[test]
+    fn confidential_admission_alone_cannot_assert_closed_egress() {
+        let (result, findings) = runtime_findings(false, [1; 32], vec!["WARNING".into()]);
+        assert_eq!(result, AssuranceResult::Unknown);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == "CONFIDENTIAL_RUNTIME_VERIFIED")
+        );
+        assert!(findings.iter().any(|f| f.code == "WARNING"));
+        assert!(!findings.iter().any(|f| f.code == "EGRESS_CLOSED"));
+
+        let (result, findings) = runtime_findings(true, [1; 32], vec![]);
+        assert_eq!(result, AssuranceResult::Controlled);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == "CONFIDENTIAL_RUNTIME_VERIFIED")
+        );
+        assert!(findings.iter().any(|f| f.code == "EGRESS_CLOSED"
+            && f.result() == AssuranceResult::Controlled
+            && f.capability_id.is_none()));
     }
 
     #[test]
