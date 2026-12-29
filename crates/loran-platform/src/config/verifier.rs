@@ -274,4 +274,71 @@ mod tests {
             &["net.https", OCI_GUEST_LOG_CAPABILITY],
         );
     }
+
+    #[test]
+    fn bundled_keel_front_defaults_are_no_egress() {
+        let policy = bundled_policy().unwrap();
+        let relaxed_defaults = [
+            "host:clipboard.writeText",
+            "host:local-storage.setItem",
+            "host:local-storage.replaceItems",
+            "host:file-export.save",
+            "host:file-import.openPreview",
+            "host:file-storage.save",
+            "host:fs.edit",
+            "host:fs.write",
+            "host:speech.recognize",
+            "host:tts.speak",
+        ];
+        let manifests: &[&[u8]] = &[
+            include_bytes!("../../verifier/v1/keel-host.json"),
+            include_bytes!("../../verifier/v1/keel-ios-host.json"),
+            include_bytes!("../../verifier/v1/keel-macos-host.json"),
+            include_bytes!("../../verifier/v1/keel-macos-reference-host.json"),
+            include_bytes!("../../verifier/v1/keel-windows-host.json"),
+            include_bytes!("../../verifier/v1/keel-windows-reference-host.json"),
+        ];
+
+        for manifest in manifests {
+            let host = parse_host_manifest(manifest).unwrap();
+            let evaluate = |caps: &[&str]| {
+                let evidence = SubmitActrStateEvidenceRequest {
+                    workload: Some(WorkloadFacts {
+                        profile: host.workload_profile.clone(),
+                        ..Default::default()
+                    }),
+                    host: Some(Default::default()),
+                    capabilities: Some(CapabilityFacts {
+                        catalog_digest: Some(host.catalog_digest().to_vec().into()),
+                        requested_capabilities: expand_capabilities(
+                            &host.catalog,
+                            caps.iter().copied(),
+                            std::iter::empty(),
+                        ),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                policy.evaluate(&evidence, true, false)
+            };
+
+            let implemented: Vec<&str> = relaxed_defaults
+                .into_iter()
+                .filter(|cap| host.catalog.capabilities.get(*cap).copied() == Some(true))
+                .collect();
+            let (result, findings) = evaluate(&implemented);
+            assert_eq!(result, AssuranceResult::PrecheckControlled, "{findings:?}");
+            assert!(findings.iter().all(|f| f.code != "POSSIBLE_EGRESS"));
+
+            for cap in ["host:tab.setTitle", "host:file-reference.write"] {
+                if host.catalog.capabilities.get(cap).copied() == Some(true) {
+                    let (result, findings) = evaluate(&[cap]);
+                    assert_eq!(result, AssuranceResult::Uncontrolled, "{cap}");
+                    assert_eq!(findings.len(), 1, "{findings:?}");
+                    assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
+                    assert_eq!(findings[0].capability_id.as_deref(), Some(cap));
+                }
+            }
+        }
+    }
 }
