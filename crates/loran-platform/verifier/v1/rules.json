@@ -15,7 +15,7 @@
         "host:file-import.read": "NO_EGRESS",
         "host:file-import.release": "NO_EGRESS",
         "host:file-import.thumbnail": "NO_EGRESS",
-        "host:file-reference.write": "POSSIBLE_EGRESS",
+        "host:file-reference.write": "NO_EGRESS",
         "host:file-storage.get": "NO_EGRESS",
         "host:file-storage.remove": "NO_EGRESS",
         "host:file-storage.save": "NO_EGRESS",
@@ -45,7 +45,7 @@
         "host:speech.stop": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:system-diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tab.setActiveTopology": "NO_EGRESS",
-        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "NO_EGRESS",
         "host:tts.speak": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tts.stop": "UNIMPLEMENTED_HOST_CAPABILITY"
       }
@@ -64,7 +64,7 @@
         "host:file-import.read": "NO_EGRESS",
         "host:file-import.release": "NO_EGRESS",
         "host:file-import.thumbnail": "NO_EGRESS",
-        "host:file-reference.write": "POSSIBLE_EGRESS",
+        "host:file-reference.write": "NO_EGRESS",
         "host:file-storage.get": "NO_EGRESS",
         "host:file-storage.remove": "NO_EGRESS",
         "host:file-storage.save": "NO_EGRESS",
@@ -94,7 +94,7 @@
         "host:speech.stop": "NO_EGRESS",
         "host:system-diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tab.setActiveTopology": "NO_EGRESS",
-        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "NO_EGRESS",
         "host:tts.speak": "NO_EGRESS",
         "host:tts.stop": "NO_EGRESS"
       }
@@ -142,7 +142,7 @@
         "host:speech.stop": "NO_EGRESS",
         "host:system-diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tab.setActiveTopology": "NO_EGRESS",
-        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "NO_EGRESS",
         "host:tts.speak": "NO_EGRESS",
         "host:tts.stop": "NO_EGRESS"
       }
@@ -190,7 +190,7 @@
         "host:speech.stop": "NO_EGRESS",
         "host:system-diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tab.setActiveTopology": "NO_EGRESS",
-        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "NO_EGRESS",
         "host:tts.speak": "NO_EGRESS",
         "host:tts.stop": "NO_EGRESS"
       }
@@ -238,7 +238,7 @@
         "host:speech.stop": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:system-diagnostics.view": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tab.setActiveTopology": "NO_EGRESS",
-        "host:tab.setTitle": "POSSIBLE_EGRESS",
+        "host:tab.setTitle": "NO_EGRESS",
         "host:tts.speak": "UNIMPLEMENTED_HOST_CAPABILITY",
         "host:tts.stop": "UNIMPLEMENTED_HOST_CAPABILITY"
       }
@@ -298,8 +298,8 @@
         "actr.call": "NO_EGRESS",
         "actr.receive": "NO_EGRESS",
         "host:wasm.data-stream": "NO_EGRESS",
-        "host:wasm.guest-log": "POSSIBLE_EGRESS",
-        "host:wasm.legacy-rpc": "POSSIBLE_EGRESS",
+        "host:wasm.guest-log": "NO_EGRESS",
+        "host:wasm.legacy-rpc": "NO_EGRESS",
         "net.http": "POSSIBLE_EGRESS",
         "net.https": "POSSIBLE_EGRESS",
         "wasi.data.read-only": "NO_EGRESS",
@@ -313,10 +313,10 @@
         "actr.call": "NO_EGRESS",
         "actr.receive": "NO_EGRESS",
         "actr.stream.receive": "NO_EGRESS",
-        "actr.stream.send": "POSSIBLE_EGRESS",
+        "actr.stream.send": "NO_EGRESS",
         "fs.data.read-only": "NO_EGRESS",
         "fs.data.read-write": "POSSIBLE_EGRESS",
-        "host:oci.guest-log": "POSSIBLE_EGRESS",
+        "host:oci.guest-log": "NO_EGRESS",
         "net.http": "POSSIBLE_EGRESS",
         "net.https": "POSSIBLE_EGRESS"
       }

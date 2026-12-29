@@ -54,6 +54,15 @@ class TabSecurityTest {
     @Test
     fun assuranceFollowsActiveDependencies() {
         assertEquals(
+            TabSecurityState.Fair,
+            assurance("PRECHECK_CONTROLLED", "UNCONTROLLED", serviceActive = false).stateAt(50),
+        )
+        assertEquals(
+            TabSecurityState.Danger,
+            assurance("CONTROLLED", "CONTROLLED", otherStatus = "UNCONTROLLED",
+                expectedDependencies = setOf("9.realm"), serviceActive = false).stateAt(50),
+        )
+        assertEquals(
             TabSecurityState.Trusted,
             assurance("CONTROLLED", "CONTROLLED", dependencies = mapOf(DEPENDENCY to "CONTROLLED"))
                 .stateAt(50),
@@ -181,6 +190,7 @@ class TabSecurityTest {
         dependencyExpiry: Long? = 100,
         expectedDependencies: Set<String> = dependencies.keys,
         complete: Boolean = true,
+        serviceActive: Boolean = true,
     ): RealmAssurance {
         val rows = JSONArray()
             .put(row(FRONT, front, frontDigest, frontExpiry))
@@ -192,7 +202,7 @@ class TabSecurityTest {
         return RealmAssurance.parse(
             json = JSONObject().put("rows", rows).toString(),
             front = FRONT,
-            service = SERVICE,
+            service = SERVICE.takeIf { serviceActive },
             dependencies = expectedDependencies,
             complete = complete,
         )

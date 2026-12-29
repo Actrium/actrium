@@ -216,11 +216,12 @@ impl VerifierRealmConfig {
 mod tests {
     use super::bundled_policy;
     use actr_protocol::verifier::{
-        AssuranceResult, CapabilityFacts, OCI_GUEST_LOG_CAPABILITY, SubmitActrStateEvidenceRequest,
-        WorkloadFacts, expand_capabilities, parse_host_manifest,
+        AssuranceResult, CapabilityFacts, KEEL_PROFILE, OCI_GUEST_LOG_CAPABILITY,
+        RequestedCapability, SubmitActrStateEvidenceRequest, WorkloadFacts, expand_capabilities,
+        parse_host_manifest,
     };
 
-    fn check_actr_call(manifest: &[u8], external_capabilities: &[&str]) {
+    fn check_service_capabilities(manifest: &[u8], internal: &[&str], external: &[&str]) {
         let policy = bundled_policy().unwrap();
         let host = parse_host_manifest(manifest).unwrap();
         let evaluate = |extra: Option<&str>| {
@@ -234,7 +235,7 @@ mod tests {
                     catalog_digest: Some(host.catalog_digest().to_vec().into()),
                     requested_capabilities: expand_capabilities(
                         &host.catalog,
-                        ["actr.call", "actr.receive"].into_iter().chain(extra),
+                        internal.iter().copied().chain(extra),
                         std::iter::empty(),
                     ),
                     ..Default::default()
@@ -248,7 +249,7 @@ mod tests {
         assert_eq!(result, AssuranceResult::PrecheckControlled, "{findings:?}");
         assert!(findings.iter().all(|f| f.code != "POSSIBLE_EGRESS"));
 
-        for &capability in external_capabilities {
+        for &capability in external {
             let (result, findings) = evaluate(Some(capability));
             assert_eq!(result, AssuranceResult::Uncontrolled, "{capability}");
             assert_eq!(findings.len(), 1, "{findings:?}");
@@ -260,19 +261,56 @@ mod tests {
     }
 
     #[test]
-    fn bundled_actr_call_is_internal_for_wasm() {
-        check_actr_call(
+    fn bundled_wasm_egress_permissions() {
+        check_service_capabilities(
             include_bytes!("../../verifier/v1/wasm-host.json"),
-            &["net.https"],
+            &[
+                "actr.call",
+                "actr.receive",
+                "host:wasm.guest-log",
+                "host:wasm.legacy-rpc",
+            ],
+            &["net.https", "net.http", "wasi.data.read-write"],
         );
     }
 
     #[test]
-    fn bundled_actr_call_is_internal_for_oci() {
-        check_actr_call(
+    fn bundled_oci_egress_permissions() {
+        check_service_capabilities(
             include_bytes!("../../verifier/v1/oci-host.json"),
-            &["net.https", OCI_GUEST_LOG_CAPABILITY],
+            &[
+                "actr.call",
+                "actr.receive",
+                OCI_GUEST_LOG_CAPABILITY,
+                "actr.stream.send",
+            ],
+            &["net.https", "net.http", "fs.data.read-write"],
         );
+    }
+
+    #[test]
+    fn missing_keel_catalog_is_red_even_for_unexpanded_aliases() {
+        let policy = bundled_policy().unwrap();
+        for capability in ["host:tab", "host:clipboard", "host:service.call"] {
+            let evidence = SubmitActrStateEvidenceRequest {
+                workload: Some(WorkloadFacts {
+                    profile: KEEL_PROFILE.into(),
+                    ..Default::default()
+                }),
+                host: Some(Default::default()),
+                capabilities: Some(CapabilityFacts {
+                    requested_capabilities: vec![RequestedCapability {
+                        capability_id: capability.into(),
+                        optional_request: false,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let (result, findings) = policy.evaluate(&evidence, false, false);
+            assert_eq!(result, AssuranceResult::Uncontrolled, "{capability}");
+            assert_eq!(findings[0].code, "UNKNOWN_HOST_CAPABILITY_CATALOG");
+        }
     }
 
     #[test]
@@ -285,6 +323,8 @@ mod tests {
             "host:file-export.save",
             "host:file-import.openPreview",
             "host:file-storage.save",
+            "host:file-reference.write",
+            "host:tab.setTitle",
             "host:fs.edit",
             "host:fs.write",
             "host:speech.recognize",
@@ -329,16 +369,6 @@ mod tests {
             let (result, findings) = evaluate(&implemented);
             assert_eq!(result, AssuranceResult::PrecheckControlled, "{findings:?}");
             assert!(findings.iter().all(|f| f.code != "POSSIBLE_EGRESS"));
-
-            for cap in ["host:tab.setTitle", "host:file-reference.write"] {
-                if host.catalog.capabilities.get(cap).copied() == Some(true) {
-                    let (result, findings) = evaluate(&[cap]);
-                    assert_eq!(result, AssuranceResult::Uncontrolled, "{cap}");
-                    assert_eq!(findings.len(), 1, "{findings:?}");
-                    assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
-                    assert_eq!(findings[0].capability_id.as_deref(), Some(cap));
-                }
-            }
         }
     }
 }
