@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Color palette matching the React Native StartPage implementation
@@ -28,6 +29,24 @@ enum StartPageColors {
 
     /// Background color for the start page
     static var background: Color { AppColors.workspaceBackgroundColor }
+
+    /// Background color resolved directly from SwiftUI's active colorScheme so
+    /// live system appearance switches update immediately in both directions.
+    static func background(for colorScheme: ColorScheme) -> Color {
+        if colorScheme == .dark {
+            return Color(nsColor: NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1))
+        }
+        return Color(nsColor: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+    }
+
+    /// Neutral plate behind transparent favicons and letter-fallback icons,
+    /// resolved from SwiftUI's active colorScheme so live Light/Dark switches
+    /// update Favorite and History tiles without recreating the tab.
+    static func iconPlate(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(nsColor: NSColor(calibratedWhite: 0.20, alpha: 1))
+            : Color(nsColor: NSColor(calibratedWhite: 0.95, alpha: 1))
+    }
 
     /// Section title color
     static var sectionTitle: Color { Color.primary.opacity(0.9) }
