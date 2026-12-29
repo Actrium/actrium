@@ -154,7 +154,7 @@ const missingStateDescriptions: Record<string, string> = {
   'Shared candidates · membership unconfirmed': "Found running parts, but we're not sure where they belong yet.",
   'Discovering instances…': 'Looking for running parts…',
   'No current managed binding': 'Not connected right now.',
-  'No instances discovered': 'Not running right now.',
+  'No instances discovered': "We couldn't find a running instance.",
   'Instances unchecked': "Haven't checked if this is running yet.",
 };
 

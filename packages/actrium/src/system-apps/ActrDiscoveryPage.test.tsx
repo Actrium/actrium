@@ -490,9 +490,9 @@ test('distinguishes Controlled from Precheck Controlled and explains missing Hos
   expect(node(service)).toBe(deep);
   expect(appColor()).toBe(light);
   await tap('node-' + front);
-  expect(texts()).toContain("Doesn't ask to send data out, though the machine running it wasn't double-checked.");
+  expect(texts()).toContain('Under the current policy, no permissions were found to send or save your data outside this app, but the device or server running it has not been verified.');
   await tap('node-' + service);
-  expect(texts()).toContain('Keeps your data inside this app.');
+  expect(texts()).toContain('Under the current policy, no permissions were found to send or save your data outside this app.');
 });
 
 test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
@@ -1486,7 +1486,7 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('web-search-container');
   expect(texts()).toContain('afp-dev.askaway.chat/web-search-container@0.1.2');
-  expect(texts()).toContain("Doesn't pass the privacy check.");
+  expect(texts()).toContain('Under the current policy, one or more permissions go beyond keeping your data inside this app.');
   expect(texts()).toContain('• Can go online and talk to other websites');
   expect(texts()).toContain('• Can copy things to your clipboard');
   expect(texts()).toContain('Raw JSON');
@@ -1540,7 +1540,7 @@ test('an unsupported host permission as the sole finding explains the policy fai
   expect(appColor()).toBe(red);
   await tap('node-' + front);
   expect(texts()).toContain('Actr details');
-  expect(texts()).toContain("Doesn't pass the privacy check.");
+  expect(texts()).toContain('Under the current policy, one or more permissions go beyond keeping your data inside this app.');
   expect(texts()).toContain("• Wants a device feature that isn't supported");
   expect(texts()).toContain('service.tell');
   expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
@@ -1574,7 +1574,7 @@ test('application overview hides package lookup rows and discovery error fields 
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
   expect(texts()).toContain('Unknown');
-  expect(texts()).toContain("Couldn't verify whether your data stays private yet.");
+  expect(texts()).toContain('Under the current policy, we could not verify whether your data can leave this app.');
   for (const hidden of [
     'a · Instances unchecked',
     'b · Instances unchecked',
@@ -1619,13 +1619,78 @@ test('confidential OCI findings render plain-language copy without raw scope dig
   await press('First app');
   await tap('node-' + service);
   expect(texts()).toContain('Controlled');
-  expect(texts()).toContain('Keeps your data inside this app.');
-  expect(texts()).toContain('• Protected by locked-down, verified hardware.');
-  expect(texts()).toContain('• Runs on hardware set aside just for this app version.');
-  expect(texts()).toContain('• Cut off from the internet and cannot save data on the server.');
+  expect(texts()).toContain('Under the current policy, no permissions were found to send or save your data outside this app.');
+  expect(texts()).toContain('• The confidential computing environment has been verified.');
+  expect(texts()).toContain('• This check covers this deployment and its current lease.');
+  expect(texts()).toContain('• Direct outbound network access, saved files, and server logs are blocked.');
   expect(texts()).not.toContain('CONFIDENTIAL_OCI_EGRESS_CLOSED');
   expect(texts()).not.toContain(scopeCommitment);
 
   await press('Raw JSON');
   expect(texts().some(text => text.includes(`"capabilityId": "${scopeCommitment}"`))).toBe(true);
+});
+
+test('unknown confidential OCI findings with warnings explain scope without promising dedicated hardware', async () => {
+  const scopeCommitment = 'cc817f978fe4fdaeccd178945634f4eebd095d9b471d8af713cf560e1df3d50d';
+  await show(async scope => ({
+    source: scope,
+    reviewId: 'review-' + scope.discoveryId,
+    application: { status: 'UNKNOWN', validUntilMs: Date.now() + 30_000 },
+    rows: [
+      {
+        actrId: 'front-' + scope.sourceTabId,
+        status: 'CONTROLLED',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'front-digest',
+        findings: [],
+      },
+      {
+        actrId: 'service-' + scope.sourceTabId,
+        status: 'UNKNOWN',
+        validUntilMs: Date.now() + 30_000,
+        stateDigestHex: 'service-digest',
+        findings: [
+          { code: 'CONFIDENTIAL_RUNTIME_VERIFIED', result: 'UNKNOWN' },
+          { code: 'CONFIDENTIAL_RUNTIME_SCOPE', capabilityId: scopeCommitment, result: 'UNKNOWN' },
+          { code: 'GPU_PHYSICAL_BINDING_UNKNOWN', result: 'UNKNOWN' },
+        ],
+      },
+    ],
+  }));
+  await press('First app');
+  await tap('node-' + service);
+  expect(texts()).toContain('Unknown');
+  expect(texts()).toContain('Under the current policy, we could not verify whether your data can leave this app.');
+  expect(texts()).toContain('• The confidential computing environment has been verified.');
+  expect(texts()).toContain('• This check covers this deployment and its current lease.');
+  expect(texts()).toContain('• GPU_PHYSICAL_BINDING_UNKNOWN');
+  expect(texts()).not.toContain(scopeCommitment);
+  expect(texts().some(text => /dedicated|exclusive|set aside/i.test(text))).toBe(false);
+
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes(`"capabilityId": "${scopeCommitment}"`))).toBe(true);
+});
+
+test('empty limited instance lookup explains that no running instance was found alongside the lookup limit', async () => {
+  await act(async () => {
+    screen = create(<ActrDiscoveryPage tabId="system" bridge={{
+      ...bridge,
+      discover: async (...args) => ({
+        ...await bridge.discover(...args),
+        connection: undefined,
+        instances: [
+          { actrType: 'Front', actrIds: [], limitReached: false },
+          { actrType: 'Echo', actrIds: [], limitReached: true },
+        ],
+      }),
+    }} />);
+  });
+  await press('First app');
+  await tap('node-missing-b');
+  expect(texts()).toContain('Unknown');
+  expect(texts()).toContain("We couldn't find a running instance.");
+  expect(texts()).toContain('Instance lookup limit reached');
+  expect(texts().some(text => /not running right now/i.test(text))).toBe(false);
+  await press('Raw JSON');
+  expect(texts().some(text => text.includes('"discovery": "No instances discovered"'))).toBe(true);
 });

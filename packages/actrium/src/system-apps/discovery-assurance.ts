@@ -43,17 +43,17 @@ export type AssuranceBridge = {
 };
 
 export const assuranceSummaries: Record<AssuranceStatus, string> = {
-  CONTROLLED: 'Keeps your data inside this app.',
-  PRECHECK_CONTROLLED: "Doesn't ask to send data out, though the machine running it wasn't double-checked.",
-  UNKNOWN: "Couldn't verify whether your data stays private yet.",
-  UNCONTROLLED: "Doesn't pass the privacy check.",
+  CONTROLLED: 'Under the current policy, no permissions were found to send or save your data outside this app.',
+  PRECHECK_CONTROLLED: 'Under the current policy, no permissions were found to send or save your data outside this app, but the device or server running it has not been verified.',
+  UNKNOWN: 'Under the current policy, we could not verify whether your data can leave this app.',
+  UNCONTROLLED: 'Under the current policy, one or more permissions go beyond keeping your data inside this app.',
 };
 
 export const assuranceReasons: Record<string, string> = {
   NATIVE_RUNTIME: 'Runs like a normal program on the device, without extra privacy isolation.',
-  CONFIDENTIAL_RUNTIME_VERIFIED: 'Protected by locked-down, verified hardware.',
-  CONFIDENTIAL_RUNTIME_SCOPE: 'Runs on hardware set aside just for this app version.',
-  CONFIDENTIAL_OCI_EGRESS_CLOSED: 'Cut off from the internet and cannot save data on the server.',
+  CONFIDENTIAL_RUNTIME_VERIFIED: 'The confidential computing environment has been verified.',
+  CONFIDENTIAL_RUNTIME_SCOPE: 'This check covers this deployment and its current lease.',
+  CONFIDENTIAL_OCI_EGRESS_CLOSED: 'Direct outbound network access, saved files, and server logs are blocked.',
   UNKNOWN_PROFILE: "Runs in an unfamiliar way that we don't know how to check.",
   UNKNOWN_HOST_CAPABILITY_CATALOG: "Couldn't check what permissions the device or server gives it.",
   UNKNOWN_HOST_COMPONENT: "Uses an unfamiliar device feature that we can't check.",
@@ -62,7 +62,7 @@ export const assuranceReasons: Record<string, string> = {
   UI_OUTPUT: 'Shows content on your screen.',
   UNCLASSIFIED_CAPABILITY: "Wants an unfamiliar permission, so we can't tell if it's private",
   UNVERIFIED_PACKAGE_ARTIFACT: "Couldn't check whether this is the official, unmodified app version.",
-  UNVERIFIED_HOST_EVIDENCE: "Doesn't ask to send data out, though the machine running it wasn't double-checked.",
+  UNVERIFIED_HOST_EVIDENCE: 'Under the current policy, no permissions were found to send or save your data outside this app, but the device or server running it has not been verified.',
   EVIDENCE_UNAVAILABLE: 'Still waiting for this part to report back.',
   EVIDENCE_INVALID: 'Got a broken or untrusted status report from this part.',
   ASSURANCE_PENDING: 'Checking privacy…',
