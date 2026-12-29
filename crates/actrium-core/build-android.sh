@@ -36,8 +36,10 @@ for abi in "${ABIS[@]}"; do
     esac
 done
 
+# The platform level must match the app's minSdk (30) so these artifacts share
+# Cargo fingerprints with the Gradle-side Actr native build.
 cargo ndk \
-    -P 26 \
+    -P 30 \
     "${NDK_TARGET_ARGS[@]}" \
     -o "$JNI_LIBS_DIR" \
     build --release --features guest-storage-sqlcipher
