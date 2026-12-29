@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 
-APP_GROUP = "group.io.actrium.actro"
+APP_GROUP = "group.io.actrium"
 APP_GROUPS = "com.apple.security.application-groups"
 APP_ID = "com.apple.application-identifier"
 TEAM_ID = "com.apple.developer.team-identifier"

@@ -1,6 +1,11 @@
 import Foundation
 
 extension Tab {
+    var showsAddressSecurity: Bool {
+        guard let url, systemTabType == nil, hasGuestRuntime else { return false }
+        return url.scheme?.lowercased() == "actr" || url.isFileURL
+    }
+
     /// True when this tab renders an ordinary web page (http/https) in a
     /// `WKWebView` instead of the React Native guest runtime.
     ///

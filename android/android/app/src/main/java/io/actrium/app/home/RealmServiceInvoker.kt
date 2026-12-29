@@ -7,12 +7,18 @@ import io.actrium.actr.ActrNode
 import io.actrium.actr.ActrRefWrapper
 import io.actrium.actr.ActrType
 import io.actrium.actr.DataChunk
+import io.actrium.actr.NetworkEventHandleWrapper
 import io.actrium.actr.PayloadType
+import io.actrium.actr.RtcPeerStateListener
+import io.actrium.actr.RtcPeerStateSubscription
 import io.actrium.actr.ServiceEventBridge
 import io.actrium.actr.ServiceEventListener
 import io.actrium.actr.ServiceReplyStreamCallback
 import io.actrium.actr.VerifierResponse
+import io.actrium.actr.WebRtcPeerStateBridge
+import io.actrium.actr.dsl.NetworkMonitor
 import io.actrium.actr.dsl.RealmIdentityStore
+import io.actrium.app.MainApplication
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -39,6 +45,7 @@ class RealmServiceInvoker(
     private val frontRevisions: FrontRevisionRegistry,
     private val isRevisionLive: (tabId: String, frontRevision: String) -> Boolean,
     private val eventSink: (tabId: String, eventName: String, payloadJson: String) -> Unit,
+    private val onReconnect: (tabId: String) -> Unit = {},
 ) : KeelCapabilityBroker.ServiceInvoker {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,7 +55,17 @@ class RealmServiceInvoker(
     private val replyStreams = ConcurrentHashMap<String, ReplyStream>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val runtimeGenerations = ConcurrentHashMap<String, Long>()
+    private val topologies = RealmTabTopologies()
+    private val activeMonitors = ConcurrentHashMap.newKeySet<NetworkMonitor>()
+    private val foregroundListener = AppForegroundTracker.Listener(
+        onForeground = { activeMonitors.forEach { it.onAppForeground() } },
+        onBackground = { activeMonitors.forEach { it.onAppBackground() } },
+    )
     private val closed = AtomicBoolean(false)
+
+    init {
+        MainApplication.appForegroundTracker.addListener(foregroundListener)
+    }
 
     override fun invoke(
         request: KeelCapabilityRequest,
@@ -360,6 +377,7 @@ class RealmServiceInvoker(
     fun closeTabs(tabIds: Set<String>) {
         val ids = tabIds.toSet()
         if (ids.isEmpty()) return
+        topologies.clear(ids)
         val generations = ids.associateWith { tabId ->
             runtimeGenerations.merge(tabId, 1L) { current, _ -> current + 1L } ?: 1L
         }
@@ -387,8 +405,10 @@ class RealmServiceInvoker(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        MainApplication.appForegroundTracker.removeListener(foregroundListener)
         eventSubscriptions.clear()
         runtimeGenerations.clear()
+        topologies.close()
         val retiredStreams = replyStreams.values.toList()
         replyStreams.clear()
         uploads.clear()
@@ -496,6 +516,7 @@ class RealmServiceInvoker(
             }
             val opened = openRuntime(
                 tabId = request.tabId,
+                frontRevision = request.frontRevision,
                 profileJson = request.profileJson
                     ?: error("The verified Realm metadata is unavailable"),
                 packageBytes = request.packageBytes
@@ -531,20 +552,79 @@ class RealmServiceInvoker(
         check(frontRevisions.isCurrent(tabId, frontRevision)) {
             "The Front changed while the Service runtime was opening"
         }
+        val profileSequence = JSONObject(profileJson).getString("profileSequence").toULong()
         return DiscoveryEndpoint(
             frontId = renderActrId(runtime.reference.actrId()),
             serviceId = renderActrId(runtime.target),
             kind = "rpc",
+            generation = runtime.generation,
             discoverProfileCandidates = { type ->
-                runtime.reference.discoverProfileCandidates(actrType(type), DISCOVERY_CANDIDATE_LIMIT)
+                runtime.reference.discoverProfileCandidates(
+                    actrType(type), DISCOVERY_CANDIDATE_LIMIT, profileSequence, runtime.target,
+                )
             },
             applicationAssurance = { frontId, serviceId, dependencyIds ->
                 runtime.reference.getApplicationAssurance(frontId, serviceId, dependencyIds)
             },
-            actrAssuranceDetail = { frontId, actrId, digest ->
-                runtime.reference.getActrAssuranceDetail(frontId, actrId, digest)
+            profileAssuranceDetail = { frontId, serviceId, actrId, digest ->
+                runtime.reference.getProfileAssuranceDetail(frontId, serviceId, actrId, digest)
             },
         )
+    }
+
+    /** The tab's topology, shared by the badge, Discovery and its runtime. */
+    internal fun topology(tabId: String, frontRevision: String, profileJson: String): RealmTabTopology? =
+        topologies.topology(tabId, frontRevision, profileJson)
+
+    /**
+     * Applies a Front's `host:tab.setActiveTopology` selection once its staged
+     * revision is active. The Host publishes a committed candidate before the
+     * registry activates it, and activation clears the tab topology; applying
+     * earlier would let that cleanup erase the startup selection.
+     */
+    internal suspend fun selectTopology(
+        request: KeelCapabilityRequest,
+        edges: List<Pair<String, String>>,
+    ): List<Pair<String, String>> {
+        awaitRequestRevisionActive(request)
+        val profileJson = request.profileJson
+            ?: error("The verified Realm metadata is unavailable")
+        check(isRequestRevisionCurrent(request)) {
+            "The Front changed before the topology was applied"
+        }
+        val active = topologies.select(request.tabId, request.frontRevision, profileJson, edges)
+        check(isRequestRevisionCurrent(request)) {
+            "The Front changed while the topology was applied"
+        }
+        return active
+    }
+
+    /** The active edges of [tabId] at [frontRevision], or null before it exists. */
+    internal fun activeEdges(tabId: String, frontRevision: String): List<Pair<String, String>>? =
+        topologies.activeEdges(tabId, frontRevision)
+
+    /**
+     * Rejects a Verifier response whose runtime was replaced while the query
+     * was in flight (macOS `badgeAssurance` / Windows `BadgeAsync`).
+     */
+    internal fun confirmDiscoveryEndpoint(
+        tabId: String,
+        frontRevision: String,
+        endpoint: DiscoveryEndpoint,
+    ) {
+        check(frontRevisions.isCurrent(tabId, frontRevision)) {
+            "The Front changed while the Verifier replied"
+        }
+        val generation = runtimeGenerations[tabId] ?: 0L
+        val runtime = runtimes[tabId]?.takeIf { it.generation == generation }
+            ?: error("The Service connection changed while the Verifier replied")
+        check(
+            runtime.generation == endpoint.generation &&
+                renderActrId(runtime.reference.actrId()) == endpoint.frontId &&
+                renderActrId(runtime.target) == endpoint.serviceId,
+        ) {
+            "The Service connection changed while the Verifier replied"
+        }
     }
 
     private suspend fun openDiscoveryRuntime(
@@ -562,7 +642,7 @@ class RealmServiceInvoker(
                 runtimes.remove(tabId, existing)
                 existing.shutdown()
             }
-            val opened = openRuntime(tabId, profileJson, packageBytes, generation)
+            val opened = openRuntime(tabId, frontRevision, profileJson, packageBytes, generation)
             if (closed.get() || (runtimeGenerations[tabId] ?: 0L) != generation ||
                 !frontRevisions.isCurrent(tabId, frontRevision)
             ) {
@@ -579,14 +659,17 @@ class RealmServiceInvoker(
         val frontId: String,
         val serviceId: String,
         val kind: String,
+        /** Runtime generation the endpoint was opened at. */
+        val generation: Long,
         val discoverProfileCandidates: suspend (actrType: String) -> List<ActrId>,
         val applicationAssurance: suspend (
             frontId: String,
             serviceId: String?,
             dependencyIds: List<String>,
         ) -> VerifierResponse,
-        val actrAssuranceDetail: suspend (
+        val profileAssuranceDetail: suspend (
             frontId: String,
+            serviceId: String,
             actrId: String,
             expectedStateDigestHex: String,
         ) -> VerifierResponse,
@@ -629,6 +712,7 @@ class RealmServiceInvoker(
 
     private suspend fun openRuntime(
         tabId: String,
+        frontRevision: String,
         profileJson: String,
         packageBytes: ByteArray,
         generation: Long,
@@ -642,6 +726,7 @@ class RealmServiceInvoker(
             .optJSONObject("service") ?: capabilities.getJSONObject("hostModules").getJSONObject("host:service")
         val routes = serviceCapabilities.optJSONArray("rpc").stringSet()
         val events = serviceCapabilities.optJSONArray("events").stringSet()
+        val topology = topologies.topology(tabId, frontRevision, profileJson)
         val directory = File(appContext.filesDir, "realm-front-${UUID.randomUUID()}")
         if (!directory.mkdirs()) error("Could not create the Front runtime directory")
         val config = File(directory, "actr.toml")
@@ -659,6 +744,9 @@ class RealmServiceInvoker(
         }
         var node: ActrNode? = null
         var reference: ActrRefWrapper? = null
+        var networkHandle: NetworkEventHandleWrapper? = null
+        var monitorScope: CoroutineScope? = null
+        var networkMonitor: NetworkMonitor? = null
         try {
             val openedNode = ActrNode.newFromFrontWithMembershipAndEvents(
                 configPath = config.path,
@@ -669,14 +757,42 @@ class RealmServiceInvoker(
                 listener = listener,
             )
             node = openedNode
+            // Create the network event handle before `start()` and attach
+            // `NetworkMonitor` so the runtime receives the initial lifecycle
+            // state plus subsequent foreground/background and network changes.
+            val createdHandle = openedNode.createNetworkEventHandle()
+            networkHandle = createdHandle
+            val createdScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            monitorScope = createdScope
+            val createdMonitor = NetworkMonitor.createWithHandle(
+                context = appContext,
+                scope = createdScope,
+                getHandle = { createdHandle },
+            )
+            networkMonitor = createdMonitor
+            activeMonitors.add(createdMonitor)
+            createdMonitor.startMonitoring()
+
             val openedReference = openedNode.start()
             reference = openedReference
+            topology?.bind(openedReference)
             var lastError: Exception? = null
             val deadline = System.currentTimeMillis() + DISCOVERY_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
                 try {
                     val target = openedReference.discoverService(serviceType)
                     openedReference.preparePeerRpc(target, PEER_PREPARATION_TIMEOUT_MS)
+                    val peerSubscription = try {
+                        openedReference.subscribeRtcPeerStatus(
+                            target,
+                            ReconnectListener { onReconnect(tabId) },
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.w(TAG, e) { "Could not watch the Service peer state for $tabId" }
+                        null
+                    }
                     return Runtime(
                         runtimeId,
                         generation,
@@ -686,6 +802,11 @@ class RealmServiceInvoker(
                         routes,
                         events,
                         directory,
+                        peerSubscription,
+                        createdMonitor,
+                        createdScope,
+                        createdHandle,
+                        onReleaseMonitor = { activeMonitors.remove(it) },
                     )
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -695,6 +816,14 @@ class RealmServiceInvoker(
             }
             throw lastError ?: IllegalStateException("The Realm Service is not online")
         } catch (e: Exception) {
+            networkMonitor?.let {
+                activeMonitors.remove(it)
+                runCatching { it.stopMonitoring() }
+                    .onFailure { err -> AppLog.e(TAG, err) { "Could not stop failed Service network monitor" } }
+            }
+            runCatching { monitorScope?.cancel() }
+            runCatching { networkHandle?.close() }
+                .onFailure { AppLog.e(TAG, it) { "Could not close failed Service network event handle" } }
             runCatching { reference?.shutdown() }
                 .onFailure { AppLog.e(TAG, it) { "Could not shut down a failed Service runtime" } }
             runCatching { reference?.waitForShutdown() }
@@ -722,6 +851,7 @@ class RealmServiceInvoker(
         turnUrls = connection.turnUrls,
         trustedKeyBase64 = profile.getString("trustedFrontKeyBase64"),
         verifier = verifierConfig(profile),
+        observability = observabilityConfig(profile),
     )
 
     private fun actrType(value: String): ActrType {
@@ -775,16 +905,42 @@ class RealmServiceInvoker(
         val routes: Set<String>,
         val events: Set<String>,
         private val directory: File,
+        private val peerSubscription: RtcPeerStateSubscription?,
+        private val networkMonitor: NetworkMonitor,
+        private val monitorScope: CoroutineScope,
+        private val networkHandle: NetworkEventHandleWrapper,
+        private val onReleaseMonitor: (NetworkMonitor) -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
 
         suspend fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
+            onReleaseMonitor(networkMonitor)
+            runCatching { networkMonitor.stopMonitoring() }
+            runCatching { monitorScope.cancel() }
+            runCatching { networkHandle.close() }
+            runCatching { peerSubscription?.close() }
             runCatching { reference.setServiceEventPeer(null) }
             runCatching { reference.shutdown() }
             runCatching { reference.waitForShutdown() }
             node.close()
             directory.deleteRecursively()
+        }
+    }
+
+    /** Invalidates a badge round when the Service peer recovers or rebuilds. */
+    private class ReconnectListener(private val onReconnect: () -> Unit) : RtcPeerStateListener {
+        private var previous: WebRtcPeerStateBridge? = null
+
+        override suspend fun onState(state: WebRtcPeerStateBridge) {
+            val last = previous
+            previous = state
+            // Ignore the initial replay and changes to ICE path statistics.
+            if (last != null && state.sendable &&
+                (!last.sendable || state.pcGeneration != last.pcGeneration)
+            ) {
+                onReconnect()
+            }
         }
     }
 
@@ -836,6 +992,71 @@ private fun JSONArray?.stringSet(): Set<String> {
 }
 
 /**
+ * Tracks app-level foreground/background transitions across all started
+ * activities in the process. Moving between activities within Actrium starts
+ * the next activity before stopping the previous one, so [startedActivities]
+ * never empties and no spurious background transition is emitted.
+ * Configuration changes (e.g. rotation) are also ignored.
+ */
+internal class AppForegroundTracker {
+    class Listener(
+        val onForeground: () -> Unit,
+        val onBackground: () -> Unit,
+    )
+
+    private val listeners = ConcurrentHashMap.newKeySet<Listener>()
+    private val startedActivities = LinkedHashSet<Int>()
+    private var changingConfigurations = false
+    private var hasEnteredBackground = false
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    fun onActivityStarted(activityId: Int) {
+        val shouldNotifyForeground = synchronized(this) {
+            val wasEmpty = startedActivities.isEmpty()
+            startedActivities.add(activityId)
+            if (wasEmpty) {
+                val wasConfigChange = changingConfigurations
+                changingConfigurations = false
+                if (!wasConfigChange && hasEnteredBackground) {
+                    hasEnteredBackground = false
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        if (shouldNotifyForeground) {
+            listeners.forEach { it.onForeground() }
+        }
+    }
+
+    fun onActivityStopped(activityId: Int, isChangingConfigurations: Boolean) {
+        val shouldNotifyBackground = synchronized(this) {
+            val removed = startedActivities.remove(activityId)
+            changingConfigurations = isChangingConfigurations
+            if (removed && startedActivities.isEmpty() && !isChangingConfigurations) {
+                hasEnteredBackground = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotifyBackground) {
+            listeners.forEach { it.onBackground() }
+        }
+    }
+}
+
+/**
  * TOML basic-string quoting. [JSONObject.quote] must not be used here:
  * it emits JSON escapes such as "\/" for forward slashes, which are
  * invalid TOML and make the runtime config unparseable.
@@ -869,7 +1090,90 @@ internal data class VerifierConfig(
     val publicKey: String,
     val policyDigest: String,
     val profileSequence: ULong,
+    val allowUnboundStreams: Boolean,
 )
+
+/** Effective OpenTelemetry settings signed into the App Profile. */
+internal data class ObservabilityConfig(
+    val endpoint: String,
+    val logsEnabled: Boolean,
+)
+
+internal fun validateOtlpEndpoint(endpoint: String) {
+    require(endpoint.isNotEmpty() && endpoint.length <= 512) {
+        "The verified OTLP endpoint length is invalid"
+    }
+    require(endpoint.trim() == endpoint && endpoint.none { it.isWhitespace() || it.isISOControl() }) {
+        "The verified OTLP endpoint contains whitespace or control characters"
+    }
+    val uri = java.net.URI(endpoint)
+    val scheme = uri.scheme?.lowercase()
+    require(scheme == "https" || scheme == "otlp+https" || scheme == "otlp+grpcs") {
+        "The verified OTLP endpoint must use https://, otlp+https://, or otlp+grpcs://"
+    }
+    require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+        "The verified OTLP endpoint must not contain credentials, query parameters, or fragments"
+    }
+    if (uri.port != -1) {
+        require(uri.port in 1..65535) { "The verified OTLP endpoint port is invalid" }
+    }
+    val rawHost = uri.host?.trimEnd('.')?.lowercase()
+        ?: throw IllegalArgumentException("The verified OTLP endpoint has no host")
+    val unbracketed = rawHost.removeSurrounding("[", "]")
+    require(
+        unbracketed.isNotEmpty() &&
+            unbracketed != "localhost" &&
+            !unbracketed.endsWith(".localhost") &&
+            unbracketed != "local" &&
+            !unbracketed.endsWith(".local") &&
+            unbracketed != "alt" &&
+            !unbracketed.endsWith(".alt"),
+    ) {
+        "The verified OTLP endpoint must target a public host"
+    }
+    if (unbracketed.contains(':') || unbracketed.all { it.isDigit() || it == '.' }) {
+        val addr = java.net.InetAddress.getByName(unbracketed)
+        val bytes = addr.address
+        val isPrivateIpv4 = bytes.size == 4 && (
+            (bytes[0].toInt() and 0xFF) == 0 ||
+                (bytes[0].toInt() and 0xFF) == 10 ||
+                (bytes[0].toInt() and 0xFF) == 127 ||
+                ((bytes[0].toInt() and 0xFF) == 169 && (bytes[1].toInt() and 0xFF) == 254) ||
+                ((bytes[0].toInt() and 0xFF) == 172 && (bytes[1].toInt() and 0xFF) in 16..31) ||
+                ((bytes[0].toInt() and 0xFF) == 192 && (bytes[1].toInt() and 0xFF) == 168) ||
+                ((bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xFF) in 64..127)
+            )
+        val isPrivateIpv6 = bytes.size == 16 && (
+            addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress ||
+                ((bytes[0].toInt() and 0xFE) == 0xFC)
+            )
+        require(!addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isAnyLocalAddress && !addr.isMulticastAddress && !isPrivateIpv4 && !isPrivateIpv6) {
+            "The verified OTLP endpoint must target a public IP address"
+        }
+    }
+}
+
+/**
+ * Reads optional OpenTelemetry settings from the core-verified App Profile JSON.
+ */
+internal fun observabilityConfig(profile: JSONObject): ObservabilityConfig? {
+    val body = profile.optString("verifiedProfileBody", "")
+    if (body.isEmpty()) return null
+    val document = JSONObject(body)
+    if (!document.has("observability") || document.isNull("observability")) return null
+    val observability = document.getJSONObject("observability")
+    val endpoint = observability.getString("endpoint")
+    validateOtlpEndpoint(endpoint)
+    val logsEnabled = if (observability.has("logs_enabled") && !observability.isNull("logs_enabled")) {
+        observability.getBoolean("logs_enabled")
+    } else {
+        false
+    }
+    return ObservabilityConfig(endpoint = endpoint, logsEnabled = logsEnabled)
+}
 
 /**
  * Reads the Verifier copied from the core-accepted `AppProfileInfo` into the
@@ -886,6 +1190,7 @@ internal fun verifierConfig(profile: JSONObject): VerifierConfig? {
         publicKey = verifier.getString("publicKey"),
         policyDigest = verifier.getString("policyDigest"),
         profileSequence = sequence,
+        allowUnboundStreams = verifier.getBoolean("allowUnboundStreams"),
     )
 }
 
@@ -904,9 +1209,10 @@ internal fun runtimeConfig(
     turnUrls: List<String>,
     trustedKeyBase64: String,
     verifier: VerifierConfig?,
+    observability: ObservabilityConfig? = null,
 ): String {
     fun array(values: List<String>) = values.joinToString(", ", "[", "]") { tomlLiteral(it) }
-    val base = """
+    var config = """
         edition = 1
         [signaling]
         url = ${tomlLiteral(signalingUrl)}
@@ -929,12 +1235,25 @@ internal fun runtimeConfig(
         kind = "static"
         pubkey_b64 = ${tomlLiteral(trustedKeyBase64)}
     """.trimIndent()
-    if (verifier == null) return base
-    return base + "\n\n" + """
-        [verifier]
-        url = ${tomlLiteral(verifier.url)}
-        public_key = ${tomlLiteral(verifier.publicKey)}
-        policy_digest = ${tomlLiteral(verifier.policyDigest)}
-        profile_sequence = ${verifier.profileSequence}
-    """.trimIndent()
+    if (verifier != null) {
+        config += "\n\n" + """
+            [verifier]
+            url = ${tomlLiteral(verifier.url)}
+            public_key = ${tomlLiteral(verifier.publicKey)}
+            policy_digest = ${tomlLiteral(verifier.policyDigest)}
+            profile_sequence = ${verifier.profileSequence}
+            allow_unbound_streams = ${verifier.allowUnboundStreams}
+        """.trimIndent()
+    }
+    if (observability != null) {
+        config += "\n\n" + """
+            [observability]
+            tracing_enabled = true
+            tracing_endpoint = ${tomlLiteral(observability.endpoint)}
+            tracing_service_name = "actrium-client"
+            logs_enabled = ${observability.logsEnabled}
+            enforce_public_destination = true
+        """.trimIndent()
+    }
+    return config
 }

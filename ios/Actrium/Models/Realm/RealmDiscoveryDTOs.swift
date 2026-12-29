@@ -37,16 +37,38 @@ struct RealmDiscoveryTab: Codable, Sendable {
     let bindingId: UUID
     let title: String
     let realm: String
+    let initialSource: Bool
 
-    init(tabId: UUID, bindingId: UUID, title: String, realm: String) {
+    init(tabId: UUID, bindingId: UUID, title: String, realm: String, initialSource: Bool = false) {
         self.tabId = tabId
         self.bindingId = bindingId
         self.title = title
         self.realm = realm
+        self.initialSource = initialSource
+    }
+}
+
+struct RealmDiscoveryApp: Codable, Equatable, Sendable {
+    let displayName: String
+    let applicationTemplateId: String?
+    let providerId: String
+    let profileSequence: String
+    let verifierUrl: String?
+
+    init(
+        displayName: String, providerId: String, profileSequence: String, verifierUrl: String?,
+        applicationTemplateId: String? = nil
+    ) {
+        self.displayName = displayName
+        self.applicationTemplateId = applicationTemplateId
+        self.providerId = providerId
+        self.profileSequence = profileSequence
+        self.verifierUrl = verifierUrl
     }
 }
 
 struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
+    let app: RealmDiscoveryApp?
     let realm: String
     let frontPackage: String
     let primaryPackage: String
@@ -54,12 +76,14 @@ struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     let connection: RealmDiscoveryConnection?
     let instances: [RealmDiscoveryInstances]
     let discoveryId: UUID?
+    let activeEdges: [[String]]?
 
     init(
         realm: String, frontPackage: String, primaryPackage: String, packages: [RealmDiscoveryPackage],
         connection: RealmDiscoveryConnection? = nil, instances: [RealmDiscoveryInstances] = [],
-        discoveryId: UUID? = nil
+        discoveryId: UUID? = nil, app: RealmDiscoveryApp? = nil, activeEdges: [[String]]? = nil
     ) {
+        self.app = app
         self.realm = realm
         self.frontPackage = frontPackage
         self.primaryPackage = primaryPackage
@@ -67,17 +91,22 @@ struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
         self.connection = connection
         self.instances = instances
         self.discoveryId = discoveryId
+        self.activeEdges = activeEdges
     }
 }
 
 struct RealmDiscoveryPackage: Codable, Equatable, Sendable {
     let reference: String
     let actrType: String
+    let displayName: String?
     let dependencies: [RealmDiscoveryDependency]
 
-    init(reference: String, actrType: String, dependencies: [RealmDiscoveryDependency]) {
+    init(
+        reference: String, actrType: String, dependencies: [RealmDiscoveryDependency], displayName: String? = nil
+    ) {
         self.reference = reference
         self.actrType = actrType
+        self.displayName = displayName
         self.dependencies = dependencies
     }
 }
@@ -97,12 +126,17 @@ struct RealmDiscoveryInstances: Codable, Equatable, Sendable {
     let actrIds: [String]
     let limitReached: Bool
     let errorMessage: String?
+    let managedBinding: Bool?
 
-    init(actrType: String, actrIds: [String], limitReached: Bool = false, errorMessage: String? = nil) {
+    init(
+        actrType: String, actrIds: [String], limitReached: Bool = false,
+        errorMessage: String? = nil, managedBinding: Bool? = nil
+    ) {
         self.actrType = actrType
         self.actrIds = actrIds
         self.limitReached = limitReached
         self.errorMessage = errorMessage
+        self.managedBinding = managedBinding
     }
 }
 

@@ -9,22 +9,47 @@ internal sealed class BrowserAddressEditState
     // A focus bookmark survives blur and URL changes, but not another edit or tab binding.
     private long revision;
     private string address = "";
+    private string displayText = "";
     private string? draft;
     private string? beforeComposition;
+    private readonly Dictionary<Guid, string> tabDrafts = new();
 
     public bool IsEditing => draft is not null;
     public bool IsComposing => beforeComposition is not null;
     public string Text => draft ?? address;
 
-    public void Bind(Guid? tab, string displayAddress)
+    public string GetText(bool focused) => focused || IsEditing ? Text : displayText;
+
+    public void Bind(Guid? tab, string currentAddress, string? appTitle = null, string? pendingAddress = null)
     {
         if (tabId != tab)
         {
+            if (tabId is { } previousTab)
+            {
+                if (!string.IsNullOrWhiteSpace(draft) && draft != address)
+                    tabDrafts[previousTab] = draft;
+                else
+                    tabDrafts.Remove(previousTab);
+            }
             revision++;
-            EndEdit();
+            beforeComposition = null;
+            draft = tab is { } nextTab && tabDrafts.TryGetValue(nextTab, out var saved) ? saved : null;
         }
         tabId = tab;
-        address = displayAddress;
+        address = NavigationPolicy.GetAddressBarText(currentAddress, pendingAddress);
+        displayText = GetDisplayText(address, pendingAddress is null ? appTitle : null);
+    }
+
+    private static string GetDisplayText(string address, string? appTitle)
+    {
+        if (NavigationPolicy.IsInternalAddress(address))
+            return address;
+        if (!string.IsNullOrWhiteSpace(appTitle))
+            return appTitle;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return address;
+        var host = uri.Host;
+        return host.Length > 4 && host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
     }
 
     public void Edit(string text)
@@ -51,6 +76,8 @@ internal sealed class BrowserAddressEditState
     {
         beforeComposition = null;
         draft = null;
+        if (tabId is { } id)
+            tabDrafts.Remove(id);
     }
 
     public BrowserAddressFocus? Capture(int start, int length) =>
@@ -58,7 +85,9 @@ internal sealed class BrowserAddressEditState
 
     public bool TryRestore(BrowserAddressFocus saved)
     {
-        if (saved.TabId != tabId || saved.Revision != revision || IsEditing || IsComposing)
+        if (saved.TabId != tabId || saved.Revision != revision || IsComposing)
+            return false;
+        if (IsEditing && draft != saved.Draft)
             return false;
         draft = saved.Draft;
         return true;

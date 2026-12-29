@@ -986,7 +986,7 @@ test_publish_mode_uses_prepared_versions_without_mutating() {
   publish_python_package() { calls+=("publish_python_package"); }
   skip_python_package() { calls+=("skip_python_package"); }
   create_final_tag() { calls+=("create_final_tag"); }
-  publish_package_sync_repo() { calls+=("publish_package_sync_repo:$2"); }
+  publish_package_sync_repo() { echo "Unexpected SDK dispatch in all mode" >&2; exit 1; }
   publish_web_packages() { calls+=("publish_web_packages"); }
   publish_typescript_workload_package() { calls+=("publish_typescript_workload_package"); }
   publish_typescript_package() { calls+=("publish_typescript_package"); }
@@ -1726,6 +1726,8 @@ components = [
     {"name": "actr-cli-release", "kind": "cli_binary", "status": "success", "mode": "uploaded_12_assets_for_6_targets"},
     {"name": "Actrium macOS DMG", "kind": "macos_dmg", "status": "failure", "mode": "build_failed"},
     {"name": "Actrium Windows Installer", "kind": "windows_installer", "status": "success"},
+    {"name": "Actrium iOS IPA", "kind": "ios_ipa", "status": "success"},
+    {"name": "Actrium iOS IPA (rerun)", "kind": "ios_ipa", "status": "failure", "mode": "delivery_failed"},
     {"name": "ASP Agent", "kind": "agent", "status": "success"},
 ]
 with open(sys.argv[1], "w") as report:
@@ -1774,11 +1776,14 @@ assert "Rust Crates: 35/35 succeeded" in content
 assert "npm: 10/10 succeeded" in content
 assert "NuGet: 1/1 succeeded" in content
 assert "CLI: 6 platform targets · 12 assets" in content
-assert 'Published: <font color="info">49</font> / 50' in content
+assert 'Published: <font color="info">50</font> / 52' in content
+assert 'Failed: <font color="warning">2</font>' in content
 assert "Actrium macOS DMG: 0/1 succeeded" in content
 assert "Actrium Windows Installer: 1/1 succeeded" in content
+assert "Actrium iOS: 1/2 succeeded" in content
 assert "ASP Agent: 1/1 succeeded" in content
 assert "Actrium macOS DMG: <font color=\"warning\">build_failed</font>" in content
+assert "Actrium iOS IPA (rerun): <font color=\"warning\">delivery_failed</font>" in content
 assert "crate-0" not in content and "npm-0" not in content
 assert "https://github.com/Actrium/actrium/releases/tag/v1.2.3" in content
 assert "[Release report](https://github.com/Actrium/actrium/actions/runs/123/artifacts/456)" in content
@@ -2977,7 +2982,7 @@ test_release_train_jobs_check_out_the_release_commit() {
   local workflow=.github/workflows/release-train.yml job
   grep -Fq 'ref: ${{ steps.check.outputs.source_sha }}' "$workflow"
   grep -Fq 'ref: ${{ needs.gate.outputs.release_sha }}' "$workflow"
-  for job in create-tag create-release publish-rust publish-python publish-swift publish-kotlin publish-web \
+  for job in create-tag create-release publish-rust publish-python publish-web \
     build-typescript-native publish-typescript-workload publish-typescript collect-report notify-wechat; do
     if ! awk -v job="$job" '
       /^  [a-z-]+:$/ { active = ($1 == job ":") }
@@ -3063,6 +3068,7 @@ test_report_stage_merges_state_files
 test_report_keeps_required_desktop_failures "Actrium macOS DMG" publish-actrium-macos macos_dmg MACOS_RELEASE_JOB_RESULT
 test_report_keeps_required_desktop_failures "Actrium Windows Installer" publish-actrium-windows windows_installer WINDOWS_RELEASE_JOB_RESULT
 test_report_keeps_required_desktop_failures "Actrium Android APK" publish-actrium-android android_apk ANDROID_RELEASE_JOB_RESULT
+test_report_keeps_required_desktop_failures "Actrium iOS IPA" publish-actrium-ios ios_ipa IOS_RELEASE_JOB_RESULT
 test_report_keeps_registry_failures
 test_release_prepare_stages_workload_lockfile
 test_release_prepare_stages_actr_facade_manifest

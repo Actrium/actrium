@@ -7,17 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AC1234567890123456789012 /* GuestFileExportCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC1234567890123456789013; };
 		06003F9478A69D60FD7F0856 /* libPods-ActriumTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = DC9898C1A82CC64E51A8B19B /* libPods-ActriumTests.a */; };
 		442EB4E3928B6CB9A596ED32 /* libPods-Actrium.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 54BE6183EA33DF557E1EAE93 /* libPods-Actrium.a */; };
 		45693714731FFE1094AABA6D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9E8F106EEB5ACFC4B33B67C7 /* PrivacyInfo.xcprivacy */; };
-		AA20110022003300AA00BB02 /* ActriumVault in Frameworks */ = {isa = PBXBuildFile; productRef = AA20110022003300AA00BB03 /* ActriumVault */; };
 		AB20110022003300AA00BB02 /* ActriumCore in Frameworks */ = {isa = PBXBuildFile; productRef = AB20110022003300AA00BB03 /* ActriumCore */; };
-		E55904C52F1643D700514034 /* Highlightr in Frameworks */ = {isa = PBXBuildFile; productRef = E55904C42F1643D700514034 /* Highlightr */; };
-		E57012CD2F20D8BD0033B7CE /* A1SDK in Frameworks */ = {isa = PBXBuildFile; productRef = E57012CC2F20D8BD0033B7CE /* A1SDK */; };
-		E57012D02F20D8DD0033B7CE /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = E57012CF2F20D8DD0033B7CE /* Kingfisher */; };
+		AC1234567890123456789012 /* GuestFileExportCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC1234567890123456789013 /* GuestFileExportCall.swift */; };
 		E57743682F874DE3002CFB0A /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = E57743672F874DE3002CFB0A /* ZIPFoundation */; };
 		E5B7BB8A2FA1B0DC004E7692 /* Actr in Frameworks */ = {isa = PBXBuildFile; productRef = E5B7BB892FA1B0DC004E7692 /* Actr */; };
+		EDAD00000000000000000001 /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDAD00000000000000000002; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -31,14 +28,15 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		AC1234567890123456789013 /* GuestFileExportCall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../packages/actrium-platform/apple/ActriumIPC/Sources/ActriumIPC/GuestFileExportCall.swift"; sourceTree = SOURCE_ROOT; };
 		06927ECF5C93151FF890669A /* Pods-Actrium.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Actrium.release.xcconfig"; path = "Target Support Files/Pods-Actrium/Pods-Actrium.release.xcconfig"; sourceTree = "<group>"; };
 		54BE6183EA33DF557E1EAE93 /* libPods-Actrium.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Actrium.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		9E8F106EEB5ACFC4B33B67C7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		AC1234567890123456789013 /* GuestFileExportCall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../packages/actrium-platform/apple/ActriumIPC/Sources/ActriumIPC/GuestFileExportCall.swift"; sourceTree = SOURCE_ROOT; };
 		BDECA8F1C7AE7D67A02606DC /* Pods-Actrium.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Actrium.debug.xcconfig"; path = "Target Support Files/Pods-Actrium/Pods-Actrium.debug.xcconfig"; sourceTree = "<group>"; };
 		D9C80C30B5E155D6E036BF7D /* Pods-ActriumTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ActriumTests.release.xcconfig"; path = "Target Support Files/Pods-ActriumTests/Pods-ActriumTests.release.xcconfig"; sourceTree = "<group>"; };
 		DC9898C1A82CC64E51A8B19B /* libPods-ActriumTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-ActriumTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E55901A52F163A5B00514034 /* Actrium.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Actrium.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EDAD00000000000000000002 /* DiagnosticLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../packages/actrium-platform/apple/DiagnosticLog.swift"; sourceTree = SOURCE_ROOT; };
 		EA57E5712F30000000000002 /* ActriumTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ActriumTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA25C7CE8E06B92FA310903E /* Pods-ActriumTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ActriumTests.debug.xcconfig"; path = "Target Support Files/Pods-ActriumTests/Pods-ActriumTests.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -64,6 +62,8 @@
 		};
 		EA57E5712F30000000000003 /* ActriumTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
 			path = ActriumTests;
 			sourceTree = "<group>";
 		};
@@ -75,11 +75,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB20110022003300AA00BB02 /* ActriumCore in Frameworks */,
-				AA20110022003300AA00BB02 /* ActriumVault in Frameworks */,
-				E55904C52F1643D700514034 /* Highlightr in Frameworks */,
-				E57012CD2F20D8BD0033B7CE /* A1SDK in Frameworks */,
 				442EB4E3928B6CB9A596ED32 /* libPods-Actrium.a in Frameworks */,
-				E57012D02F20D8DD0033B7CE /* Kingfisher in Frameworks */,
 				E5B7BB8A2FA1B0DC004E7692 /* Actr in Frameworks */,
 				E57743682F874DE3002CFB0A /* ZIPFoundation in Frameworks */,
 			);
@@ -119,6 +115,7 @@
 		E559019C2F163A5B00514034 = {
 			isa = PBXGroup;
 			children = (
+				EDAD00000000000000000002 /* DiagnosticLog.swift */,
 				AC1234567890123456789013 /* GuestFileExportCall.swift */,
 				E55901A72F163A5B00514034 /* Actrium */,
 				EA57E5712F30000000000003 /* ActriumTests */,
@@ -150,6 +147,7 @@
 				E55901A22F163A5B00514034 /* Frameworks */,
 				E55901A32F163A5B00514034 /* Resources */,
 				F2C8D9F4DD72A5C3A8229D33 /* [CP] Copy Pods Resources */,
+				8CA889461B5B40558C563194 /* Generate Host Capability Catalog */,
 			);
 			buildRules = (
 			);
@@ -161,10 +159,6 @@
 			name = Actrium;
 			packageProductDependencies = (
 				AB20110022003300AA00BB03 /* ActriumCore */,
-				AA20110022003300AA00BB03 /* ActriumVault */,
-				E55904C42F1643D700514034 /* Highlightr */,
-				E57012CC2F20D8BD0033B7CE /* A1SDK */,
-				E57012CF2F20D8DD0033B7CE /* Kingfisher */,
 				E57743672F874DE3002CFB0A /* ZIPFoundation */,
 				E5B7BB892FA1B0DC004E7692 /* Actr */,
 			);
@@ -230,13 +224,9 @@
 			mainGroup = E559019C2F163A5B00514034;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */,
-				AA20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */,
-				E55904C32F1643D700514034 /* XCRemoteSwiftPackageReference "Highlightr" */,
-				E57012CB2F20D8BD0033B7CE /* XCRemoteSwiftPackageReference "a1-sdk-swift" */,
-				E57012CE2F20D8DD0033B7CE /* XCRemoteSwiftPackageReference "Kingfisher" */,
+				AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumCore" */,
 				E57743662F874DE3002CFB0A /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
-				E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "../packages/actr-swift" */,
+				E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "actr-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = E55901A62F163A5B00514034 /* Products */;
@@ -268,6 +258,20 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		8CA889461B5B40558C563194 /* Generate Host Capability Catalog */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Generate Host Capability Catalog";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/host-capability-catalog.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -e\nsource \"$SRCROOT/.xcode.env\"\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then source \"$SRCROOT/.xcode.env.local\"; fi\n\"$NODE_BINARY\" \"$SRCROOT/../packages/actrium/scripts/generate-host-capability-catalog.cjs\" --ios > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		AEF927766150842B7FDE0D19 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -298,13 +302,9 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-Actrium/Pods-Actrium-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			inputPaths = (
-			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-Actrium/Pods-Actrium-resources-${CONFIGURATION}-output-files.xcfilelist",
-			);
-			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -340,6 +340,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EDAD00000000000000000001 /* DiagnosticLog.swift in Sources */,
 				AC1234567890123456789012 /* GuestFileExportCall.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -613,7 +614,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.28.5;
+				MARKETING_VERSION = 0.15.0;
 				OTHER_CFLAGS = (
 					"$(inherited)",
 					"-fmodule-map-file=\"${PODS_ROOT}/Headers/Public/DoubleConversion/DoubleConversion.modulemap\"",
@@ -649,7 +650,7 @@
 					"-fmodule-map-file=\"${PODS_ROOT}/Headers/Public/react_utils/React-utils.modulemap\"",
 					"-fmodule-map-file=\"${PODS_ROOT}/Headers/Public/yoga/Yoga.modulemap\"",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios;
 				PRODUCT_NAME = Actrium;
 				REGISTER_APP_GROUPS = YES;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
@@ -793,8 +794,8 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 1.28.5;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.ios;
+				MARKETING_VERSION = 0.15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios;
 				PRODUCT_NAME = Actrium;
 				REGISTER_APP_GROUPS = YES;
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
@@ -833,7 +834,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.28.5;
+				MARKETING_VERSION = 0.15.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios.tests;
 				PRODUCT_NAME = ActriumTests;
 				SDKROOT = auto;
@@ -860,7 +861,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.28.5;
+				MARKETING_VERSION = 0.15.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios.tests;
 				PRODUCT_NAME = ActriumTests;
 				SDKROOT = auto;
@@ -905,45 +906,17 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		AA20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = "../packages/actrium-platform/apple/ActriumVault";
-		};
-		AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */ = {
+		AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actrium-platform/apple/ActriumCore";
 		};
-		E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "../packages/actr-swift" */ = {
+		E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "actr-swift" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actr-swift";
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		E55904C32F1643D700514034 /* XCRemoteSwiftPackageReference "Highlightr" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/raspu/Highlightr";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.3.0;
-			};
-		};
-		E57012CB2F20D8BD0033B7CE /* XCRemoteSwiftPackageReference "a1-sdk-swift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "git@github.com:authick/a1-sdk-swift.git";
-			requirement = {
-				branch = dev;
-				kind = branch;
-			};
-		};
-		E57012CE2F20D8DD0033B7CE /* XCRemoteSwiftPackageReference "Kingfisher" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/onevcat/Kingfisher.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 8.6.2;
-			};
-		};
 		E57743662F874DE3002CFB0A /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/weichsel/ZIPFoundation";
@@ -955,30 +928,10 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		AA20110022003300AA00BB03 /* ActriumVault */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AA20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */;
-			productName = ActriumVault;
-		};
 		AB20110022003300AA00BB03 /* ActriumCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */;
+			package = AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "ActriumCore" */;
 			productName = ActriumCore;
-		};
-		E55904C42F1643D700514034 /* Highlightr */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = E55904C32F1643D700514034 /* XCRemoteSwiftPackageReference "Highlightr" */;
-			productName = Highlightr;
-		};
-		E57012CC2F20D8BD0033B7CE /* A1SDK */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = E57012CB2F20D8BD0033B7CE /* XCRemoteSwiftPackageReference "a1-sdk-swift" */;
-			productName = A1SDK;
-		};
-		E57012CF2F20D8DD0033B7CE /* Kingfisher */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = E57012CE2F20D8DD0033B7CE /* XCRemoteSwiftPackageReference "Kingfisher" */;
-			productName = Kingfisher;
 		};
 		E57743672F874DE3002CFB0A /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -987,7 +940,7 @@
 		};
 		E5B7BB892FA1B0DC004E7692 /* Actr */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "../packages/actr-swift" */;
+			package = E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "actr-swift" */;
 			productName = Actr;
 		};
 /* End XCSwiftPackageProductDependency section */

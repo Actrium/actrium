@@ -11,6 +11,32 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiTargetsTest(unittest.TestCase):
+    def test_windows_verify_leaves_other_paths_in_control(self) -> None:
+        workflow = ".github/workflows/actrium-windows.yml"
+        macos = "macos/ActriumViewService/RendererLayerHosting.swift"
+        for paths in (
+            [],
+            ["windows/src/ActrRendererPool.cs"],
+            [macos],
+            ["packages/actr-swift/Package.swift"],
+        ):
+            with self.subTest(paths=paths):
+                expected = ci_targets.detect_targets(paths, full_run=False)
+                self.assertEqual(ci_targets.detect_targets([workflow, *paths], full_run=False), expected)
+                self.assertEqual(ci_targets.detect_targets([*paths, workflow], full_run=False), expected)
+
+    def test_windows_verify_preserves_full_triggers(self) -> None:
+        workflow = ".github/workflows/actrium-windows.yml"
+        for path in (".github/scripts/ci_targets.py", ".github/workflows/ci-swift.yml"):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([workflow, path], full_run=False)
+                self.assertTrue(all(targets.values()))
+                self.assertEqual(reasons, [f"full_trigger:{path}"])
+
+        targets, reasons = ci_targets.detect_targets([workflow], full_run=True)
+        self.assertTrue(all(targets.values()))
+        self.assertEqual(reasons, ["full_run"])
+
     def test_macos_host_changes_run_focused_native_checks(self) -> None:
         for path in (
             "macos/ActriumViewService/RendererLayerHosting.swift",
@@ -18,8 +44,10 @@ class CiTargetsTest(unittest.TestCase):
             "macos/scripts/sign-app.sh",
             "macos/scripts/build-app.sh",
             "macos/scripts/tests/test_sign_app.py",
+            "macos/scripts/tests/test_run_macos.py",
             "package.json",
             "scripts/actrium/filter-xcodebuild-output.sh",
+            "scripts/actrium/run-macos.sh",
         ):
             with self.subTest(path=path):
                 targets, reasons = ci_targets.detect_targets([path], full_run=False)
@@ -334,6 +362,45 @@ class CiTargetsTest(unittest.TestCase):
         targets, reasons = ci_targets.detect_targets([path], full_run=False)
         self.assertTrue(targets["rust_core"])
         self.assertIn(f"loran_deploy_lock:{path}", reasons)
+
+    def test_non_gate_github_paths_leave_other_paths_in_control(self) -> None:
+        exempt_paths = (
+            ".github/workflows/android-verify.yml",
+            ".github/workflows/ci-oci.yml",
+            ".github/workflows/keel-ci.yml",
+            ".github/workflows/pr-lint.yml",
+            ".github/scripts/verify_android_apk.sh",
+            ".github/scripts/verify_windows_installer.ps1",
+        )
+        macos = "macos/ActriumViewService/RendererLayerHosting.swift"
+        for path in exempt_paths:
+            for base_paths in ([], [macos]):
+                with self.subTest(path=path, base_paths=base_paths):
+                    expected = ci_targets.detect_targets(base_paths, full_run=False)
+                    self.assertEqual(ci_targets.detect_targets([path, *base_paths], full_run=False), expected)
+                    self.assertEqual(ci_targets.detect_targets([*base_paths, path], full_run=False), expected)
+
+    def test_macos_dmg_verifier_targets_only_macos_host(self) -> None:
+        path = ".github/scripts/verify_macos_dmg.sh"
+        targets, reasons = ci_targets.detect_targets([path], full_run=False)
+
+        self.assertTrue(targets["macos_host"])
+        self.assertTrue(targets["release_related"])
+        for name, enabled in targets.items():
+            if name not in ("macos_host", "release_related"):
+                self.assertFalse(enabled, f"unexpected target enabled: {name}")
+        self.assertEqual(reasons, [f"macos_host:{path}"])
+
+    def test_core_ci_paths_preserve_full_triggers(self) -> None:
+        for path in (
+            ".github/scripts/ci_targets.py",
+            ".github/scripts/ci_gate_test.py",
+            ".github/workflows/ci-gate.yml",
+        ):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([path], full_run=False)
+                self.assertTrue(all(targets.values()))
+                self.assertIn(f"full_trigger:{path}", reasons)
 
 
 if __name__ == "__main__":

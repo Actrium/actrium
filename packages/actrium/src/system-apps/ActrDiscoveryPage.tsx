@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, type AppStateStatus, NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   effectiveHealth, useAssurance,
@@ -11,7 +11,7 @@ import {
 import { DiscoveryTopology, Indicator } from './DiscoveryTopology';
 import { DiscoveryDetails } from './DiscoveryDetails';
 
-type ApplicationTab = { tabId: string; bindingId: string; title: string; realm: string };
+type ApplicationTab = { tabId: string; bindingId: string; title: string; realm: string; initialSource?: boolean };
 
 export type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<ApplicationTab[]>;
@@ -96,7 +96,7 @@ function isVisible(state: AppStateStatus | null): boolean {
   return state == null || state === 'active' || state === 'unknown';
 }
 
-function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: DiscoveryProps) {
+function useDiscoveryContent({ tabId, source, onSelect, onInitialSource, bridge: service }: DiscoveryProps) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
   const [visible, setVisible] = useState(() => isVisible(AppState.currentState));
@@ -142,6 +142,8 @@ function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: Disco
     void service.listDiscoveryTabs(tabId).then(async tabs => {
       if (!active) return;
       if (!source) {
+        const target = tabs.find(tab => tab.initialSource);
+        if (target && onInitialSource) return onInitialSource(target);
         setState({ status: 'ready', content: { kind: 'tabs', tabs } });
         return;
       }
@@ -157,7 +159,7 @@ function useDiscoveryContent({ tabId, source, onSelect, bridge: service }: Disco
       active = false;
       progress?.remove();
     };
-  }, [tabId, source, refresh, service, onSelect, visible]);
+  }, [tabId, source, refresh, service, onSelect, onInitialSource, visible]);
 
   const reload = () => {
     setState({ status: 'loading' });
@@ -187,6 +189,8 @@ function ApplicationTabList({ tabs, onSelect }: { tabs: ApplicationTab[]; onSele
 type DiscoveryProps = {
   tabId: string;
   source: ApplicationTab | null;
+  onInitialSource?: (tab: ApplicationTab) => void;
+  openOverview?: boolean;
   onSelect: (tab: ApplicationTab | null) => void;
   bridge?: Partial<RealmDiscoveryBridge>;
 };
@@ -221,7 +225,9 @@ function DiscoveryView(props: DiscoveryProps) {
   const model = useGraph(props);
   const { state, reload, loading, error, snapshot, packages, scope, assurance, summary, graphInvalidated } = model;
   const [narrow, setNarrow] = useState(false);
-  const [panel, setPanel] = useState<{ selection: Inspection; digest?: string }>();
+  const [panel, setPanel] = useState<{ selection: Inspection; digest?: string } | undefined>(
+    props.openOverview ? { selection: { kind: 'Overview' } } : undefined,
+  );
   const title = snapshot?.app?.displayName || source?.title || snapshot?.realm || 'ACTR Discovery';
   const currentNode = (selection?: Inspection) => {
     if (graphInvalidated || (selection?.kind !== 'Node' && selection?.kind !== 'Candidate') || !selection.id) return;
@@ -284,9 +290,15 @@ export function ActrDiscoveryPage({
   tabId, bridge = NativeModules.RealmService as Partial<RealmDiscoveryBridge> | undefined,
 }: { tabId: string; bridge?: Partial<RealmDiscoveryBridge> }) {
   const [source, setSource] = useState<ApplicationTab | null>(null);
+  const [initial, setInitial] = useState(true);
+  const select = useCallback((tab: ApplicationTab | null) => {
+    setInitial(false);
+    setSource(tab);
+  }, []);
   return (
     <DiscoveryView key={source ? source.tabId + '/' + source.bindingId : 'list'}
-      tabId={tabId} source={source} onSelect={setSource} bridge={bridge} />
+      tabId={tabId} source={source} onSelect={select} bridge={bridge}
+      onInitialSource={initial && !source ? setSource : undefined} openOverview={initial && !!source} />
   );
 }
 

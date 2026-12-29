@@ -97,6 +97,27 @@ class DistributionProfileTests(unittest.TestCase):
         prepared = self.prepare()
         self.assertEqual(prepared[KEYCHAIN_GROUPS], [f"{self.team}.{self.bundle}"])
 
+    def test_resolves_current_and_legacy_keychain_access_groups(self) -> None:
+        self.claims[KEYCHAIN_GROUPS] = [
+            "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)",
+            "$(AppIdentifierPrefix)io.actrium.actro",
+        ]
+        self.profile["Entitlements"][KEYCHAIN_GROUPS] = [f"{self.team}.*"]
+        prepared = self.prepare()
+        self.assertEqual(
+            prepared[KEYCHAIN_GROUPS],
+            [f"{self.team}.{self.bundle}", f"{self.team}." + "io.actrium.actro"],
+        )
+
+    def test_rejects_legacy_keychain_group_when_profile_only_authorizes_new_bundle(self) -> None:
+        self.claims[KEYCHAIN_GROUPS] = [
+            "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)",
+            "$(AppIdentifierPrefix)io.actrium.actro",
+        ]
+        self.profile["Entitlements"][KEYCHAIN_GROUPS] = [f"{self.team}.{self.bundle}"]
+        with self.assertRaisesRegex(ValueError, "Keychain Access Groups"):
+            self.prepare()
+
     def test_rejects_unauthorized_keychain_access_group(self) -> None:
         self.claims[KEYCHAIN_GROUPS] = ["OTHERTEAM.io.actrium.other"]
         self.profile["Entitlements"][KEYCHAIN_GROUPS] = [f"{self.team}.*"]

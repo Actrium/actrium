@@ -161,7 +161,7 @@ impl ConflictKeySpec {
     /// dispatch projects to the global [`ConflictKey::Serial`] barrier, so
     /// concurrency can never appear — the node uses this to keep a keyless actr
     /// on the serial `run_loop` with no scheduler (strategy A zero-overhead).
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
 

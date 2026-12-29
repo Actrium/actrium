@@ -78,6 +78,22 @@ struct RendererGuestMenuTests {
         #expect(presenter.present(tabId: tabId, reloadKey: 2, cancelTracking: cancelTracking, show: {}))
     }
 
+    @Test func appliesMenuAppearanceMatchingGuestTheme() throws {
+        let presenter = RendererGuestMenu()
+        let defaultCall = try JSONDecoder().decode(GuestMenuCall.self, from: Data(validRequest.utf8))
+        #expect(defaultCall.content.theme == nil)
+        #expect(presenter.makeMenu(defaultCall.content).appearance == nil)
+
+        for (theme, expectedName) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
+            let json = """
+            {"id":"\(id.uuidString)","reloadKey":1,"content":{"component":"Select","theme":"\(theme)",
+             "anchor":{"x":20,"y":14,"width":112,"height":36},"items":[{"value":"zh","label":"Chinese"}]}}
+            """
+            let call = try JSONDecoder().decode(GuestMenuCall.self, from: Data(json.utf8))
+            #expect(presenter.makeMenu(call.content).appearance?.name == expectedName)
+        }
+    }
+
     private var validRequest: String {
         """
         {"id":"\(id.uuidString)","reloadKey":1,"content":{"component":"Menu",

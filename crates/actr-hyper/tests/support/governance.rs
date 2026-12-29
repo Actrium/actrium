@@ -211,6 +211,7 @@ impl Nodes {
                     tracing_service_name: "governance-fixture".into(),
                     logs_enabled: false,
                     ca_cert_path: None,
+                    enforce_public_destination: false,
                 },
                 config_dir: dirs[i].path().into(),
                 trust: vec![],

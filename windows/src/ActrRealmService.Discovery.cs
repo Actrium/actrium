@@ -64,11 +64,12 @@ internal sealed partial class ActrRealmService
     {
         var parts = Core.ParseActrType(actrType);
         var type = new ActrType(parts.publisher, parts.name, parts.version);
+        var profile = plan.Realm.Profile;
         try
         {
-            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit)
+            var candidates = await reference.DiscoverProfileCandidates(type, DiscoveryCandidateLimit, profile.sequence, target)
                 .WaitAsync(cancellation).ConfigureAwait(false);
-            var ids = candidates.Where(candidate => candidate.Realm == plan.Realm.Profile.realmName)
+            var ids = candidates.Where(candidate => candidate.Realm == profile.realmName)
                 .Select(RenderDiscoveryId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             return new ActrDiscoveryInstances(actrType, ids, LimitReached: candidates.Length >= DiscoveryCandidateLimit);
         }
@@ -89,10 +90,30 @@ internal sealed partial class ActrRealmService
         var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         var candidates = snapshot.Instances.SelectMany(instances => instances.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
+        var result = await QueryAssuranceAsync(connection, candidates, cancellation).ConfigureAwait(false);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task<ActrDiscoveryAssurance> QueryAssuranceAsync(
+        ActrDiscoveryConnection connection, string[] candidates, CancellationToken cancellation)
+    {
         var result = await reference.GetApplicationAssurance(connection.FrontId, connection.ServiceId, candidates)
             .WaitAsync(cancellation).ConfigureAwait(false);
-        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
+    }
+
+    // Never prepare or retarget a peer for a badge refresh.
+    internal async Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)> BadgeAsync(
+        ActrDiscoveryInstances[] instances, bool unambiguous, CancellationToken cancellation)
+    {
+        var pair = DiscoveryConnection();
+        var ids = instances.SelectMany(item => item.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
+        var complete = unambiguous && instances.All(item => !item.LimitReached && item.ErrorMessage is null &&
+            item.ActrIds.Any(id => id != pair.FrontId && id != pair.ServiceId));
+        var result = await QueryAssuranceAsync(pair, ids, cancellation).ConfigureAwait(false);
+        if (pair != DiscoveryConnection()) throw DiscoveryConnectionChanged();
+        return (pair, result with { BadgeDependencies = ids, Complete = complete });
     }
 
     internal async Task<ActrDiscoveryAssurance> DiscoverEvidenceAsync(
@@ -100,7 +121,7 @@ internal sealed partial class ActrRealmService
     {
         var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
-        var result = await reference.GetActrAssuranceDetail(connection.FrontId, actrId, digest)
+        var result = await reference.GetProfileAssuranceDetail(connection.FrontId, connection.ServiceId, actrId, digest)
             .WaitAsync(cancellation).ConfigureAwait(false);
         await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);

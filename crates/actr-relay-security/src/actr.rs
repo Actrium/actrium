@@ -19,6 +19,7 @@ pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.channel";
 const ACTR_PROOF_DOMAIN: &[u8] = b"ACTR-CHANNEL-PROOF-V1\0";
 const ACTR_TRANSCRIPT_DOMAIN: &[u8] = b"ACTR-CHANNEL-TRANSCRIPT-V1\0";
 const ACTR_PROLOGUE_DOMAIN: &[u8] = b"ACTR-CHANNEL-PROLOGUE-V1\0";
+const ACTR_TRANSPORT_BINDING_DOMAIN: &[u8] = b"ACTR-CHANNEL-TRANSPORT-BINDING-V1\0";
 const ACTR_PROOF_PREFIX: &[u8] = b"\0ACTR-CHANNEL-PROOF-V1\0";
 
 /// Host-provided binding for a single Actr channel enrollment. The Realm
@@ -263,6 +264,12 @@ impl ActrChannelIdentity {
 pub struct VerifiedActrChannel {
     pub channel_id: String,
     pub transcript_digest: [u8; 32],
+    pub local_actr_public_key: [u8; 32],
+    pub local_noise_public_key: [u8; 32],
+    pub peer_noise_public_key: [u8; 32],
+    pub handshake_hash: [u8; 32],
+    pub transport_binding: [u8; 32],
+    pub transport_kind: String,
     pub peer_claims: ActrChannelClaims,
     pub peer_actr_public_key: [u8; 32],
     pub local_runtime_instance_id: String,
@@ -295,6 +302,7 @@ impl ActrChannelSession {
             target_service_actr_id,
             channel_id,
             true,
+            "relay",
             now,
         )
     }
@@ -312,6 +320,7 @@ impl ActrChannelSession {
             &service_actr_id,
             channel_id,
             false,
+            "relay",
             now,
         )
     }
@@ -332,11 +341,20 @@ impl ActrChannelSession {
             (peer_fingerprint, local_fingerprint)
         };
         let channel = format!("rtc-dtls-sha256:{first}:{second}");
-        if initiator {
-            Self::new_front(local, peer, &channel, now)
+        let target_service = if initiator {
+            peer
         } else {
-            Self::new_service(local, peer, &channel, now)
-        }
+            local.claims.actr_id.as_str()
+        };
+        Self::new(
+            local,
+            peer,
+            target_service,
+            &channel,
+            initiator,
+            "webrtc",
+            now,
+        )
     }
 
     fn new(
@@ -345,6 +363,7 @@ impl ActrChannelSession {
         target_service_actr_id: &str,
         channel_id: &str,
         initiator: bool,
+        transport_kind: &str,
         now: u64,
     ) -> Result<Self> {
         if local.expires_at <= now
@@ -366,6 +385,7 @@ impl ActrChannelSession {
         let mut prologue = ACTR_PROLOGUE_DOMAIN.to_vec();
         for value in [
             ACTR_CHANNEL_AUDIENCE,
+            transport_kind,
             local.claims.realm.as_str(),
             front_actr_id.as_str(),
             service_actr_id.as_str(),
@@ -374,6 +394,11 @@ impl ActrChannelSession {
         ] {
             push_string(&mut prologue, value);
         }
+        let transport_binding = Sha256::new()
+            .chain_update(ACTR_TRANSPORT_BINDING_DOMAIN)
+            .chain_update(&prologue)
+            .finalize()
+            .into();
         let certificate = serde_json::to_vec(&local.certificate)
             .map_err(|_| SecurityError("invalid local Actr certificate"))?;
         let mut session = SecureSession::with_handshake(
@@ -394,6 +419,8 @@ impl ActrChannelSession {
             service_actr_id,
             target_service_actr_id: target_service_actr_id.to_owned(),
             channel_id: channel_id.to_owned(),
+            transport_binding,
+            transport_kind: transport_kind.to_owned(),
             handshake_hash: None,
             transcript_digest: None,
             peer_proof_verified: false,
@@ -464,6 +491,8 @@ pub(super) struct ActrSessionState {
     service_actr_id: String,
     target_service_actr_id: String,
     channel_id: String,
+    transport_binding: [u8; 32],
+    transport_kind: String,
     handshake_hash: Option<[u8; 32]>,
     transcript_digest: Option<[u8; 32]>,
     peer_proof_verified: bool,
@@ -550,11 +579,21 @@ impl ActrSessionState {
             .peer_claims
             .clone()
             .ok_or(SecurityError("verified peer Actr claims unavailable"))?;
+        let handshake_hash = self
+            .handshake_hash
+            .ok_or(SecurityError("Noise handshake hash unavailable"))?;
+        let transcript_digest = self
+            .transcript_digest
+            .ok_or(SecurityError("Actr transcript unavailable"))?;
         self.verified = Some(VerifiedActrChannel {
             channel_id: self.channel_id.clone(),
-            transcript_digest: self
-                .transcript_digest
-                .ok_or(SecurityError("Actr transcript unavailable"))?,
+            transcript_digest,
+            local_actr_public_key: self.local_claims.actr_public_key,
+            local_noise_public_key: self.local_claims.noise_public_key,
+            peer_noise_public_key: peer_claims.noise_public_key,
+            handshake_hash,
+            transport_binding: self.transport_binding,
+            transport_kind: self.transport_kind.clone(),
             peer_actr_public_key: peer_claims.actr_public_key,
             local_runtime_instance_id: self.local_claims.runtime_instance_id.clone(),
             peer_runtime_instance_id: peer_claims.runtime_instance_id.clone(),

@@ -258,12 +258,13 @@ final class RealmService: RCTEventEmitter {
             client.request(tabId: tabId, operation: operation) { [weak self] reply in
                 switch reply.payload {
                 case .tabs(let tabs):
-                    resolve(tabs.map {
+                    resolve(tabs.map { (tab: RealmDiscoveryTab) -> [String: Any] in
                         [
-                            "tabId": $0.tabId.uuidString,
-                            "bindingId": $0.bindingId.uuidString,
-                            "title": $0.title,
-                            "realm": $0.realm,
+                            "tabId": tab.tabId.uuidString,
+                            "bindingId": tab.bindingId.uuidString,
+                            "title": tab.title,
+                            "realm": tab.realm,
+                            "initialSource": tab.initialSource,
                         ]
                     })
                 case .snapshot(let snapshot):
@@ -599,6 +600,17 @@ class BookmarksModule: NSObject {
 /// Logs to stderr and optionally sends to host for DevTools Console
 @objc(NativeLogger)
 class NativeLogger: NSObject {
+    @objc(reportError:json:)
+    func reportError(_ tab: String, json: String) {
+        DispatchQueue.main.async {
+            do {
+                try RendererProcessController.reportError(tab: tab, json: json)
+            } catch {
+                NSLog("Could not deliver renderer error report: %@", error.localizedDescription)
+            }
+        }
+    }
+
 
     // Remote log server for development
     private static let logServerURL = "http://localhost:9999/log"

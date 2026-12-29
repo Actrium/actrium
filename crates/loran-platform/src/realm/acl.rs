@@ -13,6 +13,9 @@ use crate::storage::db::get_database;
 use actr_protocol::realm_membership::Role;
 use actr_protocol::{Acl, ActrId, acl_rule};
 
+mod inspection;
+pub use inspection::{BoundInspection, InspectionPolicy};
+
 const ANONYMOUS_ACTR_TYPE: &str = "ANONCLNT";
 const VOICE_ACTR_TYPE: &str = "VOICE";
 const CHAT_ACTR_TYPE: &str = "CHAT";
@@ -554,28 +557,11 @@ impl ActrAcl {
         if source_realm != target.realm {
             return Ok(false);
         }
-        let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
-        )
-        .bind(&target.realm)
-        .bind(target.serial_number as i64)
-        .fetch_optional(&mut *conn)
-        .await?;
-        let Some(instance_acl) = instance_acl else {
+        let Some(acl) = Self::instance_policy_on(conn, target).await? else {
             return Self::can_discover_on(conn, source_realm, &target.realm, from_type, to_type)
                 .await;
         };
-        let acl = Acl::decode(instance_acl.as_slice())
-            .map_err(|error| RealmError::ParseError(format!("invalid instance ACL: {error}")))?;
-        let permitted = acl
-            .rules
-            .iter()
-            .filter(|rule| rule.from_type.to_program_identity() == from_type)
-            .filter_map(|rule| match &rule.source_realm {
-                Some(acl_rule::SourceRealm::Realm(realm)) if realm != source_realm => None,
-                Some(acl_rule::SourceRealm::AnyRealm(_)) => Some((rule, false)),
-                _ => Some((rule, true)),
-            })
+        let permitted = Self::matching_instance_rules(&acl, source_realm, from_type)
             .max_by_key(|(_, exact_realm)| *exact_realm)
             .is_some_and(|(rule, _)| rule.permission == acl_rule::Permission::Allow as i32);
         if !permitted {
@@ -586,6 +572,41 @@ impl ActrAcl {
                 .await?
                 .is_none_or(|acl| acl.access()),
         )
+    }
+
+    async fn instance_policy_on(
+        conn: &mut SqliteConnection,
+        target: &ActrId,
+    ) -> Result<Option<Acl>, RealmError> {
+        let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
+        )
+        .bind(&target.realm)
+        .bind(target.serial_number as i64)
+        .fetch_optional(&mut *conn)
+        .await?;
+        instance_acl
+            .map(|bytes| {
+                Acl::decode(bytes.as_slice()).map_err(|error| {
+                    RealmError::ParseError(format!("invalid instance ACL: {error}"))
+                })
+            })
+            .transpose()
+    }
+
+    fn matching_instance_rules<'a>(
+        acl: &'a Acl,
+        source_realm: &'a str,
+        from_type: &'a str,
+    ) -> impl Iterator<Item = (&'a actr_protocol::AclRule, bool)> {
+        acl.rules
+            .iter()
+            .filter(move |rule| rule.from_type.to_program_identity() == from_type)
+            .filter_map(move |rule| match &rule.source_realm {
+                Some(acl_rule::SourceRealm::Realm(realm)) if realm != source_realm => None,
+                Some(acl_rule::SourceRealm::AnyRealm(_)) => Some((rule, false)),
+                _ => Some((rule, true)),
+            })
     }
 }
 

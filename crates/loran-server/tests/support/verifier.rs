@@ -368,6 +368,122 @@ async fn rejected(response: reqwest::Response, status: StatusCode, code: &str) {
     assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
 }
 
+async fn check_rpc_authorization(
+    front: &Reporter,
+    service: &Reporter,
+    profile_sequence: u64,
+    config: &RealmVerifier,
+) {
+    use actr_protocol::verifier::rpc::{self, Channel, Grant, Request};
+
+    let channel = Channel {
+        caller: front.id(),
+        service: service.id(),
+        caller_runtime: "front-instance".into(),
+        service_runtime: "service-instance".into(),
+        transport: "relay".into(),
+        channel_id: "channel-1".into(),
+        caller_key: front.key.verifying_key().to_bytes().to_vec(),
+        service_key: service.key.verifying_key().to_bytes().to_vec(),
+        caller_noise: vec![3; 32],
+        service_noise: vec![4; 32],
+        handshake_hash: vec![5; 32],
+        transcript_digest: vec![6; 32],
+        transport_binding: vec![7; 32],
+        generation: 1,
+    };
+    let mut request = Request {
+        policy_digest: config.policy_bytes().unwrap().to_vec(),
+        profile_sequence,
+        channel: Some(channel),
+        route: "check.Echo.Ping".into(),
+        nonce: vec![8; 32],
+        requester: front.id(),
+        invocation_digest: vec![10; 32],
+    };
+    for (index, endpoint) in [front, service].into_iter().enumerate() {
+        request.nonce[0] = 8 + index as u8;
+        request.requester = endpoint.id();
+        let grant: Grant = decode(
+            endpoint
+                .post(rpc::PATH, endpoint.wrap(rpc::PATH, request.clone()))
+                .await,
+        )
+        .await;
+        let claims = grant.claims.as_ref().unwrap();
+        let credential_claims =
+            IdentityClaims::decode(endpoint.identity.credential.claims.clone()).unwrap();
+        assert_eq!(claims.request_digest, request.digest().to_vec());
+        assert!(!claims.measured);
+        assert_eq!(claims.authority_digest, claims.profile_digest);
+        assert!(claims.not_after_ms > claims.issued_at_ms);
+        assert_eq!(
+            claims.not_after_ms,
+            credential_claims.expires_at.saturating_mul(1000)
+        );
+        assert!(claims.not_after_ms - claims.issued_at_ms > 5_000);
+        check_proof(
+            &config.key().unwrap(),
+            &rpc::signing_input(claims).unwrap(),
+            &grant.signature,
+        )
+        .unwrap();
+        assert!(grant.verify(config, &request, claims.issued_at_ms).is_ok());
+        for change in [
+            |value: &mut Request| value.invocation_digest[0] ^= 1,
+            |value: &mut Request| value.channel.as_mut().unwrap().transcript_digest[0] ^= 1,
+            |value: &mut Request| value.route.push('x'),
+        ] {
+            let mut changed = request.clone();
+            change(&mut changed);
+            assert!(grant.verify(config, &changed, claims.issued_at_ms).is_err());
+        }
+    }
+    // A fresh HTTPS envelope cannot replay the previous RPC nonce.
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::UNAUTHORIZED,
+        "UNAUTHENTICATED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.requester = front.id();
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::FORBIDDEN,
+        "PERMISSION_DENIED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.channel.as_mut().unwrap().service_key[0] ^= 1;
+    rejected(
+        front
+            .post(rpc::PATH, front.wrap(rpc::PATH, request.clone()))
+            .await,
+        StatusCode::CONFLICT,
+        "STATE_CHANGED",
+    )
+    .await;
+    request.nonce[0] += 1;
+    request.requester = service.id();
+    let channel = request.channel.as_mut().unwrap();
+    channel.service_key = service.key.verifying_key().to_bytes().to_vec();
+    std::mem::swap(&mut channel.caller, &mut channel.service);
+    std::mem::swap(&mut channel.caller_key, &mut channel.service_key);
+    rejected(
+        service
+            .post(rpc::PATH, service.wrap(rpc::PATH, request))
+            .await,
+        StatusCode::FORBIDDEN,
+        "PERMISSION_DENIED",
+    )
+    .await;
+}
+
 fn assert_unverified_package(assurance: &ActrAssurance) {
     let claims = assurance.claims.as_ref().unwrap();
     assert_eq!(claims.result, AssuranceResult::Unknown as i32, "{claims:?}");
@@ -488,15 +604,15 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
     const UNCONFIGURED: &str = "unconfigured@localhost";
 
     let key = SigningKey::from_bytes(&[87; 32]);
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], &key);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
-    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let keel = host(KEEL_PROFILE, &[("host:service.call", true)]);
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: vec![HostPolicy {
             workload_profile: KEEL_PROFILE.into(),
             catalog_digest: hex::encode(keel.catalog_digest()),
-            capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
+            capability_classes: [("host:service.call".into(), CapabilityClass::NoEgress)].into(),
         }],
     };
     let mut harness = LoranHarness::start_configured(
@@ -751,7 +867,14 @@ host_manifest_files = ["keel.json"]"#,
     assert_eq!(config.url, endpoint);
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
     let assurance = front
-        .submit(&front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]))
+        .submit(&front.evidence(
+            1,
+            &front_archive,
+            &keel,
+            &rules,
+            &["host:service.call"],
+            &[],
+        ))
         .await;
     verify_actr_assurance(&config, &assurance, &front.id(), now_ms()).unwrap();
 
@@ -776,7 +899,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let key = SigningKey::from_bytes(&[86; 32]);
     let keel = host(
         KEEL_PROFILE,
-        &[("service.call", true), ("service.tell", false)],
+        &[("host:service.call", true), ("host:service.tell", false)],
     );
     let wasm = host(
         WASM_PROFILE,
@@ -825,9 +948,9 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             })
             .collect(),
     };
-    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["host:service.call"], &[], &key);
     let replacement_front_archive =
-        signed_front_archive(FRONT, SERVICE, &["service.call"], &["Text"], &key);
+        signed_front_archive(FRONT, SERVICE, &["host:service.call"], &["Text"], &key);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
     let unscoped_service_archive = signed_service_archive(UNSCOPED_SERVICE, &[], false, &key);
     let https_service_archive =
@@ -838,8 +961,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         hash_bytes(&https_service_archive),
         hash_bytes(&clean_same_type_https_service_archive)
     );
-    let ui_front_archive =
-        signed_front_archive(UI_FRONT, HTTPS_SERVICE, &["service.call"], &["Text"], &key);
+    let ui_front_archive = signed_front_archive(
+        UI_FRONT,
+        HTTPS_SERVICE,
+        &["host:service.call"],
+        &["Text"],
+        &key,
+    );
     let signer_link = SignerLink::new().await;
     let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, false, None, |dir, config, _| {
         fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
@@ -864,6 +992,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             writeln!(file, "\n[[services.packages.artifacts]]\npath = {:?}\npublisher_public_key = {:?}",
                 path, base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes())).unwrap();
         }
+        // A single platform setting must coexist with both Realm policies.
+        // Without a hosted ASP, existing discovery ACL checks still apply.
+        writeln!(file, r#"
+[services.verifier.inspection]
+enabled = true
+scope = "app_binding"
+"#).unwrap();
         for realm in [REALM, RED_REALM] {
             writeln!(file, "\n[services.verifier.realms.\"{realm}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
         }
@@ -960,8 +1095,16 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let profile = AppProfile::verify(&raw, REALM, &keys).unwrap();
     let config = profile.verifier.unwrap();
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
+    check_rpc_authorization(&front, &service, profile.sequence, &config).await;
 
-    let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let front_evidence = front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     // Malicious scoped WASM omitting the effective `host:wasm.data-stream` capability
     // must be rejected with 400 EVIDENCE_INVALID before persistence.
     let omitting_data_stream =
@@ -1032,6 +1175,23 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         )
         .await
     }
+    // Explicit deployment inspection remains unavailable without a hosted ASP.
+    let lookup = GetProfileBindingRequest {
+        policy_digest: request.policy_digest.clone(),
+        scope: Some(ProfileServiceScope {
+            service_actr_id: service.id(),
+            profile_sequence: profile.sequence,
+        }),
+        target_type: format!("{PUBLISHER}/{HTTPS_SERVICE}@1.0.0"),
+    };
+    rejected(
+        front
+            .post(BINDING_PATH, front.wrap(BINDING_PATH, lookup))
+            .await,
+        StatusCode::NOT_IMPLEMENTED,
+        BINDING_UNSUPPORTED,
+    )
+    .await;
     let partial = batch(&front, &request).await;
     use get_application_assurance_response::ApplicationOutcome::*;
     assert!(
@@ -1140,39 +1300,52 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
 
-    // Both instances of the transitively selected worker have independent
-    // signed conclusions. The unlisted instance has a discovery grant but
-    // cannot enter the Verifier batch.
+    // The Service has a direct grant to the worker. Only the replica
+    // also grants business discovery to the Front.
     let worker = Reporter::register_with_access(
         &harness,
         REALM,
         &https_service_archive,
         &key,
         label,
-        Some(FRONT),
+        Some(SERVICE),
     )
     .await;
-    let replica = Reporter::register_with_access(
-        &harness,
-        REALM,
-        &https_service_archive,
-        &key,
-        label,
-        Some(FRONT),
+    // Package registration writes the type-wide ACL. Give the replica an
+    // instance rule so it cannot overwrite the worker's Service grant.
+    let replica = Reporter::register(&harness, REALM, &https_service_archive, &key, label).await;
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let mut tx = db.get_pool().begin().await.unwrap();
+    platform::realm::acl::ActrAcl::save_instance_policy(
+        &mut tx,
+        &replica.identity.actr_id,
+        &Acl {
+            rules: vec![AclRule {
+                from_type: ActrType::from_program_identity(&format!("{PUBLISHER}/{FRONT}@1.0.0"))
+                    .unwrap(),
+                permission: actr_protocol::acl_rule::Permission::Allow as i32,
+                source_realm: Some(actr_protocol::acl_rule::SourceRealm::Realm(REALM.into())),
+            }],
+        },
     )
-    .await;
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     assert_ne!(worker.id(), replica.id());
-    for peer in [&worker, &replica] {
-        peer.submit(&peer.evidence(
+    let evidence = |peer: &Reporter| {
+        peer.evidence(
             1,
             &https_service_archive,
             &wasm,
             &rules,
             &["actr.receive", "net.https", WASM_DATA_STREAM_CAPABILITY],
             &[],
-        ))
-        .await;
-    }
+        )
+    };
+    worker.submit(&evidence(&worker)).await;
+    let replica_assurance = replica.submit(&evidence(&replica)).await;
     let graph_query = GetApplicationAssuranceRequest {
         dependency_actr_ids: vec![
             worker.id(),
@@ -1186,16 +1359,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     assert_eq!(graph_reply.actrs.len(), 5);
     assert!(matches!(&graph_reply.application_outcome,
         Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"));
-    for peer in [&worker, &replica] {
-        let assurance = node_assurance(&graph_reply, &peer.id());
-        assert_eq!(
-            verify_actr_assurance(&config, &assurance, &peer.id(), now_ms())
-                .unwrap()
-                .result,
-            AssuranceResult::Uncontrolled as i32,
-        );
-    }
-    let replica_state_digest = node_assurance(&graph_reply, &replica.id())
+    assert_eq!(
+        verify_actr_assurance(&config, &replica_assurance, &replica.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
+    let replica_state_digest = replica_assurance
         .claims
         .unwrap()
         .subject
@@ -1205,21 +1375,47 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
             Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
     };
-    denied(&graph_reply, &unscoped_service.id());
-    let db = platform::storage::db::Database::new(&harness.data_dir)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
-        .bind(REALM)
-        .bind(replica.identity.actr_id.serial_number as i64)
-        .bind(Acl::default().encode_to_vec())
-        .execute(db.get_pool())
-        .await
-        .unwrap();
-    let graph_reply = batch(&front, &graph_query).await;
+    // This fixture has no ASP. A direct ACL grant cannot establish a binding.
     denied(&graph_reply, &replica.id());
-    node_assurance(&graph_reply, &worker.id());
+    denied(&graph_reply, &worker.id());
+    denied(&graph_reply, &unscoped_service.id());
+    let wrong_primary = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        ..request.clone()
+    };
+    denied(&batch(&front, &wrong_primary).await, &worker.id());
+    let service_query = GetApplicationAssuranceRequest {
+        service_actr_id: Some(worker.id()),
+        dependency_actr_ids: vec![replica.id()],
+        ..request.clone()
+    };
+    let service_reply = batch(&service, &service_query).await;
+    assert_eq!(
+        verify_actr_assurance(
+            &config,
+            &node_assurance(&service_reply, &worker.id()),
+            &worker.id(),
+            now_ms()
+        )
+        .unwrap()
+        .result,
+        AssuranceResult::Uncontrolled as i32,
+    );
+    denied(&service_reply, &replica.id());
+    let revoked =
+        sqlx::query("UPDATE actr_instance_acl SET acl = ? WHERE realm = ? AND serial_number = ?")
+            .bind(Acl::default().encode_to_vec())
+            .bind(REALM)
+            .bind(replica.identity.actr_id.serial_number as i64)
+            .execute(db.get_pool())
+            .await
+            .unwrap();
+    assert_eq!(revoked.rows_affected(), 1);
+    let graph_reply = batch(&front, &graph_query).await;
+    denied(&graph_reply, &worker.id());
+    denied(&graph_reply, &replica.id());
     let denied_detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: replica.id(),
         policy_digest: graph_query.policy_digest.clone(),
         expected_state_digest: Some(replica_state_digest),
@@ -1323,7 +1519,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .as_mut()
         .unwrap()
         .requested_capabilities[0]
-        .capability_id = "service.call".into();
+        .capability_id = "host:service.call".into();
     refresh_digest(&mut substituted);
     rejected(
         service
@@ -1349,9 +1545,11 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
 
     // Text alone permits a light-green Front, while net.https makes the Service red.
     // Both declarations must still match their signed packages.
+    let mut red_front_package = selected(UI_FRONT, &ui_front_archive);
+    red_front_package["dependencies"] = json!({"service":"service"});
     let red_created = create_provider_realm_with(&client, &base, token, json!({
         "app_id": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
-            "front": selected(UI_FRONT, &ui_front_archive),
+            "front": red_front_package,
             "service": selected(HTTPS_SERVICE, &https_service_archive),
         }
     })).await;
@@ -1405,8 +1603,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     )
     .await;
     // Compromised Hyper trying to hide Text component on ui_front_archive => 400 EVIDENCE_INVALID
-    let lying_front =
-        red_front.evidence(1, &ui_front_archive, &keel, &rules, &["service.call"], &[]);
+    let lying_front = red_front.evidence(
+        1,
+        &ui_front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     rejected(
         red_front
             .post(STATE_PATH, red_front.wrap(STATE_PATH, lying_front))
@@ -1421,7 +1625,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             &ui_front_archive,
             &keel,
             &rules,
-            &["service.call"],
+            &["host:service.call"],
             &["Text"],
         ))
         .await;
@@ -1482,8 +1686,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     // The same verified archive that passed in REALM has no pin in RED_REALM.
     let unlisted_front =
         Reporter::register(&harness, RED_REALM, &front_archive, &key, red_label).await;
-    let unlisted_evidence =
-        unlisted_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let unlisted_evidence = unlisted_front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     assert_unverified_package(&unlisted_front.submit(&unlisted_evidence).await);
 
     // A second signed archive of the same ActrType & version with clean
@@ -1578,6 +1788,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     service_evidence = pending;
 
     let detail = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         include_state_data: true,
@@ -1633,8 +1844,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                 service.wrap(APPLICATION_PATH, request.clone()),
             )
             .await,
-        StatusCode::FORBIDDEN,
-        "PERMISSION_DENIED",
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
     )
     .await;
     request.service_actr_id = None;
@@ -1644,6 +1855,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
 
     use actr_protocol::realm_membership::{MembershipOp, Role};
     let find_service = GetActrAssuranceRequest {
+        scope: None,
         actr_id: service.id(),
         policy_digest: request.policy_digest.clone(),
         expected_state_digest: Some(
@@ -1772,7 +1984,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     for (revision, capability, components, profile, expected, reason) in [
         (
             2,
-            "service.call",
+            "host:service.call",
             vec![],
             KEEL_PROFILE,
             AssuranceResult::Unknown,
@@ -1780,7 +1992,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         ),
         (
             3,
-            "service.tell",
+            "host:service.tell",
             vec![],
             KEEL_PROFILE,
             AssuranceResult::Uncontrolled,
@@ -1788,7 +2000,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         ),
         (
             4,
-            "service.call",
+            "host:service.call",
             vec!["Text".into()],
             KEEL_PROFILE,
             AssuranceResult::Unknown,
@@ -1804,7 +2016,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         ),
         (
             6,
-            "service.call",
+            "host:service.call",
             vec![],
             LINKED_PROFILE,
             AssuranceResult::Unknown,
@@ -1829,7 +2041,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     // Keep a live green result while the accepted Front moves through an
     // unpinned rebuild configuration to a different digest for the same type.
     let cached_front = Reporter::register(&harness, REALM, &front_archive, &key, label).await;
-    let unchanged = cached_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let unchanged = cached_front.evidence(
+        1,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     let cached = cached_front.submit(&unchanged).await;
     let lookup = GetActrAssuranceRequest {
         actr_id: cached_front.id(),
@@ -1874,7 +2093,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         local_front.clone(),
     )
     .await;
-    let rebuild_evidence = front.evidence(7, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let rebuild_evidence = front.evidence(
+        7,
+        &front_archive,
+        &keel,
+        &rules,
+        &["host:service.call"],
+        &[],
+    );
     assert_unverified_package(&front.submit(&rebuild_evidence).await);
 
     let replacement = hex::encode(hash_bytes(&replacement_front_archive));

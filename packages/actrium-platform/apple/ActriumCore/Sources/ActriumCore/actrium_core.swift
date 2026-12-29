@@ -582,6 +582,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func authorizedSignedOrigin(origin: String, publisherIdentity: String?) throws  -> String
 
+    func fileOperation(origin: String, document: String, request: String) throws  -> String
+
     func getItem(origin: String, key: String) throws  -> String?
 
     func keepStorageSeparate(origin: String, publisherIdentity: String) throws  -> String
@@ -597,6 +599,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
     func setItem(origin: String, key: String, value: String) throws
 
     func storageMigrationToken(origin: String, publisherIdentity: String) throws  -> String?
+
+    func storedFilePath(origin: String, fileId: String) throws  -> String
 
     func writeAuthorized(origin: String, principal: String, publisherIdentity: String, mutation: GuestLocalStorageMutation, deadline: GuestLocalStorageDeadline) throws
 
@@ -719,6 +723,16 @@ open func authorizedSignedOrigin(origin: String, publisherIdentity: String?)thro
 })
 }
 
+open func fileOperation(origin: String, document: String, request: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestFileError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_file_operation(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(document),
+        FfiConverterString.lower(request),$0
+    )
+})
+}
+
 open func getItem(origin: String, key: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
     uniffi_actrium_core_fn_method_guestlocalstorage_get_item(self.uniffiClonePointer(),
@@ -792,6 +806,15 @@ open func storageMigrationToken(origin: String, publisherIdentity: String)throws
     uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterString.lower(publisherIdentity),$0
+    )
+})
+}
+
+open func storedFilePath(origin: String, fileId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestFileError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_stored_file_path(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(fileId),$0
     )
 })
 }
@@ -6285,16 +6308,18 @@ public struct RealmPackageInfo {
     public var href: String
     public var sha256: String
     public var actrType: String
+    public var displayName: String?
     public var dependencies: [RealmDependencyInfo]
     public var localPath: LocalRealmFront?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(reference: String, href: String, sha256: String, actrType: String, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
+    public init(reference: String, href: String, sha256: String, actrType: String, displayName: String?, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
         self.reference = reference
         self.href = href
         self.sha256 = sha256
         self.actrType = actrType
+        self.displayName = displayName
         self.dependencies = dependencies
         self.localPath = localPath
     }
@@ -6319,6 +6344,9 @@ extension RealmPackageInfo: Equatable, Hashable {
         if lhs.actrType != rhs.actrType {
             return false
         }
+        if lhs.displayName != rhs.displayName {
+            return false
+        }
         if lhs.dependencies != rhs.dependencies {
             return false
         }
@@ -6333,6 +6361,7 @@ extension RealmPackageInfo: Equatable, Hashable {
         hasher.combine(href)
         hasher.combine(sha256)
         hasher.combine(actrType)
+        hasher.combine(displayName)
         hasher.combine(dependencies)
         hasher.combine(localPath)
     }
@@ -6351,6 +6380,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
                 href: FfiConverterString.read(from: &buf),
                 sha256: FfiConverterString.read(from: &buf),
                 actrType: FfiConverterString.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf),
                 dependencies: FfiConverterSequenceTypeRealmDependencyInfo.read(from: &buf),
                 localPath: FfiConverterOptionTypeLocalRealmFront.read(from: &buf)
         )
@@ -6361,6 +6391,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.href, into: &buf)
         FfiConverterString.write(value.sha256, into: &buf)
         FfiConverterString.write(value.actrType, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
         FfiConverterSequenceTypeRealmDependencyInfo.write(value.dependencies, into: &buf)
         FfiConverterOptionTypeLocalRealmFront.write(value.localPath, into: &buf)
     }
@@ -6479,13 +6510,15 @@ public struct RealmVerifierInfo {
     public var url: String
     public var publicKey: String
     public var policyDigest: String
+    public var allowUnboundStreams: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(url: String, publicKey: String, policyDigest: String) {
+    public init(url: String, publicKey: String, policyDigest: String, allowUnboundStreams: Bool) {
         self.url = url
         self.publicKey = publicKey
         self.policyDigest = policyDigest
+        self.allowUnboundStreams = allowUnboundStreams
     }
 }
 
@@ -6505,6 +6538,9 @@ extension RealmVerifierInfo: Equatable, Hashable {
         if lhs.policyDigest != rhs.policyDigest {
             return false
         }
+        if lhs.allowUnboundStreams != rhs.allowUnboundStreams {
+            return false
+        }
         return true
     }
 
@@ -6512,6 +6548,7 @@ extension RealmVerifierInfo: Equatable, Hashable {
         hasher.combine(url)
         hasher.combine(publicKey)
         hasher.combine(policyDigest)
+        hasher.combine(allowUnboundStreams)
     }
 }
 
@@ -6526,7 +6563,8 @@ public struct FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer {
             try RealmVerifierInfo(
                 url: FfiConverterString.read(from: &buf),
                 publicKey: FfiConverterString.read(from: &buf),
-                policyDigest: FfiConverterString.read(from: &buf)
+                policyDigest: FfiConverterString.read(from: &buf),
+                allowUnboundStreams: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6534,6 +6572,7 @@ public struct FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterString.write(value.publicKey, into: &buf)
         FfiConverterString.write(value.policyDigest, into: &buf)
+        FfiConverterBool.write(value.allowUnboundStreams, into: &buf)
     }
 }
 
@@ -8333,6 +8372,98 @@ extension CoreError: Equatable, Hashable {}
 
 
 extension CoreError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+
+public enum GuestFileError: Swift.Error {
+
+
+
+    case Invalid(message: String)
+
+    case QuotaExceeded(message: String)
+
+    case Io(message: String)
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestFileError: FfiConverterRustBuffer {
+    typealias SwiftType = GuestFileError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestFileError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Invalid(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .QuotaExceeded(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .Io(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GuestFileError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+        case .Invalid(_ /* message is ignored*/):
+            writeInt(&buf, Int32(1))
+        case .QuotaExceeded(_ /* message is ignored*/):
+            writeInt(&buf, Int32(2))
+        case .Io(_ /* message is ignored*/):
+            writeInt(&buf, Int32(3))
+
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestFileError_lift(_ buf: RustBuffer) throws -> GuestFileError {
+    return try FfiConverterTypeGuestFileError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestFileError_lower(_ value: GuestFileError) -> RustBuffer {
+    return FfiConverterTypeGuestFileError.lower(value)
+}
+
+
+extension GuestFileError: Equatable, Hashable {}
+
+
+
+
+extension GuestFileError: Foundation.LocalizedError {
     public var errorDescription: String? {
         String(reflecting: self)
     }
@@ -12921,6 +13052,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_file_operation() != 4386) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12943,6 +13077,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_stored_file_path() != 53196) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044) {

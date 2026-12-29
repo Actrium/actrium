@@ -77,6 +77,40 @@ async fn authorization(id: &str) -> Authorization {
 }
 
 #[test]
+fn paired_service_only_grants_the_selected_direct_front() {
+    let mut profile = document(REALM);
+    let packages = profile["packages"].as_object_mut().unwrap();
+    packages.retain(|name, _| matches!(name.as_str(), "api" | "ui"));
+    profile["packages"]["api"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dependencies");
+    let mut auth = Authorization {
+        package_ref: "api".into(),
+        package_digest: "ab".repeat(32),
+        profile_sequence: 1,
+        actr_type: PRIMARY.into(),
+        manifest_digest: vec![9; 32],
+        actr_public_key: None,
+        document: profile.to_string(),
+        active: true,
+    };
+    assert_eq!(
+        auth.allowed_sources(REALM).unwrap(),
+        BTreeSet::from([FRONT.into()])
+    );
+    let other = REALM.replacen("managed@", "other@", 1);
+    assert!(auth.allowed_sources(&other).is_err());
+    profile["packages"]["ui"]["dependencies"] = json!({});
+    auth.document = profile.to_string();
+    assert!(auth.allowed_sources(REALM).unwrap().is_empty());
+    profile.as_object_mut().unwrap().remove("front_package");
+    profile["packages"].as_object_mut().unwrap().remove("ui");
+    auth.document = profile.to_string();
+    assert!(auth.allowed_sources(REALM).is_err());
+}
+
+#[test]
 fn signed_selection_limits_service_authority_to_unambiguous_direct_edges() {
     let mut auth = Authorization {
         package_ref: "api".into(),

@@ -472,7 +472,6 @@ impl IncomingGuard for ActriumServiceGuard {
             .peer_context
             .as_deref()
             .ok_or_else(missing_verified_channel)?;
-        let channel = verified_channel(context)?;
         let caller = request.caller.map(|(actr_id, _)| actr_id);
         if let Some(events) = &self.front_events
             && caller == Some(&context.peer_actr_id)
@@ -481,12 +480,22 @@ impl IncomingGuard for ActriumServiceGuard {
             // Front events are reliable Tells, not session-proved business RPCs.
             // The verified channel and the discovered Service identity authorize
             // only this declared route; FrontWorkload rechecks it before delivery.
+            verified_channel(context)?;
             return Ok(());
         }
         let business = envelope_request(request.envelope, request.metadata)?;
         if business.request_id.is_empty() {
             return Err(invalid_metadata("business requests require a request id"));
         }
+        let ancestor_context = (context.channel_id != business.channel_id)
+            .then(|| {
+                context.resolve_unexpired_in_channel_ancestor(
+                    &business.channel_id,
+                    crate::wire::relay::now_secs(),
+                )
+            })
+            .flatten();
+        let channel = verified_channel(ancestor_context.as_deref().unwrap_or(context))?;
         let request_signing_bytes = request_signing_bytes(&business);
         let guard = self.service.guard();
         let admission_key = (business.session_id.clone(), business.request_id.clone());
@@ -602,8 +611,16 @@ impl IncomingGuard for ActriumServiceGuard {
             .peer_context
             .as_deref()
             .ok_or_else(missing_verified_channel)?;
-        let channel = verified_channel(context)?;
         let business = chunk_request(request.chunk, request.metadata())?;
+        let ancestor_context = (context.channel_id != business.channel_id)
+            .then(|| {
+                context.resolve_unexpired_in_channel_ancestor(
+                    &business.channel_id,
+                    crate::wire::relay::now_secs(),
+                )
+            })
+            .flatten();
+        let channel = verified_channel(ancestor_context.as_deref().unwrap_or(context))?;
         self.service
             .guard()
             .authorize(business, &channel)

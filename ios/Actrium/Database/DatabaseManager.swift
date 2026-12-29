@@ -38,14 +38,14 @@ final class DatabaseManager {
     private func getDatabasePath() -> String {
         let fileManager = FileManager.default
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appFolder = appSupport.appendingPathComponent("Actro", isDirectory: true)
+        let appFolder = appSupport.appendingPathComponent("Actrium", isDirectory: true)
 
         // Create directory if needed
         if !fileManager.fileExists(atPath: appFolder.path) {
             try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
         }
 
-        return appFolder.appendingPathComponent("actro.db").path
+        return appFolder.appendingPathComponent("actrium.db").path
     }
 
     private func createTables() {

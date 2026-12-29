@@ -11,10 +11,13 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (Environment.GetEnvironmentVariable("ACTRIUM_LIFECYCLE_TEST_CHILD") == "1")
+            return ServeRendererAsync().GetAwaiter().GetResult();
         var privateClose = args is ["--private-close"];
         var libraryPages = args is ["--library-pages", _, _];
         var webFocus = args is ["--web-focus", _];
-        var webTabsOnly = args is ["--web-tabs"];
+        var lifecycle = args is ["--tab-lifecycle"];
+        var webTabsOnly = lifecycle || args is ["--web-tabs"];
         if (!privateClose && !webFocus && !webTabsOnly && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
@@ -32,14 +35,23 @@ internal static partial class Program
         if (!webTabsOnly)
             Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
         ApplicationConfiguration.Initialize();
+        VerifyAddressIcons();
 
         var firstPage = WritePage(profile, "initial.html");
+        if (lifecycle)
+            return RunNavigationProbe(assembly, firstPage, VerifyLifecycleAsync);
         var nextPage = WritePage(profile, "next.html");
+        if (webTabsOnly && RunProfileFailureProbe(assembly, profile, firstPage) != 0)
+            return 1;
         return RunNavigationProbe(assembly, firstPage, async form =>
         {
             await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
             if (webTabsOnly)
+            {
+                await VerifyPendingReloadAsync(form);
+                await VerifyInitializationFailureAsync(form, firstPage, nextPage);
                 return;
+            }
             await SelectedFileCapabilityProbe.RunAsync(form, profile);
             await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
             Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
@@ -106,6 +118,49 @@ internal static partial class Program
         }
         await (Task)type.GetMethod("CloseTabAsync", PrivateInstance)!.Invoke(form, [Value(tabs[1], "Id")])!;
         Console.WriteLine("[ok] Web tab switches keep the host covered in both directions");
+    }
+
+    private static Button ReloadButton(Form form)
+    {
+        var toolbar = form.GetType().GetField("toolbar", PrivateInstance)!.GetValue(form)!;
+        return (Button)toolbar.GetType().GetField("reloadButton", PrivateInstance)!.GetValue(toolbar)!;
+    }
+
+    private static async Task VerifyPendingReloadAsync(Form form)
+    {
+        const string target = "https://reload.invalid/slow";
+        var tab = form.GetType().GetField("activeTab", PrivateInstance)!.GetValue(form)!;
+        var core = ((WebView2)Value(tab, "WebView")!).CoreWebView2;
+        var requests = 0;
+        CoreWebView2Deferral? held = null;
+        void Serve(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
+        {
+            if (args.Request.Uri != target)
+                return;
+            args.Response = core.Environment.CreateWebResourceResponse(
+                new MemoryStream("<title>Reload</title>"u8.ToArray()), 200, "OK", "Content-Type: text/html\r\nCache-Control: no-store");
+            if (++requests == 1)
+                held = args.GetDeferral();
+        }
+
+        core.WebResourceRequested += Serve;
+        try
+        {
+            core.Navigate(target);
+            await WaitForAsync(() => held is not null, "The first request did not start.");
+            var button = ReloadButton(form);
+            if (!button.Enabled || core.Source == target)
+                throw new InvalidOperationException("Expected an enabled reload button before the new document committed.");
+            typeof(Button).GetMethod("OnClick", PrivateInstance)!.Invoke(button, [EventArgs.Empty]);
+            await WaitForAsync(() => requests == 2 && core.Source == target && Value(tab, "IsLoading") is false,
+                "Reload did not restart the pending request.");
+            Console.WriteLine("[ok] Reload restarts the pending request without revisiting the outgoing page");
+        }
+        finally
+        {
+            core.WebResourceRequested -= Serve;
+            held?.Complete();
+        }
     }
 
     private static async Task VerifyNavigationAsync(Form form, string guest, string firstPage, string nextPage)

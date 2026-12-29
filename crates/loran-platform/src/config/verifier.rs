@@ -1,5 +1,5 @@
 //! Files supplying the enabled Realm Verifier policies.
-use crate::realm::VerifierPolicyBinding;
+use crate::realm::{VerifierPolicyBinding, acl::InspectionPolicy};
 use actr_protocol::verifier::{LoadedPolicy, PrecheckPolicy, parse_host_manifest};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,6 +11,9 @@ use std::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifierConfig {
+    /// Opt-in inspection of live managed bindings, separate from the signed precheck policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<InspectionPolicy>,
     /// Version automatically assigned to newly created Realms.
     pub default_policy: Option<String>,
     /// Deployment-owned files for the current and previously assigned versions.
@@ -18,6 +21,32 @@ pub struct VerifierConfig {
     pub policies: BTreeMap<String, VerifierRealmConfig>,
     #[serde(default)]
     pub realms: BTreeMap<String, VerifierRealmConfig>,
+    /// Optional read-only source for verified runtime admissions.
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeAssuranceConfig {
+    pub realm: String,
+    pub service_id: uuid::Uuid,
+    /// The shared ASP placement and runtime-admission authority database.
+    pub asp_store: PathBuf,
+    pub hardware_profile_sha256: String,
+    /// Port of the loopback compute authority for release-baseline grants.
+    pub baseline_status_port: Option<u16>,
+    /// Independently approved release and Syd policy for closed OCI networking.
+    pub controlled_oci: Option<ControlledOciConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlledOciConfig {
+    pub operator_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_test: bool,
+    pub release_attestation_sha256: String,
+    pub syd_policy_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,8 +60,10 @@ pub struct VerifierRealmConfig {
 /// Invalid Realm files are isolated from the other deployments.
 #[derive(Debug)]
 pub struct VerifierPolicies {
+    pub inspection: Option<InspectionPolicy>,
     pub url: String,
     pub realms: BTreeMap<String, Option<Arc<LoadedPolicy>>>,
+    pub runtime_assurance: Option<RuntimeAssuranceConfig>,
     default_policy: Option<String>,
     versions: BTreeMap<String, Arc<LoadedPolicy>>,
 }
@@ -77,7 +108,9 @@ fn bundled_policy() -> Result<LoadedPolicy, String> {
     let policy = PrecheckPolicy::parse(include_bytes!("../../verifier/v1/rules.json"))?;
     let manifests = [
         include_bytes!("../../verifier/v1/keel-host.json").as_slice(),
+        include_bytes!("../../verifier/v1/keel-macos-host.json"),
         include_bytes!("../../verifier/v1/keel-windows-host.json"),
+        include_bytes!("../../verifier/v1/keel-ios-host.json"),
         include_bytes!("../../verifier/v1/wasm-host.json"),
         include_bytes!("../../verifier/v1/oci-host.json"),
     ]
@@ -141,8 +174,10 @@ impl VerifierConfig {
             crate::recording::warn!("Default Verifier policy version {version} is unavailable");
         }
         VerifierPolicies {
+            inspection: self.inspection.clone(),
             url,
             realms,
+            runtime_assurance: self.runtime_assurance.clone(),
             default_policy: self.default_policy.clone(),
             versions,
         }

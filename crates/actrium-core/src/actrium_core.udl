@@ -1111,6 +1111,7 @@ dictionary RealmPackageInfo {
     string href;
     string sha256;
     string actr_type;
+    string? display_name;
     sequence<RealmDependencyInfo> dependencies;
     LocalRealmFront? local_path;
 };
@@ -1119,6 +1120,7 @@ dictionary RealmVerifierInfo {
     string url;
     string public_key;
     string policy_digest;
+    boolean allow_unbound_streams;
 };
 
 dictionary AppProfileInfo {
@@ -1698,6 +1700,9 @@ enum GuestLocalStorageError {
     "DatabaseUnlockFailed",
 };
 
+[Error]
+enum GuestFileError { "Invalid", "QuotaExceeded", "Io" };
+
 dictionary GuestLocalStorageItem {
     string key;
     string value;
@@ -1716,6 +1721,10 @@ callback interface GuestLocalStorageDeadline {
 
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
+    [Throws=GuestFileError]
+    string stored_file_path(string origin, string file_id);
+    [Throws=GuestFileError]
+    string file_operation(string origin, string document, string request);
     constructor(string path);
     [Name=new_split]
     constructor(string path, GuestLocalStorage publisher);

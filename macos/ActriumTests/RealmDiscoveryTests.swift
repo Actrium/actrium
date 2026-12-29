@@ -11,10 +11,11 @@ struct RealmDiscoveryTests {
     @Test func listsRealmTabsAcrossWindowsAndRejectsClosedSources() async throws {
         let firstWindow = BrowserViewModel()
         let secondWindow = BrowserViewModel()
-        let discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
+        var discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
         let firstSource = Tab(title: "First Front")
         let secondSource = Tab(title: "Second Front")
         let closedSource = Tab(title: "Closed Front")
+        discovery.url = URL(string: "about:actr-discovery/\(secondSource.id)")
         firstWindow.tabs = [discovery, firstSource, Tab(title: "Unbound")]
         secondWindow.tabs = [secondSource]
 
@@ -30,6 +31,7 @@ struct RealmDiscoveryTests {
         #expect(sources.map(\.title) == ["First Front", "Second Front"])
         #expect(sources.map(\.realm) == ["demo@example.test", "demo@example.test"])
 
+        #expect(sources.map(\.initialSource) == [false, true])
         secondWindow.tabs = []
         let second = try #require(sources.first(where: { $0.tabId == secondSource.id }))
         let selection = try await send(
@@ -208,6 +210,7 @@ struct RealmDiscoveryTests {
         let snapshot = result.snapshot
         let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
         #expect(snapshot.app?.displayName == profile.displayName)
+        #expect(snapshot.app?.applicationTemplateId == profile.applicationTemplateId)
         #expect(snapshot.app?.providerId == profile.providerId)
         #expect(snapshot.app?.profileSequence == String(profile.sequence))
         #expect(snapshot.app?.verifierUrl == profile.verifier?.url)
@@ -229,6 +232,31 @@ struct RealmDiscoveryTests {
 
         let encoded = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
+    }
+
+    @Test func topologyIncludesIndirectInstancesWithOrWithoutVerifier() async throws {
+        let realm = "demo@example.test"
+        let verifier = RealmVerifierInfo(
+            url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
+        )
+        for configured in [false, true] {
+            let lookup = FrontLookup(realm: realm)
+            let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")],
+                                  verifier: configured ? verifier : nil)
+            let result = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _, _ in }) {
+                RealmServiceBinding.DiscoveryConnection(
+                    front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
+                    kind: .rpc, prepareService: { _ in }, lookup: { try await lookup.discover($0) },
+                    validate: {}
+                )
+            }
+            let rows = Dictionary(uniqueKeysWithValues: result.snapshot.instances.map { ($0.actrType, $0) })
+            let requests = await lookup.requests.sorted()
+            #expect(rows["example.test/nested@1.0.0"]?.actrIds == ["2c.\(realm)"])
+            #expect(rows["example.test/nested@1.0.0"]?.managedBinding != true)
+            #expect(requests == ["blocked", "cache", "front", "nested", "service", "worker"])
+        }
     }
 
     @Test func displaysTheConnectedServiceWhenDiscoveryWouldReturnADifferentService() async throws {
@@ -364,7 +392,7 @@ struct RealmDiscoveryTests {
         let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
         let verifier = RealmVerifierInfo(
             url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
-            policyDigest: String(repeating: "22", count: 32)
+            policyDigest: String(repeating: "22", count: 32), allowUnboundStreams: true
         )
         func connection(sequence: UInt64, verifier: RealmVerifierInfo?) throws -> RealmServiceBinding.Connection {
             try RealmServiceBinding.Connection(
@@ -378,6 +406,55 @@ struct RealmDiscoveryTests {
         #expect(disabled == stillDisabled)
         #expect(disabled != enabled)
         #expect(enabled != refreshed)
+    }
+
+    @Test func projectsSignedObservabilityIntoRuntimeConfigurationAndRejectsInsecureEndpoints() throws {
+        let profileValue = profile(dependencies: [], sequence: 1, verifier: nil)
+        let signedBody = Data(#"""
+        {
+          "provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},
+          "observability":{"endpoint":"otlp+https://otel.example.test","logs_enabled":true}
+        }
+        """#.utf8)
+        let binding = try RealmServiceBinding(
+            profile: profileValue,
+            verifiedProfileBody: signedBody,
+            front: Data(),
+            metadata: ActriumSessionMetadata(
+                program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+                packageDigest: Data(),
+                guestDigest: Data(),
+                protocolFingerprint: Data(),
+                runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+                programCapabilities: [],
+                routes: []
+            ),
+            trustedFrontKey: Data(),
+            capabilitiesJSON: #"{"hostModules":{}}"#,
+            permissions: []
+        )
+        #expect(binding.connection.observability == .init(endpoint: "otlp+https://otel.example.test", logsEnabled: true))
+        #expect(binding.configuration.contains("[observability]"))
+        #expect(binding.configuration.contains("tracing_enabled = true"))
+        #expect(binding.configuration.contains(#"tracing_endpoint = "otlp+https://otel.example.test""#))
+        #expect(binding.configuration.contains(#"tracing_service_name = "actrium-client""#))
+        #expect(binding.configuration.contains("logs_enabled = true"))
+        #expect(binding.configuration.contains("enforce_public_destination = true"))
+
+        for badEndpoint in [
+            "http://otel.example.test:4318",
+            "https://localhost:4317",
+            "https://127.0.0.1:4317",
+            "https://10.0.0.8:4317",
+            "https://user:secret@otel.example.test",
+        ] {
+            let badBody = Data("""
+            {"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]},"observability":{"endpoint":"\(badEndpoint)"}}
+            """.utf8)
+            #expect(throws: (any Error).self) {
+                try RealmServiceBinding.Connection(profile: profileValue, verifiedProfileBody: badBody)
+            }
+        }
     }
 
     private func profile(
@@ -401,10 +478,13 @@ struct RealmDiscoveryTests {
         )
     }
 
-    private func package(_ reference: String, dependencies: [RealmDependencyInfo] = []) -> RealmPackageInfo {
+    private func package(
+        _ reference: String, dependencies: [RealmDependencyInfo] = [], displayName: String? = nil
+    ) -> RealmPackageInfo {
         RealmPackageInfo(
             reference: reference, href: "https://example.test/\(reference).actr",
-            sha256: "", actrType: "example.test/\(reference)@1.0.0", dependencies: dependencies, localPath: nil
+            sha256: "", actrType: "example.test/\(reference)@1.0.0", displayName: displayName,
+            dependencies: dependencies, localPath: nil
         )
     }
 }

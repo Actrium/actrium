@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import React, { act, useEffect, useRef } from 'react';
 import { create } from 'react-test-renderer';
 import { createDocumentSelection } from './document-selection';
 
 let containers = [];
 const nativeRender = mock(async () => '<svg/>');
+const renderRestricted = mock(async () => '<svg/>');
 let plantuml;
 const range = {
   anchor: { unitId: 'text', offset: 0 },
@@ -35,25 +36,39 @@ function Renderer({ markdown: text, selection, theme, containerRenderers, onOpen
 }
 
 mock.module('react-native', () => ({
-  Text: 'text', View: 'view', Pressable: 'pressable',
-  DeviceEventEmitter: {}, NativeModules: {},
+  Text: 'text', View: 'view', ScrollView: 'scroll', Pressable: 'pressable',
+  DeviceEventEmitter: { addListener: () => ({ remove() {} }) }, NativeModules: {},
+  I18nManager: { getConstants: () => ({ localeIdentifier: 'en_US' }) },
   Platform: { OS: 'windows' }, PlatformColor: name => name, UIManager: {}, findNodeHandle: () => null,
 }));
 mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-markdown-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-mermaid-native-rn', () => ({}));
-mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({}));
+mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({ renderRestricted }));
 mock.module('@goaskaway/supramark-engines/rn', () => ({
   getNativeEngineAdapter: () => ({ engine: 'plantuml', render: nativeRender }),
   registerNativeEngineAdapter: adapter => { plantuml = adapter; },
 }));
-mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
-mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
-const { DocumentSelectionContext } = await import('./DocumentSelectionSurface');
+mock.module('@goaskaway/supramark-rn', () => ({
+  Supramark: Renderer,
+  createSupramarkViewport: () => {
+    const listeners = new Set();
+    return {
+      update: range => listeners.forEach(listener => listener(range)),
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    };
+  },
+}));
+mock.module('keel/host/preset', () => ({ FlatList: 'flat-list', InitialScrollContent: ({ children }) => children }));
+const { Platform } = await import('react-native');
+const { GuestFlatList } = await import('./GuestFlatList');
+const { RecoverableScrollView, ScrollRecoveryProvider } = await import('./scroll-recovery');
+const { DocumentSelectionSurface, DocumentSelectionContext } = await import('./DocumentSelectionSurface');
 
-const { Supramark } = await import('./guest-markdown-renderer.supramark');
+const { GuestMarkdown, Supramark } = await import('./guest-markdown-renderer.supramark');
 const { Supramark: WindowsSupramark } = await import('../../../../windows/rnw/GuestSupramark');
 const { GuestSelectionSurface } = await import('../../../../windows/rnw/GuestSelection');
+const hosts = [['shared', Supramark], ['windows', WindowsSupramark]];
 let renderer;
 let actEnvironment;
 
@@ -65,16 +80,18 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => renderer?.unmount());
   renderer = undefined;
+  Platform.OS = 'windows';
   containers = [];
   nativeRender.mockClear();
+  renderRestricted.mockClear();
   globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
 });
 
-async function render(props, surface) {
+async function render(props, surface, Component = Supramark) {
   await act(async () => {
     const tree = (
       <DocumentSelectionContext.Provider value={surface}>
-        <Supramark {...props} />
+        <Component {...props} />
       </DocumentSelectionContext.Provider>
     );
     if (renderer) renderer.update(tree);
@@ -82,8 +99,53 @@ async function render(props, surface) {
   });
 }
 
-test.each(['shared', 'windows'])('%s delegates unmodified streams and completion to Supramark', async platform => {
-  const Component = platform === 'windows' ? WindowsSupramark : Supramark;
+test.each(['macos', 'ios', 'android', 'windows'])('%s uses the shared fallback for every engine', async os => {
+  const { Platform } = await import('react-native');
+  const original = Platform.OS;
+  try {
+    Platform.OS = os;
+    await render({ markdown: 'test', theme: 'dark' }, undefined,
+      os === 'windows' ? WindowsSupramark : GuestMarkdown);
+    const fallback = renderer.root.findByType(Renderer).props.diagramErrorFallback;
+    const error = { code: 'render_error', message: 'error', details: 'native FFI' };
+    for (const engine of ['plantuml', 'mermaid', 'd2', 'graphviz', 'dot', 'echarts', 'vega-lite']) {
+      expect(fallback({ engine, source: 'source', error }).props).toMatchObject({
+        code: 'source', error, dark: true,
+      });
+    }
+  } finally {
+    Platform.OS = original;
+  }
+});
+
+test.each([
+  ['left', false, 'flex-start'], ['right', false, 'flex-end'], ['center', false, 'center'],
+  ['left', true, 'flex-end'], ['right', true, 'flex-start'],
+])('preserves %s error alignment in RTL=%s and scrolls only fixed heights', async (diagramAlign, rtl, alignSelf) => {
+  const { I18nManager } = await import('react-native');
+  const previous = I18nManager.isRTL;
+  try {
+    I18nManager.isRTL = rtl;
+    for (const diagramHeight of [undefined, 180]) {
+      await render({ markdown: 'test', diagramHeight, diagramAlign });
+      const { diagramErrorFallback } = renderer.root.findByType(Renderer).props;
+      const box = diagramErrorFallback({ engine: 'plantuml', source: 'A -> B', error: { message: 'error' } });
+      expect(box.props.style).toMatchObject({ height: diagramHeight, alignSelf });
+      expect(box.props.children.type === 'scroll').toBe(diagramHeight !== undefined);
+    }
+  } finally {
+    I18nManager.isRTL = previous;
+  }
+});
+
+test('GuestMarkdown schedules parsing without a host override', async () => {
+  await render({ markdown: 'Hello' }, undefined, GuestMarkdown);
+  const { scheduleDocumentParse } = renderer.root.findByType(Renderer).props;
+  const signal = new AbortController().signal;
+  expect(await scheduleDocumentParse(async () => 'parsed', signal, 'Hello')).toBe('parsed');
+});
+
+test.each(hosts)('%s delegates unmodified streams and completion to Supramark', async (_, Component) => {
   const markdown = '  [link](https://example.org) ![image](a.png)\n:::video\n:::\n:::vison\n:::\n$x$\n';
   const onPreviewError = mock();
   const update = async (source, sourceState) => {
@@ -104,8 +166,40 @@ test.each(['shared', 'windows'])('%s delegates unmodified streams and completion
   expect(last.markdown).toBe(markdown + 'end');
   expect(last.sourceState).toBe('complete');
   expect(last.scheduleDocumentParse).toBe(first.scheduleDocumentParse);
+  expect(last.diagramErrorFallback).toBe(first.diagramErrorFallback);
   last.onError(new Error('Parse failed'));
   expect(onPreviewError).toHaveBeenCalledTimes(1);
+});
+
+test.each(hosts)('%s preserves diagram layout across streaming updates and resets omitted options', async (_, Component) => {
+  const update = async props => {
+    await render(props, undefined, Component);
+    return renderer.root.findByType(Renderer).props.config;
+  };
+  const defaults = await update({ markdown: 'A' });
+  const layout = { diagramHeight: 300, diagramAlign: 'center' };
+  const configured = await update({ markdown: 'AB', ...layout });
+  expect(configured.diagram).toEqual({ ...defaults.diagram, height: 300, align: 'center' });
+  expect(configured.diagram.defaultCache).toEqual({ maxSize: 256 });
+  expect(await update({ markdown: 'ABC', ...layout })).toBe(configured);
+  const aligned = await update({ markdown: 'ABC', diagramAlign: 'right' });
+  expect(aligned.diagram.height).toBeUndefined();
+  expect(aligned.diagram.align).toBe('right');
+  const fixed = await update({ markdown: 'ABC', diagramHeight: 200 });
+  expect(fixed.diagram.height).toBe(200);
+  expect(fixed.diagram.align).toBeUndefined();
+  expect(await update({ markdown: 'ABC' })).toBe(defaults);
+});
+
+test('Windows preserves padding and leaves text line heights to Supramark', async () => {
+  await act(async () => {
+    renderer = create(<WindowsSupramark markdown="Inline $x$" paddingHorizontal={12} />);
+  });
+  const { styles } = renderer.root.findByType(Renderer).props;
+  expect(styles.root.paddingHorizontal).toBe(12);
+  for (const key of ['paragraph', 'listItemText', 'tableCellText']) {
+    expect(styles[key]?.lineHeight).toBeUndefined();
+  }
 });
 
 test.each(['light', 'dark'])('keeps errors selectable and literal in the %s theme', async theme => {
@@ -115,13 +209,30 @@ test.each(['light', 'dark'])('keeps errors selectable and literal in the %s them
   expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
 });
 
-test('applies the source length limit only to ordinary Markdown', async () => {
+test.each(hosts)('%s rejects invalid options before rendering Markdown', async (_, Component) => {
+  for (const [options, message] of [
+    [{ sourceState: 'pending' }, 'Invalid Markdown source state.'],
+    [{ paddingHorizontal: -1 }, 'Invalid Markdown padding.'],
+    [{ diagramHeight: 0 }, 'Invalid diagram height.'],
+    [{ diagramHeight: -1 }, 'Invalid diagram height.'],
+    [{ diagramHeight: Infinity }, 'Invalid diagram height.'],
+    [{ diagramHeight: '300' }, 'Invalid diagram height.'],
+    [{ diagramAlign: 'start' }, 'Invalid diagram alignment.'],
+    [{ variant: 'unknown' }, 'Invalid Markdown variant.'],
+  ]) {
+    await render({ markdown: 'Hello', ...options }, undefined, Component);
+    expect(renderer.toJSON().children).toEqual([message]);
+    expect(renderer.root.findAllByType(Renderer)).toHaveLength(0);
+  }
+});
+
+test.each(hosts)('%s applies the source length limit only to ordinary Markdown', async (_, Component) => {
   const markdown = 'x'.repeat(64 * 1024 + 1);
-  await render({ markdown });
+  await render({ markdown }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
-  await render({ markdown, variant: 'error' });
+  await render({ markdown, variant: 'error' }, undefined, Component);
   expect(renderer.root.findByType('text').props.children).toBe(markdown);
-  await render({ markdown: null, variant: 'error' });
+  await render({ markdown: null, variant: 'error' }, undefined, Component);
   expect(renderer.toJSON().children).toEqual(['Invalid Markdown source.']);
 });
 
@@ -132,20 +243,31 @@ test.each([
   '@startuml\ntitle %load_json("/tmp/private.json")\n@enduml',
   '@startuml\nAlice -> Bob: <img:/tmp/private.png>\n@enduml',
   '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
-  '@startuml\nAlice -> Bob:   \n@enduml',
-  '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
-])('blocks unsafe PlantUML at the native adapter', code => {
-  expect(() => plantuml.render(code)).toThrow('Unsupported Guest PlantUML diagram.');
+  '@startuml\nBob --> Alice: \uff08return\uff09 %getenv("HOME")\n@enduml',
+])('propagates restricted PlantUML denials without retrying the trusted adapter', async code => {
+  const denied = Object.assign(new Error('PlantUML resource access denied'), { code: 'RESOURCE_DENIED' });
+  renderRestricted.mockRejectedValueOnce(denied);
+  await expect(plantuml.render(code)).rejects.toBe(denied);
+  expect(renderRestricted).toHaveBeenCalledTimes(1);
+  expect(renderRestricted).toHaveBeenCalledWith(code);
   expect(nativeRender).not.toHaveBeenCalled();
 });
 
 test.each([
+  '@startuml\ntitle Welcome\nAlice -> Bob: Hello: Bob\n@enduml',
+  '@startuml\nparticipant "Alice\uff08A\uff09"\n@enduml',
   '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
   '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
   '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
-])('renders plain PlantUML declarations and relationships', async (code) => {
-  await plantuml.render(code, {});
-  expect(nativeRender).toHaveBeenCalledWith(code, {});
+  // language-allow: Original sequence diagram with full-width parentheses in the return label.
+  '@startuml\nBob -> Alice : 同步消息\nBob --> Alice : 虚线（返回）\nBob ->> Alice : 细箭头\n@enduml',
+  // language-allow: Exercise every supported Chinese punctuation mark in a message label.
+  '@startuml\nAlice -> Bob: 【通知】“你好，世界！”‘确认’：《指南》；甲、乙（选一）…—继续？完成。\n@enduml',
+])('forwards self-contained PlantUML unchanged to restricted rendering', async code => {
+  expect(plantuml.engine).toBe('plantuml');
+  expect(await plantuml.render(code, {})).toBe('<svg/>');
+  expect(renderRestricted).toHaveBeenCalledWith(code);
+  expect(nativeRender).not.toHaveBeenCalled();
 });
 
 async function renderWeather(format, value, theme) {
@@ -223,13 +345,13 @@ test('copies toolbar selections through the Host selection surface', async () =>
   expect(copied.mock.calls).toEqual([['# First'], ['First']]);
 });
 
-test('releases the selection when switching to literal errors', async () => {
+test.each(hosts)('%s releases the selection when switching to literal errors', async (_, Component) => {
   const surface = createDocumentSelection();
   const copy = mock();
-  await render({ markdown: 'First' }, surface);
+  await render({ markdown: 'First' }, surface, Component);
   renderer.root.findByType('paragraph').props.onSelect();
   surface.copy(copy);
-  await render({ markdown: 'Error', variant: 'error' }, surface);
+  await render({ markdown: 'Error', variant: 'error' }, surface, Component);
   surface.copy(copy);
   expect(copy.mock.calls).toEqual([['First']]);
 });
@@ -303,4 +425,266 @@ test.each(['light', 'dark'])('HTML card shows a compact %s label and opens only 
   expect(onOpenHtmlPage).not.toHaveBeenCalled();
   await untitled.props.onPress();
   expect(onOpenHtmlPage.mock.calls).toEqual([[{ title: '', html: '<p>other</p>' }]]);
+});
+
+test('unrelated history updates leave an unchanged document mounted without rendering it again', async () => {
+  const history = { markdown: 'Saved answer', sourceState: 'complete', theme: 'light' };
+  await render(history);
+  const first = renderer.root.findByType(Renderer).props;
+  await render({ ...history });
+  expect(renderer.root.findByType(Renderer).props).toBe(first);
+  await render({ ...history, theme: 'dark' });
+  expect(renderer.root.findByType(Renderer).props.theme).toBe('dark');
+});
+
+async function renderSelectionHost(os) {
+  Platform.OS = os;
+  await act(async () => {
+    renderer = create(
+      <DocumentSelectionSurface tabId="tab" writeText={mock()} toolbar={os === 'android'}>
+        <ScrollRecoveryProvider tabId="tab" scrollViewComponent="scroll">
+          <RecoverableScrollView testID="outer">
+            <RecoverableScrollView testID="inner">
+              <GuestFlatList><Supramark markdown="hello world" /></GuestFlatList>
+            </RecoverableScrollView>
+            <Supramark markdown="outer document" />
+          </RecoverableScrollView>
+          <RecoverableScrollView testID="sibling" />
+          <RecoverableScrollView testID="disabled" scrollEnabled={false}>
+            <Supramark markdown="other" />
+          </RecoverableScrollView>
+        </ScrollRecoveryProvider>
+      </DocumentSelectionSurface>
+    );
+  });
+  const scroll = id => renderer.root.findAllByType('scroll').find(s => s.props.testID === id).props.scrollEnabled;
+  const [first, outer, second] = renderer.root.findAllByType(Renderer).map(node => node.props.selection);
+  return { first, outer, second, scroll, surface: renderer.root.findByType('view').props };
+}
+
+test('iOS keeps a selection through handle contact and release, then clears on a background tap', async () => {
+  const { first, surface } = await renderSelectionHost('ios');
+  const clearSelection = mock();
+  first.onHandleReady({ clearSelection });
+  const event = { nativeEvent: {} };
+  const start = () => surface.onTouchStartCapture(event);
+  const end = () => surface.onTouchEnd(event);
+  start();
+  await act(async () => first.onGestureActiveChange(true));
+  first.onSelectionChange(range);
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  start();
+  expect(clearSelection).not.toHaveBeenCalled();
+  await act(async () => first.onGestureActiveChange(true));
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  // A responder grant can arrive before touch capture.
+  await act(async () => first.onGestureActiveChange(true));
+  start();
+  await act(async () => first.onGestureActiveChange(false));
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  surface.onTouchMoveCapture(event);
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  surface.onTouchCancelCapture(event);
+  end();
+  expect(clearSelection).not.toHaveBeenCalled();
+  start();
+  end();
+  expect(clearSelection).toHaveBeenCalledTimes(1);
+});
+
+test.each(['ios', 'android'])('%s locks only ancestor scroll views while dragging', async os => {
+  const { first, second, scroll } = await renderSelectionHost(os);
+  expect(first.toolbar).toBe(os === 'android');
+  expect(first.longPress).not.toBe(false);
+  first.onSelectionChange(range);
+  expect(scroll('inner')).not.toBe(false);
+  await act(async () => first.onGestureActiveChange(true));
+  expect(renderer.root.findByType('flat-list').props.scrollEnabled).toBe(false);
+  expect(scroll('inner')).toBe(false);
+  expect(scroll('outer')).toBe(false);
+  expect(scroll('sibling')).not.toBe(false);
+  await act(async () => first.onGestureActiveChange(false));
+  expect(scroll('inner')).not.toBe(false);
+  expect(renderer.root.findByType('flat-list').props.scrollEnabled).not.toBe(false);
+  expect(scroll('outer')).not.toBe(false);
+  await act(async () => second.onGestureActiveChange(true));
+  await act(async () => second.onGestureActiveChange(false));
+  expect(scroll('disabled')).toBe(false);
+});
+
+test('a second document keeps its ancestor locked when the first drag ends', async () => {
+  const { first, outer, scroll } = await renderSelectionHost('android');
+  await act(async () => first.onGestureActiveChange(true));
+  await act(async () => outer.onGestureActiveChange(true));
+  await act(async () => first.onGestureActiveChange(false));
+  expect(scroll('inner')).not.toBe(false);
+  expect(scroll('outer')).toBe(false);
+  await act(async () => outer.onGestureActiveChange(false));
+  expect(scroll('outer')).not.toBe(false);
+});
+
+test('macOS still clears on primary mouse down and ignores a secondary click', async () => {
+  const { first, surface } = await renderSelectionHost('macos');
+  const clearSelection = mock();
+  first.onHandleReady({ clearSelection });
+  first.onSelectionChange(range);
+  surface.onTouchStartCapture({ nativeEvent: { button: 2 } });
+  expect(clearSelection).not.toHaveBeenCalled();
+  surface.onTouchStartCapture({ nativeEvent: { button: 0 } });
+  expect(clearSelection).toHaveBeenCalledTimes(1);
+});
+
+describe('desktop diagram viewport', () => {
+  let frame;
+  const requestFrame = globalThis.requestAnimationFrame;
+  function flushFrame() {
+    const next = frame;
+    frame = undefined;
+    next?.();
+  }
+  beforeEach(() => {
+    globalThis.requestAnimationFrame = callback => {
+      expect(frame).toBeUndefined();
+      frame = callback;
+      return 1;
+    };
+  });
+  afterEach(() => {
+    frame = undefined;
+    globalThis.requestAnimationFrame = requestFrame;
+  });
+
+  for (const [os, Markdown] of [['macos', Supramark], ['windows', WindowsSupramark]]) {
+    test(`${os} publishes document-relative ranges after positioning and tracks reflow without measuring on scroll`, async () => {
+      Platform.OS = os;
+      const inner = {};
+      const measureLayout = mock((target, done) => {
+        expect(target).toBe(inner);
+        done(0, 900, 400, 1200);
+      });
+      const scroll = mock();
+      const ref = React.createRef();
+      const list = { getScrollResponder: () => ({ getInnerViewRef: () => inner }) };
+      const skipped = Symbol('skipped');
+      const initial = mock(() => 'delivered').mockReturnValueOnce(skipped);
+      await act(async () => {
+        renderer = create(
+          <GuestFlatList ref={ref} rowIds={['a']} initialScrollPosition="end"
+            onInitialScrollComplete={initial} onScroll={scroll}>
+            <Markdown markdown="Diagram" theme="light" sourceState="complete" />
+          </GuestFlatList>,
+          { createNodeMock: node => node.type === 'flat-list' ? list : { measureLayout } }
+        );
+      });
+      expect(ref.current).toBe(list);
+      const props = renderer.root.findByType('flat-list').props;
+      const received = mock();
+      const viewport = renderer.root.findByType(Renderer).props.viewport;
+      expect(viewport).toBeDefined();
+      const unsubscribe = viewport.subscribe(received);
+      props.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      flushFrame();
+      expect(received).not.toHaveBeenCalled();
+      expect(props.onInitialScrollComplete({ x: 0, y: 500 })).toBe(skipped);
+      flushFrame();
+      expect(received).not.toHaveBeenCalled();
+      expect(props.onInitialScrollComplete({ x: 0, y: 1500 })).toBe('delivered');
+      flushFrame();
+      expect(received).toHaveBeenLastCalledWith({ top: 600, bottom: 1100 });
+      const measured = measureLayout.mock.calls.length;
+      const event = { nativeEvent: { contentOffset: { y: 800 }, layoutMeasurement: { height: 500 } } };
+      props.onScroll(event);
+      expect(scroll).toHaveBeenCalledWith(event);
+      expect(received).toHaveBeenLastCalledWith({ top: -100, bottom: 400 });
+      expect(measureLayout).toHaveBeenCalledTimes(measured);
+      measureLayout.mockImplementation((_, done) => done(0, 1100, 410, 1400));
+      props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+      await Promise.resolve();
+      props.onContentSizeChange(410, 2500);
+      flushFrame();
+      expect(received).toHaveBeenLastCalledWith({ top: -300, bottom: 0 });
+      expect(measureLayout).toHaveBeenCalledTimes(measured + 1);
+      unsubscribe();
+      props.onContentSizeChange(410, 2600);
+      flushFrame();
+      expect(measureLayout).toHaveBeenCalledTimes(measured + 1);
+    });
+  }
+
+  test.each(hosts)('%s keeps a streaming document mounted and rejects stale diagram measurements', async (name, Host) => {
+    Platform.OS = name === 'windows' ? 'windows' : 'macos';
+    const pending = [];
+    const mockNode = node => node.type === 'flat-list'
+      ? { getScrollResponder: () => ({ getInnerViewRef: () => ({}) }) }
+      : { measureLayout: (_, done, fail) => pending.push({ done, fail }) };
+    const update = (markdown, sourceState = 'streaming') => act(async () => {
+      const view = <GuestFlatList rowIds={['reply']}>
+        <Host markdown={markdown} sourceState={sourceState} />
+      </GuestFlatList>;
+      if (renderer) renderer.update(view);
+      else renderer = create(view, { createNodeMock: mockNode });
+    });
+    await update('prefix');
+    const document = renderer.root.findByType(Renderer);
+    const { viewport, scheduleDocumentParse } = document.props;
+    const list = () => renderer.root.findByType('flat-list').props;
+    list().onLayout({ nativeEvent: { layout: { height: 400 } } });
+    const ranges = mock();
+    const stop = viewport.subscribe(ranges);
+    flushFrame();
+    await update('prefix with a closed diagram');
+    expect(renderer.root.findByType(Renderer)).toBe(document);
+    expect(document.props.viewport).toBe(viewport);
+    expect(document.props.scheduleDocumentParse).toBe(scheduleDocumentParse);
+    list().onRowLayout('reply', { y: 900 });
+    flushFrame();
+    list().onScroll({ nativeEvent: { contentOffset: { y: 200 }, layoutMeasurement: { height: 400 } } });
+    pending[1].done(0, 900);
+    pending[0].done(0, 0);
+    expect(ranges.mock.calls).toEqual([[{ top: -700, bottom: -300 }]]);
+    stop();
+    await update('prefix with a closed diagram and another fence', 'complete');
+    const second = mock();
+    const detach = viewport.subscribe(second);
+    expect(second).not.toHaveBeenCalled();
+    flushFrame();
+    detach();
+    pending.at(-1).done(0, 100);
+    expect(second).not.toHaveBeenCalled();
+    expect(document.props.sourceState).toBe('complete');
+  });
+
+  test('a missing scroll content ref falls back to eager rendering', async () => {
+    Platform.OS = 'macos';
+    await act(async () => {
+      renderer = create(
+        <ScrollRecoveryProvider tabId="tab" scrollViewComponent="scroll">
+          <RecoverableScrollView><Supramark markdown="diagram" /></RecoverableScrollView>
+        </ScrollRecoveryProvider>, { createNodeMock: () => ({}) }
+      );
+    });
+    const document = renderer.root.findByType(Renderer);
+    const unsubscribe = document.props.viewport.subscribe(mock());
+    await act(async () => {
+      renderer.root.findByType('scroll').props.onLayout({ nativeEvent: { layout: { height: 300 } } });
+      flushFrame();
+    });
+    expect(document.props.viewport).toBeUndefined();
+    unsubscribe();
+  });
+
+  test.each(['ios', 'android'])('%s preserves eager rendering even with the new renderer', async os => {
+    Platform.OS = os;
+    await act(async () => {
+      renderer = create(<GuestFlatList rowIds={['a']}><Supramark markdown="diagram" /></GuestFlatList>);
+    });
+    expect(renderer.root.findByType(Renderer).props.viewport).toBeUndefined();
+  });
 });

@@ -58,7 +58,6 @@ function write(name, value) {
 }
 
 const guest = guestPath ? readFileSync(guestPath) : Buffer.from('globalThis.echo = "\u4F60\u597D";\n');
-const capabilities = guestPath && !capabilityPath ? '["actor.call", "ui.render"]' : '["ui.render"]';
 const contract = Buffer.from(`syntax = "proto3";
 package echo;
 message Message { string text = 1; }
@@ -71,6 +70,16 @@ const capabilityManifest = capabilityPath ? readFileSync(capabilityPath) : Buffe
   imports: [],
   hostModules: { service: { rpc: ['echo.Echo.Ping'] } },
 }));
+const { hostModules } = JSON.parse(capabilityManifest.toString('utf8'));
+const service = hostModules.service ?? hostModules['host:service'];
+const capabilities = ['ui.render'];
+for (const [field, capability] of [['rpc', 'host:service.call'], ['events', 'host:service.on']]) {
+  const routes = service?.[field] ?? [];
+  if (!Array.isArray(routes) || routes.some(route => typeof route !== 'string' || !route)) {
+    throw new Error(`Invalid Echo service ${field} list in the capability manifest`);
+  }
+  if (routes.length) capabilities.push(capability);
+}
 const frontManifest = name => `format = "actr-package/2"
 [actr]
 publisher = "${publisher}"
@@ -86,7 +95,7 @@ capabilities = "workload/capabilities.json"
 [host]
 profile = "actr.host/1"
 api = "^1"
-required-capabilities = ${capabilities}
+required-capabilities = ${JSON.stringify(capabilities)}
 optional-capabilities = ["host:local-storage"]
 [extensions.actrium]
 title = "Echo"

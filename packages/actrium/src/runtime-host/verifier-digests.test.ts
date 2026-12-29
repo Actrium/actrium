@@ -49,14 +49,37 @@ test('Realm policy digest matches the Rust V1 vector after Host ordering', () =>
     .toBe('ca46f2ea4d74d97e9d58b3ca81f60f780c42d426c0f6d9cc690f8f4023778006');
 });
 
-test('Bundled Keel catalogs match the macOS and Windows client generators', () => {
+test('Bundled Keel catalogs match each client generator and its risk policy', () => {
   const generator = fileURLToPath(new URL('../../scripts/generate-host-capability-catalog.cjs', import.meta.url));
-  for (const name of ['keel-host', 'keel-windows-host']) {
+  const rules = JSON.parse(readFileSync(new URL(
+    '../../../../crates/loran-platform/verifier/v1/rules.json', import.meta.url,
+  ), 'utf8'));
+  for (const [platform, name] of [
+    ['macos', 'keel-macos-host'], ['windows', 'keel-windows-host'],
+    ['android', 'keel-host'], ['ios', 'keel-ios-host'],
+  ]) {
     const manifest = JSON.parse(readFileSync(new URL(
       `../../../../crates/loran-platform/verifier/v1/${name}.json`, import.meta.url,
     ), 'utf8'));
-    const args = name === 'keel-host' ? [] : ['--windows'];
-    const catalog = JSON.parse(execFileSync('node', [generator, ...args], { encoding: 'utf8' }));
+    const catalog = JSON.parse(execFileSync('node', [generator, `--${platform}`], { encoding: 'utf8' }));
+    expect(catalog.capabilities['host:tab.setActiveTopology']).toBe(true);
+    for (const method of ['host:fs.write', 'host:fs.edit']) {
+      expect(catalog.capabilities[method]).toBe(platform === 'macos');
+    }
     expect(manifest).toEqual({ workload_profile: 'keel.guest/1', catalog });
+    const digest = hash('actrium/host-catalog/1', [manifest.workload_profile, catalog]);
+    const rule = rules.host_catalogs.find((entry: { catalog_digest: string }) => entry.catalog_digest === digest);
+    expect(rule).toBeDefined();
+    expect(rule.capability_classes['host:tab.setActiveTopology']).toBe('NO_EGRESS');
+    const editing = platform === 'macos' ? 'POSSIBLE_EGRESS' : 'UNIMPLEMENTED_HOST_CAPABILITY';
+    expect(rule.capability_classes['host:fs.write']).toBe(editing);
+    expect(rule.capability_classes['host:fs.edit']).toBe(editing);
+    expect(rule.capability_classes['host:file-storage.get']).toBe('NO_EGRESS');
+    expect(rule.capability_classes['host:file-storage.remove']).toBe('NO_EGRESS');
+    expect(rule.capability_classes['host:file-storage.save']).toBe('POSSIBLE_EGRESS');
+    expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
+    for (const [method, available] of Object.entries(catalog.capabilities)) {
+      expect(rule.capability_classes[method] === 'UNIMPLEMENTED_HOST_CAPABILITY').toBe(!available);
+    }
   }
 });

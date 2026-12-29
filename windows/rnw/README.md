@@ -51,6 +51,32 @@ both deadlines in Discovery (node details and Show evidence). Verify that
 `Host.tsx` loads `intl-runtime` first and that `regionalLocale()` returns the
 Windows regional format.
 
+## Local Windows x64 installer
+
+Use a short checkout path to keep RNW build paths within Windows limits.
+Install the VS 2022 components above, the Windows 11 SDK (10.0.26100.0),
+Git, Rust (MSVC), protoc, .NET 8, Node.js with npm, pnpm 9.15.9, CMake,
+Perl and Inno Setup 6. Run from the repository root in PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/actrium/build-windows.ps1
+```
+
+The script reads the workspace version from `actrium-core`, builds the patched
+C# generators, packages the app, runs the Core FFI probe and writes
+`dist/windows/Actrium_v<version>_windows-x64-setup.exe`. It replaces the
+unsigned installer for that version without installing or publishing it.
+Local packaging starts the Rust libraries alongside dependency installation,
+binding generator preparation and the renderer build. Each concurrent Cargo
+build uses half the logical processors (at least one job). Both libraries
+and the renderer must build successfully before C# binding generation.
+Keep `target/` between runs to reuse the generators and native builds.
+
+Release CI runs the same entry point from the workflow checkout against
+the selected source commit. It supplies the version and installer name,
+builds RNW and Rust serially with a short, non-incremental RNW workspace, and keeps
+the payload for the install check. CI handles checksums and publication.
+
 ## Portable Windows build
 
 Run `windows/packaging/package-rnw.ps1` from an x64 developer PowerShell
@@ -96,6 +122,11 @@ WinForms app from the repository root in its Debug configuration:
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/actrium/run-windows.ps1
 ```
 
+On first launch or after pulling dependency or patch changes, pass `--init`
+before any app arguments. This uses `npx.cmd` to install the locked runtime
+dependencies with pnpm 9.15.9 and forces a local Helper and bundle rebuild,
+even when `ACTRIUM_WINDOWS_RNW_HELPER` is set. Portable builds cannot use `--init`.
+
 Restart the launcher after editing source. Cargo and .NET use incremental
 builds. The launcher builds the native Helper when its inputs change and
 regenerates the Host bundle when its JavaScript inputs change. Use
@@ -110,7 +141,7 @@ Git Bash supports the same source launch and `--portable-dir` for an existing
 build.
 
 ```sh
-sh scripts/actrium/run-windows.sh
+sh scripts/actrium/run-windows.sh --init
 sh scripts/actrium/run-windows.sh --portable-dir target/actrium-portable -- --url about:history
 ```
 

@@ -282,3 +282,28 @@ async fn return_inflight_is_not_evicted_by_explicit_sweep() {
         DedupOutcome::InFlight(_)
     ));
 }
+
+#[test]
+fn authorization_replacement_rejects_inflight_and_cached_retries() {
+    let mut table = DedupState::new();
+    let key = DedupKey::test_request("rpc");
+    assert!(matches!(
+        table.check_bound(&key, Some([1; 32])),
+        DedupOutcome::Fresh
+    ));
+    for completed in [false, true] {
+        if completed {
+            table.complete(&key, Ok(Bytes::from_static(b"first")));
+        }
+        for scope in [None, Some([2; 32])] {
+            assert!(matches!(
+                table.check_bound(&key, scope),
+                DedupOutcome::Duplicate(Err(ActrError::PermissionDenied(_)))
+            ));
+        }
+    }
+    assert!(matches!(
+        table.check_bound(&key, Some([1; 32])),
+        DedupOutcome::Duplicate(Ok(_))
+    ));
+}

@@ -32,6 +32,7 @@ fn manifest_v(version: &str) -> ActrPackageManifest {
             publisher: "notes.example".to_owned(),
             name: "team-notes".to_owned(),
             version: version.to_owned(),
+            display_name: None,
         },
         workload: WorkloadDescriptor {
             profile: COMPONENT_PROFILE_V1.to_owned(),

@@ -68,6 +68,14 @@ import kotlin.math.abs
  *
  *  HomeActivity applies tab changes when it resumes. */
 class TabOverviewActivity : AppCompatActivity() {
+    private val exportLogs = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/x-ndjson"),
+    ) { uri ->
+        if (uri != null) DiagnosticLog.export(applicationContext, uri) {
+            Toast.makeText(applicationContext, "Could not export logs", Toast.LENGTH_SHORT).show()
+        }
+    }
+
 
     private lateinit var binding: ActivityTabOverviewBinding
     private lateinit var tabAdapter: TabOverviewAdapter
@@ -603,7 +611,7 @@ class TabOverviewActivity : AppCompatActivity() {
                 Toast.makeText(this, "Copied ${urls.size} URL(s)", Toast.LENGTH_SHORT).show()
             }
         })
-        menu.addView(menuRow("Bookmark All Tabs") {
+        menu.addView(menuRow("Add All Tabs to Favorites") {
             popup?.dismiss()
             val tabs = GuestTabStore.tabsInGroup(GuestTabStore.activeGroupId)
             var added = 0
@@ -613,10 +621,14 @@ class TabOverviewActivity : AppCompatActivity() {
                     added++
                 }
             }
-            val msg = if (added > 0) "Bookmarked $added tab(s)" else "No tabs to bookmark"
+            val msg = if (added > 0) "Added $added tab(s) to Favorites" else "No tabs to add"
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         })
         menu.addView(menuDivider())
+        menu.addView(menuRow("Export Logs") {
+            popup?.dismiss()
+            exportLogs.launch("Actrium-errors.jsonl")
+        })
         menu.addView(menuRow("Settings") {
             popup?.dismiss()
             openSystemAppSettings()
@@ -777,7 +789,7 @@ class TabOverviewActivity : AppCompatActivity() {
                     )
                 }
                 val radio = RadioButton(this).apply {
-                    text = groupTitle(group)
+                    text = groupPillLabel(group)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                     isChecked = group.id == activeId
                     isClickable = false
@@ -850,11 +862,13 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteGroup(group: GuestTabStore.TabGroup, onDeleted: () -> Unit) {
+        val destination = GuestTabStore.groups()
+            .first { it.id == GuestTabStore.DEFAULT_GROUP_ID }
         AlertDialog.Builder(this)
             .setTitle("Delete Tab Group?")
             .setMessage(
                 "Tabs in \"${groupTitle(group)}\" will move to " +
-                    "${getString(R.string.tab_overview_no_group)}.",
+                    "${groupPillLabel(destination)}.",
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->

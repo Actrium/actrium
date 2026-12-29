@@ -515,7 +515,7 @@ impl RtcPeerController {
             active_effect_span: None,
             active_effect_generation: None,
         };
-        let task = tokio::spawn(controller.run());
+        let task = crate::observability::spawn_otel_scoped(controller.run());
         let handle = RtcPeerControllerHandle::new(
             peer_id,
             deps.controller_lifecycle_id,
@@ -615,6 +615,7 @@ impl RtcPeerController {
             RtcPeerInput::StateTick(tick) => Some(tick.generation),
             RtcPeerInput::Lane(LaneEvent::Opened { generation, .. })
             | RtcPeerInput::Lane(LaneEvent::Closed { generation, .. })
+            | RtcPeerInput::Lane(LaneEvent::AuthenticationRejected { generation, .. })
             | RtcPeerInput::LaneCreationFailed { generation, .. }
             | RtcPeerInput::TrackMutationTimedOut { generation }
             | RtcPeerInput::MailboxOverflow { generation } => Some(*generation),
@@ -1350,7 +1351,10 @@ impl RtcPeerController {
             RtcPeerInput::Lane(LaneEvent::Opened { generation, lane }) => {
                 self.lanes.mark_ready(*generation, *lane);
             }
-            RtcPeerInput::Lane(LaneEvent::Closed { generation, lane }) => {
+            RtcPeerInput::Lane(
+                LaneEvent::Closed { generation, lane }
+                | LaneEvent::AuthenticationRejected { generation, lane },
+            ) => {
                 self.lanes.remove(*generation, *lane);
             }
             _ => {}
@@ -1470,8 +1474,18 @@ impl RtcPeerController {
         let was_terminally_unavailable = self.state.terminally_unavailable();
         let active_generation_before = self.state.active_generation;
         let parked_generation_before = self.state.parked_signaling_generation;
+        let path_before = (self.state.transport_epoch, self.state.ice_generation);
         let effects = reduce(&mut self.state, input);
         let is_sendable = self.state.sendable();
+        if let Some(generation) = active_generation_before
+            && self.state.active_generation == Some(generation)
+            && ((was_sendable && !is_sendable)
+                || path_before != (self.state.transport_epoch, self.state.ice_generation))
+        {
+            self.inbound_generation
+                .security(generation)
+                .rotate_path(self.state.transport_epoch, self.state.ice_generation);
+        }
         self.update_attempt_spans();
         let event_span = Span::current();
         let attempt_key_after = self.current_attempt_key();
@@ -1584,6 +1598,7 @@ impl RtcPeerController {
                     transport_epoch: self.state.transport_epoch,
                 },
                 reason,
+                generation: active_generation_before,
             });
         }
         for effect in effects {
@@ -1820,7 +1835,7 @@ impl RtcPeerController {
         self.signaling_retry_wake_armed = true;
         let signaling_tx = self.signaling_tx.clone();
         let wake_tx = self.signaling_retry_wake_tx.clone();
-        tokio::spawn(async move {
+        crate::observability::spawn_otel_scoped(async move {
             if let Ok(permit) = signaling_tx.reserve_owned().await {
                 drop(permit);
             }

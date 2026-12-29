@@ -21,7 +21,6 @@ internal sealed class ActrTabSession : IDisposable
     private bool permissionUpdatesReady;
     private int disposed;
     private bool active = true;
-    private readonly Guid? discoveryTabId;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
@@ -38,18 +37,19 @@ internal sealed class ActrTabSession : IDisposable
         this.deactivate = deactivate;
     }
 
-    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery)
+    public ActrTabSession(IActrTabPresentation presentation, ActrDiscoverySession discovery, string address)
     {
         Presentation = presentation;
-        Address = NavigationPolicy.ActrDiscoveryAddress;
+        Address = address;
         title = defaultTitle = "ACTR Discovery";
-        discoveryTabId = discovery.TabId;
+        Discovery = discovery;
         broker = (request, cancellation) => discovery.ReceiveAsync(request, PublishAsync, cancellation);
         closeBroker = () => { discovery.StopWatching(); return ValueTask.CompletedTask; };
     }
 
     public IActrTabPresentation Presentation { get; }
     public VerifiedActrLaunch? Package { get; }
+    public ActrDiscoverySession? Discovery { get; }
     public IActrDiscoverySource? DiscoverySource { get; }
     public string Address { get; }
     public string Title => title;
@@ -63,8 +63,8 @@ internal sealed class ActrTabSession : IDisposable
     {
         if (!active) deactivate?.Invoke();
         Presentation.SetActive(active);
-        if (active && !this.active && discoveryTabId is Guid tabId)
-            _ = PublishReentryAsync(tabId);
+        if (active && !this.active && Discovery is { } discovery)
+            _ = PublishReentryAsync(discovery.TabId);
         this.active = active;
     }
 
@@ -83,7 +83,8 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? Address, profile, tabId, generation, ReceiveAsync);
+            var view = ActrRendererPool.Shared.Rent(Package?.Fingerprint ?? NavigationPolicy.ActrDiscoveryAddress,
+                profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
             var openingPermissions = GuestPermissions?.ReadSnapshot() ?? ActrGuestPermissionSnapshot.Empty;
@@ -93,8 +94,12 @@ internal sealed class ActrTabSession : IDisposable
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
-            var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
-            if (completed == view.Stopped)
+            var failed = Presentation.Failed;
+            await Task.WhenAny(firstFrame.Task, view.Stopped, failed).WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (failed.IsCompleted)
+                throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await failed);
+            if (view.Stopped.IsCompleted)
                 throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
             permissionUpdatesReady = true;
@@ -177,6 +182,11 @@ internal sealed class ActrTabSession : IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
         linked.Token.ThrowIfCancellationRequested();
         var method = request.GetProperty("method").GetString();
+        if (method == "error.report")
+        {
+            DiagnosticLog.Save(DiagnosticLog.RendererLine(request.GetProperty("payload"), Address));
+            return null;
+        }
         if (method == "loaded")
         {
             if (request.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)

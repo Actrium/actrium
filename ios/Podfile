@@ -19,9 +19,6 @@ target 'Actrium' do
   # Autolink Native Module (Temporary manual addition to address path problems caused by project structure)
   # use_native_modules!
 
-  # Wesson. SDK
-  pod 'WechatOpenSDK-XCFramework'
-
   # Force old structures (%2)BridgeMode)
   ENV['RCT_NEW_ARCH_ENABLED'] = '0'  # Or not setting this variable at all.
 

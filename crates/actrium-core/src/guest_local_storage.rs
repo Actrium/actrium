@@ -59,6 +59,7 @@ pub struct GuestLocalStorage {
     path: PathBuf,
     publisher: Option<Arc<GuestLocalStorage>>,
     connection: Mutex<Option<Connection>>,
+    pub(crate) file_usage: crate::guest_files::UsageCache,
 }
 
 #[derive(Clone)]
@@ -132,11 +133,18 @@ impl GuestLocalStorageMutation {
 }
 
 impl GuestLocalStorage {
+    pub(crate) fn profile_directory(&self) -> std::io::Result<&std::path::Path> {
+        self.path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Missing profile directory"))
+    }
+
     pub fn new(path: String) -> Self {
         Self {
             path: path.into(),
             publisher: None,
             connection: Mutex::new(None),
+            file_usage: Default::default(),
         }
     }
 

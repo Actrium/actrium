@@ -128,8 +128,7 @@ class TabModule: NSObject {
             
             // Switch to Target tab
             viewModel.currentSystemTabType = nil
-            viewModel.currentTabId = tab.id
-            viewModel.actriumMode = .focus(tabId: tab.id)
+            viewModel.switchToTab(id: tab.id)
             
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {
@@ -281,7 +280,7 @@ class TabModule: NSObject {
             // no URL-keyed bookmark, so resolve only when the write succeeded
             // (the ViewModel raises the changed event on success only).
             guard viewModel.setBookmark(payloadMarked, for: uuid) else {
-                reject("BOOKMARK_UNAVAILABLE", "This tab's address cannot be bookmarked", nil)
+                reject("BOOKMARK_UNAVAILABLE", "This tab's address can't be added to Favorites", nil)
                 return
             }
             resolve(true)

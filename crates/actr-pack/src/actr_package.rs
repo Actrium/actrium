@@ -56,6 +56,13 @@ pub struct ActrDescriptor {
     pub publisher: String,
     pub name: String,
     pub version: String,
+    #[serde(
+        default,
+        rename = "display-name",
+        alias = "display_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +338,19 @@ impl ActrPackageManifest {
         )
     }
 
+    /// Human-readable display name declared by `[actr].display-name` (falling
+    /// back to `[extensions.actrium].title` for older Keel guest manifests).
+    pub fn display_name(&self) -> Option<&str> {
+        self.actr.display_name.as_deref().or_else(|| {
+            self.extensions
+                .actrium
+                .as_ref()
+                .and_then(|ext| ext.title.as_deref())
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+        })
+    }
+
     pub fn workload_file(&self) -> Result<&PackageFileEntry, PackError> {
         self.files
             .iter()
@@ -505,6 +525,17 @@ impl ActrPackageManifest {
                     "{field} must not be empty"
                 )));
             }
+        }
+        if let Some(display_name) = &self.actr.display_name
+            && (display_name.is_empty()
+                || display_name.trim() != display_name
+                || display_name.chars().count() > 128
+                || display_name.chars().any(char::is_control))
+        {
+            return Err(PackError::InvalidPackage(
+                "actr.display-name must be a non-empty trimmed string of at most 128 characters without control characters"
+                    .to_string(),
+            ));
         }
         if self.signature.algorithm != "ed25519" {
             return Err(PackError::InvalidPackage(
@@ -1119,6 +1150,7 @@ mod tests {
                 publisher: "actrium".to_string(),
                 name: "echo-ui".to_string(),
                 version: "0.1.0".to_string(),
+                display_name: None,
             },
             workload: WorkloadDescriptor {
                 config: Default::default(),
@@ -1138,7 +1170,10 @@ mod tests {
             host: HostRequirements {
                 profile: "actr.host/1".to_string(),
                 api: "^1.0.0".to_string(),
-                required_capabilities: vec!["actr.call".to_string(), "ui.render".to_string()],
+                required_capabilities: vec![
+                    "host:service.call".to_string(),
+                    "ui.render".to_string(),
+                ],
                 optional_capabilities: Vec::new(),
             },
             workspace: None,
@@ -1549,5 +1584,24 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
             .unwrap_err()
             .to_string();
         assert!(error.contains(ACTR_PACKAGE_FORMAT_V2), "{error}");
+    }
+
+    #[test]
+    fn round_trips_and_validates_actr_display_name() {
+        let mut m = manifest();
+        m.actr.display_name = Some("AI Assistant".to_string());
+        let encoded = m.to_toml().unwrap();
+        assert!(
+            encoded.contains("display-name = \"AI Assistant\""),
+            "{encoded}"
+        );
+        let decoded = ActrPackageManifest::from_toml(&encoded).unwrap();
+        assert_eq!(decoded.display_name(), Some("AI Assistant"));
+
+        for invalid in ["", " Leading", "Trailing ", "Line\nBreak"] {
+            let mut bad = manifest();
+            bad.actr.display_name = Some(invalid.to_string());
+            assert!(bad.validate().is_err(), "expected {invalid:?} to fail");
+        }
     }
 }

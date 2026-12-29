@@ -32,6 +32,7 @@ fn service_manifest(workspace: Option<WorkspaceRequirements>) -> ActrPackageMani
             publisher: "notes.example".to_owned(),
             name: "team-notes".to_owned(),
             version: "1.4.2".to_owned(),
+            display_name: None,
         },
         workload: WorkloadDescriptor {
             profile: COMPONENT_PROFILE_V1.to_owned(),

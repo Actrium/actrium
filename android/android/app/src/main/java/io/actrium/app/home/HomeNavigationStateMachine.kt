@@ -35,6 +35,7 @@ sealed interface NavigationRequest {
 
     data class System(
         val page: SystemPage,
+        val address: String,
         override val generation: Int,
     ) : NavigationRequest
 }
@@ -44,7 +45,11 @@ sealed interface NavigationRequest {
  *  or null for input-validation errors that never started a navigation —
  *  only the former may finish a pending history restore. */
 sealed interface HomeEffect {
-    data class ShowError(val content: ErrorContent, val navigationGeneration: Int? = null) : HomeEffect
+    data class ShowError(
+        val content: ErrorContent,
+        val navigationGeneration: Int? = null,
+        val technicalFailureAddress: String? = null,
+    ) : HomeEffect
     data class ShowInvitePrompt(val address: String, val domain: String, val navigationGeneration: Int) : HomeEffect
 }
 
@@ -148,7 +153,7 @@ class HomeNavigationStateMachine(
                 startNavigation { NavigationRequest.LocalPackage(entry.path, it) }
             }
             is AddressEntry.Web -> openWeb(entry.url)
-            is AddressEntry.System -> openSystemPage(entry.page)
+            is AddressEntry.System -> openSystemPage(entry.page, entry.address)
             is AddressEntry.Unsupported -> errorDialog(ErrorReason.UNRECOGNIZED_ADDRESS, entry.input)
         }
     }
@@ -195,9 +200,9 @@ class HomeNavigationStateMachine(
         startNavigation { NavigationRequest.Web(url, it) }
     }
 
-    private fun openSystemPage(page: SystemPage) {
-        _state.update { it.copy(addressBarText = if (page == SystemPage.StartPage) "" else page.aboutUrl) }
-        startNavigation { NavigationRequest.System(page, it) }
+    private fun openSystemPage(page: SystemPage, address: String) {
+        _state.update { it.copy(addressBarText = if (page == SystemPage.StartPage) "" else address) }
+        startNavigation { NavigationRequest.System(page, address, it) }
     }
 
     private fun openStandaloneInvite(code: String) {
@@ -246,7 +251,16 @@ class HomeNavigationStateMachine(
                             ErrorReason.SIGNATURE_VERIFICATION_FAILED
                         else -> ErrorReason.REALM_LOAD_FAILED
                     }
-                    errorDialog(reason, error.message ?: error.toString(), request.generation)
+                    val expected = when (error) {
+                        is RealmFrontResolver.FetchException -> false
+                        is RealmJoinService.JoinException -> true
+                        is RealmFrontResolver.RealmFlowException ->
+                            reason != ErrorReason.REALM_LOAD_FAILED || error.cause == null ||
+                                error.cause is RealmJoinService.JoinException
+                        else -> false
+                    }
+                    val content = ErrorContent.of(reason, error.message ?: error.toString())
+                    _effects.tryEmit(HomeEffect.ShowError(content, request.generation, if (expected) null else request.address))
                 }
             }
     }
@@ -261,12 +275,12 @@ class HomeNavigationStateMachine(
     }
 
     private fun runSystemPage(request: NavigationRequest.System, logger: (String) -> Unit) {
-        logger("loading system page ${request.page.aboutUrl} (generation=${request.generation})")
+        logger("loading system page ${request.address} (generation=${request.generation})")
         if (request.generation != generation) {
-            logger("dropping stale system navigation for ${request.page.aboutUrl} (superseded by generation $generation)")
+            logger("dropping stale system navigation for ${request.address} (superseded by generation $generation)")
             return
         }
-        systemPageLoader.load(SystemPageNavigation(request.page, request.generation))
+        systemPageLoader.load(SystemPageNavigation(request.page, request.address, request.generation))
     }
 
     private suspend fun runLocalPackage(request: NavigationRequest.LocalPackage, logger: (String) -> Unit) {

@@ -18,8 +18,6 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -72,23 +70,15 @@ class StartPageView(context: Context) : FrameLayout(context) {
         }
         content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            // The bar now floats over the page, so the list keeps clear of it.
-            setPadding(dp(16), dp(8), dp(16), dp(96))
+            // The bar sits above the page, so the list keeps only its own
+            // bottom margin instead of clearing a floating bar.
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         scroll.addView(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         favoritesTab.setOnClickListener { select(Section.Favorites) }
         historyTab.setOnClickListener { select(Section.History) }
-
-        // The host draws edge-to-edge, so the start page keeps the segment
-        // clear of the status bar itself.
-        ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
-            val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
-            view.setPadding(0, top, 0, 0)
-            insets
-        }
-        ViewCompat.requestApplyInsets(this)
 
         refresh()
     }
@@ -292,15 +282,34 @@ class StartPageView(context: Context) : FrameLayout(context) {
         plate.addView(letter, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         row.addView(plate, LinearLayout.LayoutParams(dp(40), dp(40)))
 
+        val textColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val titleText = entry.title.trim().ifEmpty { hostOf(entry.address) ?: entry.address }
+        val title = TextView(context).apply {
+            text = titleText
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(Color.parseColor("#3A3A3C"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
         val address = TextView(context).apply {
             text = entry.address
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(LABEL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(URL_SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
-        row.addView(
+        textColumn.addView(title)
+        textColumn.addView(
             address,
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            },
+        )
+        row.addView(
+            textColumn,
             LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) },
         )
 
@@ -401,7 +410,8 @@ class StartPageView(context: Context) : FrameLayout(context) {
         return SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(day))
     }
 
-    private fun hostOf(address: String): String? = runCatching { Uri.parse(address).host }.getOrNull()
+    private fun hostOf(address: String): String? =
+        runCatching { Uri.parse(address).host?.takeIf { it.isNotEmpty() } }.getOrNull()
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
@@ -415,6 +425,7 @@ class StartPageView(context: Context) : FrameLayout(context) {
     private companion object {
         val LABEL = Color.parseColor("#1D1D1F")
         val SECONDARY = Color.parseColor("#8A8A8E")
+        val URL_SECONDARY = Color.parseColor("#636366")
         val PLATE = Color.parseColor("#E5E5EA")
         val TRACK = Color.parseColor("#EFEFF4")
         const val MENU_COPY = 1

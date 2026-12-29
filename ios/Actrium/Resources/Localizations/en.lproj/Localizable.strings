@@ -17,14 +17,14 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* 起始页 */
 "activity" = "Activity";
 "preferences" = "Preferences";
-"bookmarks" = "Bookmarks";
+"bookmarks" = "Favorites";
 "search" = "Search";
 "goback" = "Back";
 "blackTab" = "New Tab";
 
 /* Long Press Menu */
-"bookmark" = "Add Bookmark";
-"unbookmark" = "Unbookmark";
+"bookmark" = "Add to Favorites";
+"unbookmark" = "Remove from Favorites";
 "closeTab" = "Close Tab";
 "closeOtherTabs" = "Close Other Tabs";
 
@@ -34,3 +34,10 @@ If you do not agree, you will not be able to use the features of this applicatio
 /* Empty Active Page */
 "emptyActiveTitle" = "Apps will show here";
 "emptyActiveSubtitle" = "Tap \"+\" above";
+
+/* Permission Prompts */
+"permission.capability.title" = "Allow \"%@\" to use %@?";
+"permission.capability.sessionOnlyMessage" = "This applies to the current session only.";
+"permission.capability.defaultRequester" = "this application";
+"permission.button.allowSession" = "Allow This Session";
+"permission.button.dontAllow" = "Don't Allow";

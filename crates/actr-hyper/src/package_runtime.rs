@@ -400,6 +400,7 @@ files = [{{ path = "echo/echo.proto", fingerprint = "{}" }}]
                 publisher: "example.com".into(),
                 name: "Caller".into(),
                 version: "1.0.0".into(),
+                display_name: None,
             },
             workload: WorkloadDescriptor {
                 config: Default::default(),

@@ -1,4 +1,4 @@
-import React, { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { UIManager, View, findNodeHandle } from 'react-native';
 import { DocumentSelectionContext } from '../../packages/actrium/src/runtime-host/DocumentSelectionSurface';
 import { createDocumentSelection } from '../../packages/actrium/src/runtime-host/document-selection';
@@ -48,26 +48,4 @@ export function GuestSelectionSurface({ children, writeText }) {
       {children}
     </View>
   </DocumentSelectionContext.Provider>;
-}
-
-export function useGuestSelection() {
-  const surface = useContext(DocumentSelectionContext);
-  const selection = useMemo(() => {
-    let handle = null;
-    return {
-      enabled: true,
-      toolbar: false,
-      onHandleReady(next) {
-        if (handle) surface?.update(handle, false);
-        handle = next;
-      },
-      onSelectionChange(range) {
-        if (handle) surface?.update(handle, range != null && (
-          range.anchor.unitId !== range.focus.unitId || range.anchor.offset !== range.focus.offset
-        ));
-      },
-    };
-  }, [surface]);
-  useLayoutEffect(() => () => selection.onHandleReady(null), [selection]);
-  return selection;
 }

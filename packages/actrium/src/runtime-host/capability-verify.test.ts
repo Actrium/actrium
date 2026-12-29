@@ -16,7 +16,7 @@ const manifest: CapabilityManifestV1 = {
 const options = {
   hostSupportedModules: new Set(['host:service']),
   contractKinds: { 'host:service': { call: 'rpc' as const } },
-  declaredCapabilities: ['service'],
+  declaredCapabilities: ['host:service'],
 };
 
 describe('verifyCapabilityManifest', () => {
@@ -73,7 +73,7 @@ describe('verifyCapabilityManifest', () => {
       },
       {
         hostSupportedModules: new Set(['host:service']),
-        declaredCapabilities: ['service'],
+        declaredCapabilities: ['host:service'],
         serviceCapabilities: {
           rpc: new Set(['echo.EchoService.Echo']),
           events: new Set(),
@@ -176,7 +176,7 @@ describe('verifyCapabilityManifest', () => {
           'host:service': { call: 'rpc' },
           'host:clipboard': { read: 'rpc' },
         },
-        declaredCapabilities: ['service', 'host:clipboard'],
+        declaredCapabilities: ['host:service', 'host:clipboard'],
       }
     );
     expect(result.ok).toBe(false);
@@ -201,7 +201,7 @@ describe('verifyCapabilityManifest', () => {
       },
       {
         ...options,
-        declaredCapabilities: ['service'],
+        declaredCapabilities: ['host:service'],
         hostSupportedModules: new Set(['host:service', 'host:clipboard']),
       }
     );
@@ -227,13 +227,19 @@ describe('verifyCapabilityManifest', () => {
     expect(result.code).toBe('unknown_capability');
   });
 
-  test('accepts the legacy actr.call declaration as service', () => {
-    expect(
-      verifyCapabilityManifest(manifest, {
+  test('rejects invalid declarations even alongside a valid module', () => {
+    for (const invalid of ['actr.call', 'service.call', 'service', 'host:clipboard.write',
+      'host:service.missing', 'unknown', 'constructor']) {
+      const result = verifyCapabilityManifest(manifest, {
         ...options,
-        declaredCapabilities: ['actr.call'],
-      }).ok
-    ).toBe(true);
+        declaredCapabilities: ['host:service', invalid],
+      });
+      expect(result.code).toBe('unknown_capability');
+      expect(result.userDetail).toContain(invalid);
+    }
+    expect(verifyCapabilityManifest(manifest, {
+      ...options, declaredCapabilities: ['host:service', 'ui.render'],
+    }).ok).toBe(true);
   });
 
   test('accepts a method-level declaration for a used host module', () => {
@@ -251,7 +257,7 @@ describe('verifyCapabilityManifest', () => {
     expect(
       verifyCapabilityManifest(clipboardManifest, {
         ...clipboardOptions,
-        declaredCapabilities: ['host:clipboard.write'],
+        declaredCapabilities: ['host:clipboard.writeText'],
       }).ok
     ).toBe(true);
     expect(
@@ -270,7 +276,7 @@ describe('verifyCapabilityManifest', () => {
         contractKinds: {
           'host:service': { call: 'rpc' as const, tell: 'rpc' as const },
         },
-        declaredCapabilities: ['service.call'],
+        declaredCapabilities: ['host:service.call'],
       }
     );
     expect(result.ok).toBe(false);
@@ -286,7 +292,7 @@ describe('verifyCapabilityManifest', () => {
           contractKinds: {
             'host:service': { call: 'rpc' as const, tell: 'rpc' as const },
           },
-          declaredCapabilities: ['service'],
+          declaredCapabilities: ['host:service'],
         }
       ).ok
     ).toBe(true);
@@ -309,40 +315,40 @@ describe('verifyCapabilityManifest', () => {
     expect(result.code).toBe('capability_mismatch');
   });
 
-  test('rejects business routes declared with only service.on', () => {
+  test('rejects business routes declared with only host:service.on', () => {
     const result = verifyCapabilityManifest(
       {
         ...manifest,
         hostModules: { service: { rpc: ['notes.save'], events: [] } },
       },
-      { ...options, declaredCapabilities: ['service.on'] }
+      { ...options, declaredCapabilities: ['host:service.on'] }
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
-    expect(result.details.join('\n')).toContain('service.call');
+    expect(result.details.join('\n')).toContain('host:service.call');
   });
 
-  test('rejects business routes declared with only service.tell', () => {
+  test('rejects business routes declared with only host:service.tell', () => {
     const result = verifyCapabilityManifest(
       {
         ...manifest,
         hostModules: { service: { rpc: ['notes.save'], events: [] } },
       },
-      { ...options, declaredCapabilities: ['service.tell'] }
+      { ...options, declaredCapabilities: ['host:service.tell'] }
     );
     expect(result.ok).toBe(false);
     expect(result.code).toBe('capability_mismatch');
-    expect(result.details.join('\n')).toContain('service.call');
+    expect(result.details.join('\n')).toContain('host:service.call');
   });
 
-  test('accepts business routes with an exact service.call declaration', () => {
+  test('accepts business routes with an exact host:service.call declaration', () => {
     expect(
       verifyCapabilityManifest(
         {
           ...manifest,
           hostModules: { service: { rpc: ['notes.save'], events: [] } },
         },
-        { ...options, declaredCapabilities: ['service.call'] }
+        { ...options, declaredCapabilities: ['host:service.call'] }
       )
     ).toEqual({ ok: true, details: [] });
   });

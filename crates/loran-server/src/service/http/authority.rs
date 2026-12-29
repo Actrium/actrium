@@ -138,6 +138,7 @@ pub async fn build_realm_profiles(
                 signaling,
                 ice,
                 apps_base: format!("{origin}/actr/apps/"),
+                observability_defaults: config.realm.observability.to_defaults(),
             },
             signer,
             config
@@ -346,8 +347,15 @@ pub async fn build_authority_router(
     let (state, packages) = authority_composition(config, profiles.clone()).await?;
     let mut router = super::admin_api::packages::distribution_router(config);
     if let Some(profiles) = profiles {
-        router = router
-            .merge(super::verifier::router(profiles, packages.clone(), &config.sqlite_path).await?);
+        router = router.merge(
+            super::verifier::router(
+                profiles,
+                packages.clone(),
+                &config.sqlite_path,
+                super::binding_provider::asp_provider(config),
+            )
+            .await?,
+        );
     }
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");

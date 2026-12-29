@@ -117,7 +117,7 @@ export function bindV1HostModules(
         },
       });
       hostModules[id].call = async (input: ServiceCallInput) => {
-        await authorize('service.call');
+        await authorize('host:service.call');
         return implementations['host:service'].call(input);
       };
     } else if (moduleId.startsWith(V1_SERVICE_PREFIX) && exportName === 'on') {

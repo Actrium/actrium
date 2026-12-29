@@ -33,6 +33,7 @@ pub mod actr_raw;
 pub mod config;
 
 mod oci;
+pub mod standard_cuda;
 pub use oci::{
     MAX_ARCHIVE_BYTES, MAX_UNPACKED_BYTES, OciActrGrant, OciDataConfig, OciHttpsGrant,
     OciRuntimeConfig, OciStreamGrant,

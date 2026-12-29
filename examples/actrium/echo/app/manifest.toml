@@ -16,7 +16,7 @@ guest-api = "keel.guest/1"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actr.call", "ui.render"]
+required-capabilities = ["host:service.call", "ui.render"]
 optional-capabilities = []
 
 [extensions.actrium]

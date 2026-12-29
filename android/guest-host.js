@@ -6,7 +6,7 @@
  * RendererGuestModule. This component verifies the signed v1 capability
  * manifest again and exposes the same Host contract used by macOS.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppRegistry,
   BackHandler,
@@ -24,10 +24,13 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { LibraryPage } from './actrium-runtime/src/runtime-host/LibraryPage';
 import { ActrDiscoveryPage } from './actrium-runtime/src/system-apps/ActrDiscoveryPage';
+import { hasDeclaredCapability } from './actrium-runtime/src/runtime-host/capabilities';
+import { TabErrorBoundary } from './actrium-runtime/src/runtime-host/ActrErrorPage';
+import { appUnavailable, createReporter, tabFailure } from './actrium-runtime/src/runtime-host/diagnostics';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
-import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
+import { createGuestMenuComponents, createGuestSurfaceView } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
@@ -38,11 +41,13 @@ import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/Doc
 import { nativePreview } from './actrium-runtime/src/runtime-host/native-preview';
 import { AttachmentPreview } from './actrium-runtime/src/runtime-host/AttachmentPreview';
 import { textPreview } from './actrium-runtime/src/runtime-host/text-preview';
+import { guestImage } from './actrium-runtime/src/runtime-host/GuestFileImage';
+import { fileImageSource } from './actrium-runtime/src/runtime-host/image-asset';
 import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 import { RecoverableScrollView, ScrollRecoveryProvider } from './actrium-runtime/src/runtime-host/scroll-recovery';
+import { createPresentPacer } from './actrium-runtime/src/runtime-host/present-pacing';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
-const guestInitialProps = { platformOS: Platform.OS };
 // Selection copy is user-initiated Host UI, matching the macOS document menu;
 // it does not require the Guest to declare the programmatic clipboard module.
 const writeSelectedText = (text) => Clipboard.setString(text);
@@ -85,11 +90,15 @@ rendererEvents?.addListener('capabilityRevoked', (raw) => {
 
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
-// After the host recreated its surface (the file picker returning), the
-// embedded child needs a re-configuration or every Guest frame is dropped.
-// Ask for it once the Guest UI settles; the renderer also keeps a bounded
-// fallback so recovery never waits on a quiet or busy Guest.
-const SETTLE_RECONFIGURE_MS = 150;
+// A renderer process has no Activity driving vsync, so a committed frame
+// reaches the screen only when the Host requests a presentation. Pace those
+// requests: at most one per interval while the Guest keeps updating, plus the
+// trailing one once it settles. A trailing-only debounce never fires for a
+// Guest that animates (the attachment upload spinner ticks every 67 ms), which
+// leaves the upload indicator frozen for the whole transfer. The interval
+// stays above the surface recovery's 100 ms shrink/restore so consecutive
+// presentations cannot coalesce into a no-op.
+const PRESENT_INTERVAL_MS = 150;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
@@ -143,7 +152,7 @@ function nativeServiceEmitter(frontRevision) {
 /** Native adapters shared with the macOS Host implementation. Each operation
  *  crosses the origin-scoped broker; no guest capability is implemented by a
  *  local echo or a synthetic success response. */
-function createAndroidHostAdapters(tabId, frontRevision, profile) {
+function createAndroidHostAdapters(tabId, frontRevision, profile, report) {
   const invoke = (moduleId, method, input) =>
     invokeHostCapability(tabId, frontRevision, moduleId, method, input);
   const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
@@ -182,6 +191,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       const subscription = nativeServiceEmitter(frontRevision).addListener('realmServiceEvent', listener);
       return () => subscription.remove();
     },
+    undefined, report,
   );
   const tts = new GuestTTS({
     bridge: {
@@ -196,8 +206,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
 
   return {
     adapters: {
-      hasServiceCapability: profile.permissions.includes('service.call'),
-      hasServiceOnCapability: profile.permissions.includes('service.on'),
+      hasServiceCapability: hasDeclaredCapability(profile.permissions, 'host:service.call'),
+      hasServiceOnCapability: hasDeclaredCapability(profile.permissions, 'host:service.on'),
       callActr: (request) => invoke('host:service', 'call', request),
       serviceEventSource,
       serviceStreams,
@@ -211,6 +221,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
           console.warn('[ActriumGuestHost] Tab title update failed', error);
         });
       },
+      setActiveTopology: (edges) => invoke('host:tab', 'setActiveTopology', { edges }),
+      storedFile: (method, input) => invoke('host:file-storage', method, input),
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
       readFile: (input) => invoke('host:file-import', 'read', input),
@@ -279,6 +291,8 @@ function GuestButton({
   );
 }
 
+const GuestSurfaceView = createGuestSurfaceView(DefaultComponents.View);
+
 function registeredComponents(manifest, tabId) {
   // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
   const menus = createGuestMenuComponents(
@@ -288,7 +302,7 @@ function registeredComponents(manifest, tabId) {
     NativeModules.GuestMenu,
   );
   const available = {
-    View: DefaultComponents.View,
+    View: GuestSurfaceView,
     Text: DefaultComponents.Text,
     ScrollView: RecoverableScrollView,
     TextInput: GuestTextInput,
@@ -363,23 +377,25 @@ function SystemPageView({ tabId, frontRevision, profile }) {
   );
 }
 
+/** Requests presentation of this tab's pending Guest frame, paced so a Guest
+ *  that keeps updating still reaches the screen. */
+function createTabPresenter(tabId) {
+  return createPresentPacer(() => {
+    try {
+      RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
+    } catch {}
+  }, PRESENT_INTERVAL_MS);
+}
+
 /** Renderer half of about:actr-discovery. The host owns the verified Realm
  *  Front, the live Service connection and every Verifier call; this bridge
  *  only shapes JSON and keeps progress scoped to this tab's Front revision. */
 function createDiscoveryBridge(tabId, frontRevision) {
   // The renderer process has no Activity driving vsync, so a Fabric commit that
-  // only re-renders an already-mounted system page can stay off screen. Force
-  // the pending frame after each host update, like the Guest settle path.
-  let surfaceTimer = null;
-  const forceFrame = () => {
-    if (surfaceTimer !== null) clearTimeout(surfaceTimer);
-    surfaceTimer = setTimeout(() => {
-      surfaceTimer = null;
-      try {
-        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
-      } catch {}
-    }, 150);
-  };
+  // only re-renders an already-mounted system page can stay off screen. Request
+  // the pending frame after each host update, like the Guest presentation path.
+  const present = createTabPresenter(tabId);
+  const forceFrame = () => present.request();
   const request = async (method, payload) => {
     try {
       const result = await invokeHostCapability(tabId, frontRevision, 'host:system-page', method, payload);
@@ -421,12 +437,45 @@ function createDiscoveryBridge(tabId, frontRevision) {
   };
 }
 
-function ActriumGuestHost({ tabId, frontRevision }) {
+function GuestRoot({ tabId, frontRevision }) {
+  const report = useMemo(() => createReporter(tabId, undefined, {
+    reportError: (_, json) => invokeHostCapability(tabId, frontRevision, 'host:tab', 'reportError', JSON.parse(json)),
+  }), [tabId, frontRevision]);
+  return (
+    <TabErrorBoundary report={report} fallback={code => (
+      <View style={styles.center}>
+        <Text style={styles.errorText}>{appUnavailable} {code}</Text>
+      </View>
+    )}>
+      <ActriumGuestHost tabId={tabId} frontRevision={frontRevision} report={report} />
+    </TabErrorBoundary>
+  );
+}
+
+function ActriumGuestHost({ tabId, frontRevision, report }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
+  const failed = useRef(false);
+  const fail = (code, cause) => {
+    if (failed.current) return;
+    failed.current = true;
+    const failure = tabFailure(report, code, cause);
+    setError(appUnavailable + ' ' + failure.code);
+  };
   const [preview, setPreview] = useState(null);
   const [previewRequests] = useState(createFilePreviewRequests);
+  const colorScheme = useColorScheme();
+  // Guests resolve "Follow System" from their config (`config.colorScheme`).
+  // Capture the launch scheme once for loadBundle; later changes are pushed
+  // into the live Engine so the Guest never remounts and loses state.
+  const initialGuestPropsRef = useRef(null);
+  if (initialGuestPropsRef.current === null) {
+    initialGuestPropsRef.current = {
+      platformOS: Platform.OS,
+      ...(colorScheme ? { colorScheme } : {}),
+    };
+  }
 
   const verification = useMemo(() => {
     if (!source || !profile) return null;
@@ -438,10 +487,13 @@ function ActriumGuestHost({ tabId, frontRevision }) {
 
   const engineBundle = useMemo(() => {
     if (!source || !profile || !verification?.ok) return null;
-    const native = createAndroidHostAdapters(tabId, frontRevision, profile);
+    const native = createAndroidHostAdapters(tabId, frontRevision, profile, report);
     const subscriptions = new Set();
+    let resolveStored = async id => id;
     const hostModules = createHostModules({
       ...native.adapters,
+      bindStoredReference: resolve => { resolveStored = resolve; },
+      report,
       openFilePreview: async (fileId, reference, name) => {
         await previewRequests.open(
           fileId,
@@ -492,6 +544,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const engine = new Engine({
       sandbox: 'quickjs',
       debug: __DEV__,
+      reportRootRenderErrors: true,
       ...bindV1HostModules(
         verification.linkage,
         hostModules,
@@ -501,19 +554,30 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       restrictToRegisteredComponents: true,
       textNodeRenderer: DefaultComponents.Text,
     });
-    engine.register(registeredComponents(verification.manifest, tabId));
-    let settleTimer = null;
-    engine.on('update', () => {
-      if (settleTimer !== null) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = null;
-        RendererGuestModule?.requestSurfaceReconfigure?.(tabId);
-      }, SETTLE_RECONFIGURE_MS);
-    });
+    const components = registeredComponents(verification.manifest, tabId);
+    if (components.Image) {
+      const FileImage = guestImage(async (id, variant) => {
+        const alias = await resolveStored(id);
+        if (variant === 'thumbnail') return native.adapters.fileThumbnail(alias);
+        await native.adapters.authorizeCapability('host:file-import.openPreview');
+        const uri = await native.adapters.openFilePreview(alias, true);
+        return typeof uri === 'string' ? uri.split(',')[1] : null;
+      });
+      const Image = components.Image;
+      components.Image = props => fileImageSource(props.source) ? <FileImage {...props} /> : <Image {...props} />;
+    }
+    engine.register(components);
+    const stopErrors = engine.on('rootRenderError', cause => fail('GUEST_ROOT_CRASHED', cause));
+    // Present every Guest commit that can reach the screen: between updates the
+    // trailing presentation settles the final frame, and while updates keep
+    // arriving (animated spinners, streaming text) the pace keeps them visible.
+    const present = createTabPresenter(tabId);
+    engine.on('update', present.request);
     return {
       engine,
       cleanup: () => {
-        if (settleTimer !== null) clearTimeout(settleTimer);
+        stopErrors();
+        present.dispose();
         previewRequests.invalidate();
         setPreview(null);
         for (const cleanup of subscriptions) cleanup();
@@ -521,9 +585,14 @@ function ActriumGuestHost({ tabId, frontRevision }) {
         native.cleanup();
       },
     };
-  }, [source, profile, tabId, frontRevision, verification, previewRequests]);
+  }, [source, profile, tabId, frontRevision, verification, previewRequests, report]);
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
+
+  useEffect(() => {
+    if (!engineBundle || !colorScheme) return;
+    engineBundle.engine.updateConfig({ colorScheme });
+  }, [engineBundle, colorScheme]);
 
   const reportViewState = useCallback((state) => {
     if (!RendererGuestModule) return;
@@ -563,7 +632,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
         .catch((e) => {
           attempts += 1;
           if (attempts >= MAX_PULL_ATTEMPTS) {
-            if (mounted) setError(String(e));
+            if (mounted) fail('GUEST_START_FAILED', e);
           } else {
             setTimeout(pull, PULL_INTERVAL_MS);
           }
@@ -604,13 +673,13 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           <EngineView
             engine={engineBundle.engine}
             source={source}
-            initialProps={guestInitialProps}
+            initialProps={initialGuestPropsRef.current}
             style={styles.blank}
             onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
-            onError={(e) => setError(String(e))}
-            renderError={(e) => (
+            onError={(e) => fail('GUEST_ROOT_CRASHED', e)}
+            renderError={() => (
               <View style={styles.center}>
-                <Text style={styles.errorText}>{String(e)}</Text>
+                <Text style={styles.errorText}>{error ?? appUnavailable}</Text>
               </View>
             )}
           />
@@ -639,4 +708,4 @@ const styles = StyleSheet.create({
   systemPlaceholderSubtitle: { fontSize: 14 },
 });
 
-AppRegistry.registerComponent('ActriumGuestHost', () => ActriumGuestHost);
+AppRegistry.registerComponent('ActriumGuestHost', () => GuestRoot);

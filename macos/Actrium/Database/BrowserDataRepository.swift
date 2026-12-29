@@ -104,9 +104,21 @@ final class BrowserDataRepository {
 
         guard let rootURL = providerSettingsStore.resolveRootURL() else {
             browserDataLogger.error(
-                "Local-folder browser sync configured but the folder bookmark could not be resolved"
+                "Local-folder browser sync configured but the folder bookmark could not be resolved; reauthorization required"
             )
-            return nil
+            setLastProviderErrorKind("unauthorized")
+            let plan = BrowserSyncProviderConnectionPlanner.plan(
+                settings: settings,
+                lastProviderErrorKind: "unauthorized",
+                retryAttempt: 0,
+                observedAtUnixSeconds: observedAt
+            )
+            return providerBlockedResultJson(
+                settings: settings,
+                plan: plan,
+                retryAttempt: 0,
+                observedAtUnixSeconds: observedAt
+            )
         }
 
         let accessing = rootURL.startAccessingSecurityScopedResource()
@@ -449,14 +461,18 @@ final class BrowserDataRepository {
         }
     }
 
-    private static func databasePath() -> String {
+    static func appSupportDirectory() -> URL {
         let fileManager = FileManager.default
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let appFolder = appSupport.appendingPathComponent("Actro", isDirectory: true)
         if !fileManager.fileExists(atPath: appFolder.path) {
             try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
         }
-        return AppleBrowserStorageDatabase.databasePath(in: appFolder)
+        return appFolder
+    }
+
+    private static func databasePath() -> String {
+        return AppleBrowserStorageDatabase.databasePath(in: appSupportDirectory())
     }
 
     static func isBrowserPageURL(_ url: URL) -> Bool {

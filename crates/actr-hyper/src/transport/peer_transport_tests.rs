@@ -1019,6 +1019,46 @@ async fn terminal_lifecycle_close_is_instance_guarded() {
 }
 
 #[tokio::test]
+async fn terminal_webrtc_retirement_keeps_ready_websocket() {
+    let peer_id = ActrId::default();
+    let lifecycle = WebRtcTransportLifecycle {
+        peer_id: peer_id.clone(),
+        controller_lifecycle_id: 9,
+        transport_epoch: 3,
+    };
+    let rtc = Arc::new(CountingWire::new(ConnType::WebRTC, None).with_lifecycle(lifecycle.clone()));
+    let websocket = Arc::new(CountingWire::new(ConnType::WebSocket, None));
+    let manager = PeerTransport::new(peer_id, create_test_factory());
+    let dest = Dest::host();
+    let transport = Arc::new(
+        DestTransport::new(dest.clone(), vec![rtc.clone(), websocket.clone()])
+            .await
+            .expect("transport should be created"),
+    );
+    wait_for_ready(&transport, ConnType::WebRTC).await;
+    wait_for_ready(&transport, ConnType::WebSocket).await;
+    manager
+        .transports
+        .write()
+        .await
+        .insert(dest.clone(), DestState::Connected(transport.clone()));
+
+    assert!(
+        manager
+            .close_transport_if_webrtc_lifecycle(&dest, &lifecycle)
+            .await
+            .expect("retire matching WebRTC")
+    );
+    let current = manager.get_or_create_transport(&dest).await.unwrap();
+    assert!(Arc::ptr_eq(&current, &transport));
+    let ready = current.watch_ready();
+    assert!(ready.borrow().contains(&ConnType::WebSocket));
+    assert!(!ready.borrow().contains(&ConnType::WebRTC));
+    assert_eq!(websocket.close_count(), 0);
+    assert_eq!(rtc.close_count(), 0);
+}
+
+#[tokio::test]
 async fn all_failed_before_first_ready_evicts_destination() {
     let wire = Arc::new(FailingConnectWire {
         attempts: AtomicUsize::new(0),

@@ -4,6 +4,7 @@ pub mod accelerator;
 pub mod artifact;
 pub mod authorization;
 pub mod local;
+pub mod prepositioned;
 
 use std::collections::BTreeMap;
 
@@ -99,7 +100,7 @@ impl Resources {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Artifact {
     pub sha256: String,
     pub actor_type: String,
@@ -107,7 +108,7 @@ pub struct Artifact {
     pub key_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Package {
     pub name: String,
     pub profile: String,
@@ -189,6 +190,8 @@ pub struct InlineApplication {
     pub open: bool,
     #[serde(default)]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
+    #[serde(default, skip_serializing_if = "no_observability_overrides")]
+    pub observability: Option<actr_protocol::app_profile::ObservabilityOverrides>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -215,10 +218,18 @@ pub struct CreatePublishedApplication {
     pub use_afp_owner: bool,
     #[serde(default, skip_serializing_if = "no_connection_overrides")]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
+    #[serde(default, skip_serializing_if = "no_observability_overrides")]
+    pub observability: Option<actr_protocol::app_profile::ObservabilityOverrides>,
 }
 
 fn no_connection_overrides(
     value: &Option<actr_protocol::app_profile::ConnectionOverrides>,
+) -> bool {
+    value.as_ref().is_none_or(|overrides| overrides.is_empty())
+}
+
+fn no_observability_overrides(
+    value: &Option<actr_protocol::app_profile::ObservabilityOverrides>,
 ) -> bool {
     value.as_ref().is_none_or(|overrides| overrides.is_empty())
 }
@@ -331,6 +342,8 @@ pub struct PendingApplicationDeployment {
 
 #[derive(Deserialize, Serialize)]
 pub struct ManagedInventory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool_packages: Vec<prepositioned::PoolPackage>,
     pub provider: String,
     pub pools: Vec<ManagedPool>,
     pub services: Vec<ManagedService>,
@@ -379,6 +392,8 @@ pub struct Deployment {
     pub signaling: String,
     pub ice_urls: Vec<String>,
     pub service_href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_package_file: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -436,6 +451,8 @@ pub struct DeliveredTask {
     pub task: Task,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_admission: Option<ServiceAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_deployment: Option<authorization::DirectDeploymentApproval>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -494,6 +511,8 @@ pub struct Poll {
     pub busy: bool,
     #[serde(default)]
     pub managed_service_invite_v1: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_asp_deployment_v1: bool,
 }
 
 #[cfg(test)]
@@ -579,6 +598,41 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(replay).unwrap()["connection_overrides"],
                 overrides
+            );
+        }
+    }
+
+    #[test]
+    fn managed_observability_noops_preserve_legacy_fingerprint_and_real_values_roundtrip() {
+        for observability in [
+            None,
+            Some(json!(null)),
+            Some(json!({})),
+            Some(json!({"enabled": null, "endpoint": null, "logs_enabled": null})),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+            if let Some(observability) = observability {
+                body["observability"] = observability;
+            }
+            let request: CreatePublishedApplication = serde_json::from_value(body).unwrap();
+            assert_eq!(serde_json::to_string(&request).unwrap(), LEGACY_REQUEST);
+        }
+
+        for observability in [
+            json!({"enabled": false}),
+            json!({"enabled": true, "endpoint": "otlp+https://otel.example.com"}),
+            json!({"enabled": true, "endpoint": "https://otel.example.com:4317", "logs_enabled": true}),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+            body["observability"] = observability.clone();
+            let request: CreatePublishedApplication = serde_json::from_value(body).unwrap();
+            let fingerprint = serde_json::to_string(&request).unwrap();
+            assert_ne!(fingerprint, LEGACY_REQUEST);
+            let replay: CreatePublishedApplication = serde_json::from_str(&fingerprint).unwrap();
+            assert_eq!(serde_json::to_string(&replay).unwrap(), fingerprint);
+            assert_eq!(
+                serde_json::to_value(replay).unwrap()["observability"],
+                observability
             );
         }
     }

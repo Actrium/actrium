@@ -3,6 +3,20 @@ import WebKit
 
 private let logger = AppLogger.ui
 
+private final class FullBleedWKWebView: WKWebView {
+    var onWindowOrLayoutChange: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowOrLayoutChange?()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onWindowOrLayoutChange?()
+    }
+}
+
 /// Owns a single `WKWebView` for an ordinary http/https tab.
 ///
 /// The holder outlives SwiftUI view re-creations so switching tabs does not
@@ -39,8 +53,12 @@ final class WKWebViewHolder: NSObject {
         }
         configuration.websiteDataStore = .default()
 
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let customWebView = FullBleedWKWebView(frame: .zero, configuration: configuration)
+        webView = customWebView
         super.init()
+        customWebView.onWindowOrLayoutChange = { [weak self] in
+            self?.updatePhoneViewportInsets()
+        }
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -48,19 +66,62 @@ final class WKWebViewHolder: NSObject {
         webView.isOpaque = true
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
-        // On iPhone the page is full-bleed under the floating bottom
-        // controls. Reserve their height in the scroll content inset so the
-        // end of the page can scroll clear of the toolbar; the device safe
-        // area (status bar / home indicator) is applied by WebKit itself.
+        // On iPhone `PhoneMainView` ignores container safe areas so the web view
+        // runs full-bleed behind the status bar, the floating top toolbar, and
+        // the home indicator. Because SwiftUI strips `safeAreaInsets` on that
+        // container, apply the window's top safe area plus the floating top
+        // toolbar height and the window's bottom safe area via
+        // `obscuredContentInsets` (so WebKit offsets CSS `fixed` / `sticky`
+        // bars below the top controls and above the home indicator while still
+        // scrolling page content underneath both) and matching scroll insets.
         if UIDevice.current.userInterfaceIdiom == .phone {
-            let toolbarOverlap = ActriumTheme.Metrics.iosControlHeight
-                + ActriumTheme.Metrics.iosControlBottomPadding
-            webView.scrollView.contentInset.bottom = toolbarOverlap
-            webView.scrollView.verticalScrollIndicatorInsets.bottom = toolbarOverlap
+            webView.scrollView.contentInsetAdjustmentBehavior = .never
         }
+        updatePhoneViewportInsets()
 
         observeWebViewState()
+    }
+
+    func updatePhoneViewportInsets() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let fallbackWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first
+        let window = webView.window ?? fallbackWindow
+        let windowInsets = window?.safeAreaInsets ?? .zero
+        let statusBarFallback = window?.windowScene?.statusBarManager?.statusBarFrame.height ?? 0
+        let statusBarTop = max(windowInsets.top, statusBarFallback)
+        let topInset = statusBarTop + ActriumTheme.Metrics.iosTopToolbarInset
+        let bottomInset = windowInsets.bottom
+        let insets = UIEdgeInsets(
+            top: topInset,
+            left: windowInsets.left,
+            bottom: bottomInset,
+            right: windowInsets.right
+        )
+
+        if #available(iOS 26.0, *) {
+            if webView.obscuredContentInsets != insets {
+                webView.obscuredContentInsets = insets
+            }
+        }
+        if webView.scrollView.contentInset != insets {
+            let previousTop = webView.scrollView.contentInset.top
+            let wasAtInitialTop = webView.scrollView.contentOffset.y <= -previousTop + 1
+            webView.scrollView.contentInset = insets
+            webView.scrollView.verticalScrollIndicatorInsets = insets
+            if wasAtInitialTop {
+                webView.scrollView.contentOffset = CGPoint(
+                    x: webView.scrollView.contentOffset.x,
+                    y: -insets.top
+                )
+            }
+        }
     }
 
     // MARK: - Loading
@@ -108,7 +169,7 @@ final class WKWebViewHolder: NSObject {
     // MARK: - Snapshot
 
     func takeSnapshot(completion: @escaping @MainActor (UIImage) -> Void) {
-        guard webView.bounds.width > 0, webView.bounds.height > 0 else { return }
+        guard webView.window != nil, webView.bounds.width > 0, webView.bounds.height > 0 else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
         webView.takeSnapshot(with: configuration) { image, error in

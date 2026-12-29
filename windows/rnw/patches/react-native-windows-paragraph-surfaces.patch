@@ -1,0 +1,152 @@
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.h
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.h
+@@ -84,6 +84,8 @@
+  private:
+   void updateVisualBrush() noexcept;
+   void DrawText() noexcept;
++  void DrawSurface(Experimental::IDrawingSurfaceBrush &surface, POINT origin) noexcept;
++  void CreateTiles(int width, int height) noexcept;
+   void DrawSelectionHighlight(
+       ID2D1RenderTarget &renderTarget,
+       float offsetX,
+@@ -112,6 +114,13 @@
+   facebook::react::AttributedStringBox m_attributedStringBox;
+   facebook::react::ParagraphAttributes m_paragraphAttributes;
+
++  struct ParagraphTile {
++    Experimental::ISpriteVisual visual;
++    Experimental::IDrawingSurfaceBrush brush;
++    POINT origin;
++  };
++  std::vector<ParagraphTile> m_tiles;
++  facebook::react::Size m_surfaceFrame{};
+   bool m_requireRedraw{true};
+   winrt::Microsoft::ReactNative::Composition::Experimental::IDrawingSurfaceBrush m_drawingSurface;
+
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+@@ -342,7 +342,46 @@
+   DrawText();
+ }
+
++// Work in physical pixels. A single DirectWrite layout spans every tile, including
++// glyphs and selection rectangles that cross an edge. Composition clips each draw.
++static void forEachParagraphTile(int width, int height, auto &&draw) {
++  constexpr int edge = 8192;
++  for (int y = 0; y < height;) {
++    const int h = std::min(edge, height - y);
++    for (int x = 0; x < width;) {
++      const int w = std::min(edge, width - x);
++      draw(x, y, w, h);
++      x += w;
++    }
++    y += h;
++  }
++}
++
++void ParagraphComponentView::CreateTiles(int width, int height) noexcept {
++  forEachParagraphTile(width, height, [&](int x, int y, int w, int h) {
++    const winrt::Windows::Foundation::Size size{static_cast<float>(w), static_cast<float>(h)};
++    auto brush = m_compContext.CreateDrawingSurfaceBrush(
++        size,
++        winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
++        winrt::Windows::Graphics::DirectX::DirectXAlphaMode::Premultiplied);
++    if (w == width && h == height) {
++      m_drawingSurface = brush;
++      return;
++    }
++    auto tile = m_compContext.CreateSpriteVisual();
++    tile.Size({size.Width, size.Height});
++    tile.Offset({static_cast<float>(x), static_cast<float>(y), 0});
++    tile.Brush(brush);
++    Visual().InsertAt(tile, 0);
++    m_tiles.push_back({tile, brush, {x, y}});
++  });
++}
++
+ void ParagraphComponentView::updateVisualBrush() noexcept {
++  if (m_surfaceFrame != m_layoutMetrics.frame.size) {
++    m_surfaceFrame = m_layoutMetrics.frame.size;
++    m_textLayout = nullptr;
++  }
+   bool requireNewBrush{false};
+
+   // TODO
+@@ -398,26 +437,24 @@
+     requireNewBrush = true;
+   }
+
+-  if (requireNewBrush || !m_drawingSurface) {
+-    if (!m_textLayout) { // Empty Text element
+-      m_drawingSurface = nullptr;
+-    } else {
++  if (requireNewBrush || (!m_drawingSurface && m_tiles.empty())) {
++    for (auto &tile : m_tiles)
++      Visual().Remove(tile.visual);
++    m_tiles.clear();
++    m_drawingSurface = nullptr;
++    Visual().as<Experimental::ISpriteVisual>().Brush(nullptr);
++    if (m_textLayout) {
+       // Create the surface just big enough to hold the formatted text block.
+       DWRITE_TEXT_METRICS metrics;
+       winrt::check_hresult(m_textLayout->GetMetrics(&metrics));
+
+       if (metrics.width == 0 || metrics.height == 0) {
+-        m_drawingSurface = nullptr;
+         return;
+       }
+
+-      winrt::Windows::Foundation::Size surfaceSize = {
+-          m_layoutMetrics.frame.size.width * m_layoutMetrics.pointScaleFactor,
+-          m_layoutMetrics.frame.size.height * m_layoutMetrics.pointScaleFactor};
+-      m_drawingSurface = m_compContext.CreateDrawingSurfaceBrush(
+-          surfaceSize,
+-          winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+-          winrt::Windows::Graphics::DirectX::DirectXAlphaMode::Premultiplied);
++      CreateTiles(
++          static_cast<int>(std::round(m_surfaceFrame.width * m_layoutMetrics.pointScaleFactor)),
++          static_cast<int>(std::round(m_surfaceFrame.height * m_layoutMetrics.pointScaleFactor)));
+     }
+
+     DrawText();
+@@ -550,7 +587,7 @@
+ }
+
+ void ParagraphComponentView::DrawText() noexcept {
+-  if (!m_drawingSurface || theme()->IsEmpty())
++  if (!m_textLayout || theme()->IsEmpty())
+     return;
+
+   if (m_layoutMetrics.frame.size.width == 0 || m_layoutMetrics.frame.size.height == 0) {
+@@ -558,11 +595,21 @@
+     return;
+   }
+
++  if (m_drawingSurface)
++    DrawSurface(m_drawingSurface, {});
++  for (auto &tile : m_tiles)
++    DrawSurface(tile.brush, tile.origin);
++  m_requireRedraw = false;
++}
++
++void ParagraphComponentView::DrawSurface(Experimental::IDrawingSurfaceBrush &surface, POINT origin) noexcept {
+   POINT offset;
+   {
+     ::Microsoft::ReactNative::Composition::AutoDrawDrawingSurface autoDraw(
+-        m_drawingSurface, m_layoutMetrics.pointScaleFactor, &offset);
++        surface, m_layoutMetrics.pointScaleFactor, &offset);
+     if (auto d2dDeviceContext = autoDraw.GetRenderTarget()) {
++      offset.x -= origin.x;
++      offset.y -= origin.y;
+       d2dDeviceContext->Clear(
+           viewProps()->backgroundColor ? theme()->D2DColor(*viewProps()->backgroundColor)
+                                        : D2D1::ColorF(D2D1::ColorF::Black, 0.0f));
+@@ -588,8 +635,7 @@
+         Visual().Opacity(props.opacity);
+       }
+     }
+-    m_requireRedraw = false;
+   }
+ }
+
+ void ParagraphComponentView::ClearSelection() noexcept {

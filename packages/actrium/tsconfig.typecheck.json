@@ -22,6 +22,7 @@
   "exclude": [
     "node_modules",
     "src/runtime-host/guest-diagram-svg.js",
+    "src/runtime-host/guest-diagram-guards.test.js",
     "src/runtime-host/guest-markdown-renderer.supramark.js",
     "src/runtime-host/guest-markdown-renderer.supramark.test.jsx",
     "src/runtime-host/supramark-stream.test.jsx",

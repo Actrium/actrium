@@ -1,6 +1,7 @@
 import React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import type { NativePreview } from './native-preview';
+import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
 import { Action, type PreviewControls } from './PreviewControls';
 import { PDFPreview } from './PDFPreview';
 import { CachedImagePreview } from './CachedImagePreview';
@@ -156,6 +157,7 @@ function NativeBody({ preview, fail }: {
 function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 'preview' | 'Markdown'> & {
   controls: PreviewControls; failed: boolean; dark: boolean;
 }) {
+  const { locked, report } = useSelectionScroll();
   if (failed) return <View style={{ flex: 1, justifyContent: 'center', padding: 24 }}>
     <Text testID="preview-error" style={{ color: controls.foreground, textAlign: 'center' }}>
       {'uri' in preview ? 'Could not load this image.' : preview.kind === 'office'
@@ -164,8 +166,13 @@ function PreviewBody({ preview, Markdown, controls, failed, dark }: Pick<Props, 
     </Text>
   </View>;
   if ('place' in preview) return <NativeBody preview={preview} fail={controls.fail} />;
-  if ('text' in preview) return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
-    <DocumentBody preview={preview} Markdown={Markdown} dark={dark} />
+  if ('text' in preview) return <ScrollView
+    scrollEnabled={!locked}
+    nativeID={Platform.OS === 'macos' && preview.kind === 'markdown' ? 'actrium-markdown-preview' : undefined}
+    style={{ flex: 1 }} contentContainerStyle={{ padding: 18 }}>
+    <SelectionScrollContext.Provider value={report}>
+      <DocumentBody preview={preview} Markdown={Markdown} dark={dark} />
+    </SelectionScrollContext.Provider>
   </ScrollView>;
   return <View style={{ flex: 1, backgroundColor: dark ? '#101218' : '#eef1f5' }}>
     {'uri' in preview ? <CachedImagePreview uri={preview.uri} controls={controls} />

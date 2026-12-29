@@ -46,10 +46,16 @@ final class GuestMenuModule: NSObject {
             case menu = "Menu"
         }
 
+        enum Theme: String, Codable {
+            case light
+            case dark
+        }
+
         let component: Component
         let anchor: Anchor
         let items: [Item]
         let selectedValue: String?
+        let theme: Theme?
     }
 
     /// Only one native menu may be on screen at a time. Holding the live
@@ -170,6 +176,9 @@ private final class GuestMenuPresentation: NSObject, UIAdaptivePresentationContr
 
     func present(content: GuestMenuModule.Content, in rootView: UIView, presenter: UIViewController, window: UIWindow) {
         let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        if let theme = content.theme {
+            alert.overrideUserInterfaceStyle = theme == .dark ? .dark : .light
+        }
         for item in content.items {
             let title = content.component == .select && item.value == content.selectedValue
                 ? "✓ \(item.label)"

@@ -34,7 +34,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: automation
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts/actrium
           persist-credentials: false
 
       - uses: actions/checkout@v5
@@ -87,24 +89,7 @@ jobs:
           version: "29.3"
           repo-token: ${{ github.token }}
 
-      - name: Install JavaScript dependencies for the renderer
-        run: pnpm --filter @actrium/runtime install --frozen-lockfile --ignore-scripts
-
-      - name: Build the patched C# binding generators
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $bindgen = Join-Path $env:RUNNER_TEMP 'actrium-bindgen'
-          $sourceUrl = 'https://github.com/NordSecurity/uniffi-bindgen-cs.git'
-          $core = Join-Path $bindgen 'source-core'
-          $runtime = Join-Path $bindgen 'source-runtime'
-          git clone --depth 1 --branch 'v0.10.0+v0.29.4' $sourceUrl $core
-          git -C $core apply --unidiff-zero (Resolve-Path 'windows/tests/ffi/uniffi-0.29-jagged-arrays.patch').Path
-          cargo install --locked --path "$core/bindgen" --root "$bindgen/core"
-          git clone --depth 1 --branch 'v0.11.0+v0.31.0' $sourceUrl $runtime
-          git -C $runtime apply (Resolve-Path 'windows/tests/ffi/uniffi-0.31-async-callbacks.patch').Path
-          cargo install --locked --path "$runtime/bindgen" --root "$bindgen/runtime"
-
-      - name: Build the Windows installer
+      - name: Ensure Visual Studio UWP and ATL tools are installed
         run: |
           $vsInstaller = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
           $vsPath = & (Join-Path $vsInstaller 'vswhere.exe') -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -116,26 +101,13 @@ jobs:
             $installer = Start-Process -FilePath (Join-Path $vsInstaller 'setup.exe') -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
             if ($installer.ExitCode -ne 0) { throw "Installing Visual Studio UWP and ATL tools failed with exit code $($installer.ExitCode)." }
           }
-          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 
-          $bindgen = Join-Path $env:RUNNER_TEMP 'actrium-bindgen'
-          $payload = Join-Path $env:RUNNER_TEMP 'actrium-payload'
-          $packageOptions = @{
-            CoreBindgen = "$bindgen/core/bin/uniffi-bindgen-cs.exe"
-            RuntimeBindgen = "$bindgen/runtime/bin/uniffi-bindgen-cs.exe"
-            OutputDirectory = $payload
-            # Some RNW MSBuild copy tasks still require paths shorter than MAX_PATH.
-            RendererWorkspace = (Join-Path $env:RUNNER_TEMP 'rnw')
-            Version = $env:APP_VERSION
-          }
-          ./windows/packaging/package-rnw.ps1 @packageOptions
-          ./windows/tests/ffi/verify.ps1 -CoreBindgen $packageOptions.CoreBindgen -CoreLibrary (Join-Path $payload 'actrium_core.dll')
-
-          $build = Join-Path $env:RUNNER_TEMP 'actrium-installer-build'
-          $setup = ./windows/packaging/build-installer.ps1 -PublishDirectory $payload -OutputDirectory $build -Version $env:APP_VERSION
-          $dist = (New-Item -ItemType Directory -Path 'dist/windows' -Force).FullName
+      - name: Build the Windows installer
+        run: |
           $asset = "Actrium_${env:TAG}_windows-x64-setup.exe"
-          Move-Item -LiteralPath $setup -Destination (Join-Path $dist $asset)
+          # The selected source SHA can predate the shared entry point.
+          ../automation/scripts/actrium/build-windows.ps1 -SourceDirectory $PWD `
+            -Version $env:APP_VERSION -AssetName $asset -ReleaseDirectory $env:RUNNER_TEMP
           "WINDOWS_SETUP_ASSET=$asset" >> $env:GITHUB_ENV
 
       - name: Verify the installed payload and write the checksum

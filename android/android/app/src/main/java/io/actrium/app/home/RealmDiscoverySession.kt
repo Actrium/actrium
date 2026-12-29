@@ -1,5 +1,6 @@
 package io.actrium.app.home
 
+import io.actrium.actr.ActrException
 import io.actrium.app.renderer.KeelCapabilityResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,14 +23,16 @@ import java.util.concurrent.ConcurrentHashMap
  * the host process. State is scoped to the Discovery tab, so a reload of the
  * page, a closed source tab or a replaced Front invalidates queued replies.
  *
- * [openSources], [isDiscoveryTabOpen], [connect] and [publish] are invoked on
- * the session's dispatcher (the host main thread); only the Realm RPCs inside
- * [connect] hop to [ioDispatcher].
+ * [openSources], [isDiscoveryTabOpen], [discoverySourceTabId], [connect] and
+ * [publish] are invoked on the session's dispatcher (the host main thread);
+ * only the Realm RPCs inside [connect] hop to [ioDispatcher].
  */
 class RealmDiscoverySession(
     private val scope: CoroutineScope,
     private val openSources: () -> List<Source>,
     private val isDiscoveryTabOpen: (tabId: String) -> Boolean,
+    /** The tab a Discovery page was opened for, named in its own address. */
+    private val discoverySourceTabId: (discoveryTabId: String) -> String?,
     private val connect: suspend (Source) -> Endpoint,
     private val publish: (discoveryTabId: String, payloadJson: String) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
@@ -48,12 +51,41 @@ class RealmDiscoverySession(
         val verifierConfigured: Boolean,
         val profileJson: String,
         val packageBytes: ByteArray,
-    )
+        /** The Front's active edges; null when it selected no topology. */
+        val activeEdges: List<Pair<String, String>>? = null,
+    ) {
+        /** The declared App Profile graph as Actr-type edges from each package to its dependencies. */
+        fun dependencyEdges(): List<Pair<String, String>> {
+            val types = packages.associate { it.reference to it.actrType.substringBefore('@') }
+            return packages.flatMap { packageInfo ->
+                val from = types[packageInfo.reference] ?: return@flatMap emptyList()
+                packageInfo.dependencies.mapNotNull { dependency ->
+                    types[dependency.targetPackage]?.let { to -> from to to }
+                }
+            }
+        }
+
+        /**
+         * Packages downstream of the Front for the badge's verdict, excluding
+         * the Front and the Primary Service (macOS `badgeInstances`). Only the
+         * Front's active edges count; the declared graph is the default until
+         * a Front selects a topology.
+         */
+        fun badgeDependencies(): List<Package>? {
+            val front = packages.firstOrNull { it.reference == frontPackage } ?: return null
+            val active = RealmAssurance.reachable(front.actrType, activeEdges ?: dependencyEdges())
+            return packages.filter {
+                it.reference != frontPackage && it.reference != primaryPackage &&
+                    it.actrType.substringBefore('@') in active
+            }
+        }
+    }
 
     class Package(
         val reference: String,
         val actrType: String,
         val dependencies: List<Dependency>,
+        val displayName: String? = null,
     )
 
     class Dependency(val alias: String, val targetPackage: String)
@@ -71,6 +103,7 @@ class RealmDiscoverySession(
         ) -> AssuranceResult,
         val assuranceDetail: suspend (
             frontId: String,
+            serviceId: String,
             actrId: String,
             expectedStateDigestHex: String,
         ) -> AssuranceResult,
@@ -83,11 +116,12 @@ class RealmDiscoverySession(
 
     private class Connection(val frontId: String, val serviceId: String, val kind: String)
 
-    private class Instances(
+    internal class Instances(
         val actrType: String,
         val actrIds: List<String>,
         val limitReached: Boolean,
         val errorMessage: String?,
+        val managedBinding: Boolean = false,
     )
 
     private class Review(val reviewId: Long, val payload: JSONObject, val rows: List<RowKey>)
@@ -152,9 +186,40 @@ class RealmDiscoverySession(
         states.entries.removeIf { (tabId, state) -> tabId in ids || state.source.tabId in ids }
     }
 
+    /**
+     * Tells every open Discovery page bound to [sourceTabId] to rebuild its
+     * graph after the Front selected a new topology (Windows
+     * `ActrDiscoverySession` source event).
+     */
+    fun topologyChanged(sourceTabId: String, bindingId: String) {
+        val payload = JSONObject().put("topologyChanged", bindingId).toString()
+        states.forEach { (discoveryTabId, state) ->
+            if (state.source.tabId == sourceTabId && state.source.bindingId == bindingId) {
+                publish(discoveryTabId, payload)
+            }
+        }
+    }
+
+    /**
+     * Tells every open Discovery page bound to [sourceTabId] that its
+     * authenticated connection changed, so it drops the stale snapshot
+     * (Windows `ActrDiscoverySession.Refresh` / macOS reconnect watch).
+     */
+    fun sourceChanged(sourceTabId: String) {
+        val payload = JSONObject().put("sourceChanged", sourceTabId).toString()
+        states.forEach { (discoveryTabId, state) ->
+            if (state.source.tabId == sourceTabId) {
+                publish(discoveryTabId, payload)
+            }
+        }
+    }
+
     private suspend fun listTabs(discoveryTabId: String): JSONArray {
         requireDiscoveryTab(discoveryTabId)
         mutex.withLock { states.remove(discoveryTabId) }
+        // macOS RealmDiscoveryTab.initialSource: the page selects the tab it
+        // was opened for instead of showing the application picker.
+        val initialSource = discoverySourceTabId(discoveryTabId)
         return JSONArray().apply {
             openSources().forEach { source ->
                 put(
@@ -162,7 +227,8 @@ class RealmDiscoverySession(
                         .put("tabId", source.tabId)
                         .put("bindingId", source.bindingId)
                         .put("title", source.title)
-                        .put("realm", source.realm),
+                        .put("realm", source.realm)
+                        .put("initialSource", source.tabId == initialSource),
                 )
             }
         }
@@ -219,10 +285,12 @@ class RealmDiscoverySession(
             JSONObject().put("connection", connectionJson(connection)),
         )
 
-        val instances = mutableListOf<Instances>()
-        for (actrType in source.packages.map { it.actrType }.distinct().sorted()) {
-            val lookup = lookupInstances(endpoint, source, actrType)
-            instances += lookup
+        val instances = discoverInstances(
+            packages = source.packages,
+            realm = source.realm,
+            discover = endpoint.discoverCandidates,
+            ioDispatcher = ioDispatcher,
+        ) { lookup ->
             mutex.withLock { requireState(discoveryTabId, state) }
             publishProgress(
                 discoveryTabId,
@@ -237,36 +305,6 @@ class RealmDiscoverySession(
             state.instances = instances
             snapshotJson(source, connection, instances, requestId)
         }
-    }
-
-    private suspend fun lookupInstances(
-        endpoint: Endpoint,
-        source: Source,
-        actrType: String,
-    ): Instances = try {
-        val candidates = withContext(ioDispatcher) { endpoint.discoverCandidates(actrType) }
-        val ids = candidates
-            .filter { it.realm == source.realm }
-            .map { "${it.serialNumber.toString(16)}.${it.realm}" }
-            .distinct()
-            .sorted()
-        Instances(
-            actrType = actrType,
-            actrIds = ids,
-            limitReached = candidates.size >= CANDIDATE_LIMIT,
-            errorMessage = null,
-        )
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        // A type without reachable instances is an ordinary empty lookup; other
-        // failures stay on their own row instead of failing the whole graph.
-        Instances(
-            actrType,
-            emptyList(),
-            limitReached = false,
-            errorMessage = e.message ?: "Instance lookup failed",
-        )
     }
 
     private suspend fun review(discoveryTabId: String, scope: JSONObject): JSONObject {
@@ -347,7 +385,7 @@ class RealmDiscoverySession(
 
         val response = try {
             withContext(ioDispatcher) {
-                endpoint.assuranceDetail(connection.frontId, actrId, digest)
+                endpoint.assuranceDetail(connection.frontId, connection.serviceId, actrId, digest)
             }
         } catch (e: CancellationException) {
             throw e
@@ -401,7 +439,9 @@ class RealmDiscoverySession(
             throw DiscoveryFailure(CODE_CHANGED, "The Service connection changed. Refresh the graph.")
         }
         val connection = mutex.withLock { state.connection }
-        if (connection == null || endpoint.frontId != connection.frontId) {
+        if (connection == null || endpoint.frontId != connection.frontId ||
+            endpoint.serviceId != connection.serviceId
+        ) {
             throw DiscoveryFailure(CODE_CHANGED, "The Service connection changed. Refresh the graph.")
         }
         return state to endpoint
@@ -443,7 +483,7 @@ class RealmDiscoverySession(
     ): JSONObject {
         val profile = JSONObject(source.profileJson)
         val app = JSONObject()
-        for (field in listOf("displayName", "providerId", "profileSequence", "verifierUrl")) {
+        for (field in listOf("displayName", "applicationTemplateId", "providerId", "profileSequence", "verifierUrl")) {
             if (profile.has(field)) app.put(field, profile.getString(field))
         }
         val snapshot = JSONObject()
@@ -453,6 +493,14 @@ class RealmDiscoverySession(
             .put("primaryPackage", source.primaryPackage)
             .put("packages", JSONArray().apply { source.packages.forEach { put(packageJson(it)) } })
             .put("instances", JSONArray().apply { instances.forEach { put(instancesJson(it)) } })
+        source.activeEdges?.let { edges ->
+            snapshot.put(
+                "activeEdges",
+                JSONArray().apply {
+                    edges.forEach { (from, to) -> put(JSONArray().put(from).put(to)) }
+                },
+            )
+        }
         connection?.let { snapshot.put("connection", connectionJson(it)) }
         discoveryId?.let { snapshot.put("discoveryId", it.toString()) }
         return snapshot
@@ -461,6 +509,9 @@ class RealmDiscoverySession(
     private fun packageJson(packageInfo: Package): JSONObject = JSONObject()
         .put("reference", packageInfo.reference)
         .put("actrType", packageInfo.actrType)
+        .apply {
+            packageInfo.displayName?.takeIf { it.isNotEmpty() }?.let { put("displayName", it) }
+        }
         .put(
             "dependencies",
             JSONArray().apply {
@@ -479,6 +530,7 @@ class RealmDiscoverySession(
         .put("actrType", instances.actrType)
         .put("actrIds", JSONArray(instances.actrIds))
         .put("limitReached", instances.limitReached)
+        .put("managedBinding", instances.managedBinding)
         .apply { instances.errorMessage?.let { put("errorMessage", it) } }
 
     private fun failureJson(code: String, message: String): String =
@@ -490,6 +542,57 @@ class RealmDiscoverySession(
     companion object {
         /** Signaling caps candidates at this size on every platform. */
         private const val CANDIDATE_LIMIT = 64
+
+        /**
+         * One candidate lookup per distinct package type, keeping the realm's
+         * instances. A type without a reachable route is an ordinary empty
+         * lookup; other failures stay on their own row instead of failing the
+         * whole graph (macOS `discoverInstances`).
+         */
+        internal suspend fun discoverInstances(
+            packages: List<Package>,
+            realm: String,
+            discover: suspend (actrType: String) -> List<Candidate>,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            onInstance: suspend (Instances) -> Unit = {},
+        ): List<Instances> {
+            val instances = mutableListOf<Instances>()
+            for (actrType in packages.map { it.actrType }.distinct().sorted()) {
+                val lookup = try {
+                    val candidates = withContext(ioDispatcher) { discover(actrType) }
+                    Instances(
+                        actrType = actrType,
+                        actrIds = candidates
+                            .filter { it.realm == realm }
+                            .map { "${it.serialNumber.toString(16)}.${it.realm}" }
+                            .distinct()
+                            .sorted(),
+                        limitReached = candidates.size >= CANDIDATE_LIMIT,
+                        errorMessage = null,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ActrException.NotFound) {
+                    // A type without a reachable route is an empty lookup.
+                    Instances(
+                        actrType,
+                        emptyList(),
+                        limitReached = false,
+                        errorMessage = null,
+                    )
+                } catch (e: Exception) {
+                    Instances(
+                        actrType,
+                        emptyList(),
+                        limitReached = false,
+                        errorMessage = e.message ?: "Instance lookup failed",
+                    )
+                }
+                instances += lookup
+                onInstance(lookup)
+            }
+            return instances
+        }
 
         /** The ACTR Discovery page or a source binding changed. */
         const val CODE_CHANGED = "discovery_service_changed"

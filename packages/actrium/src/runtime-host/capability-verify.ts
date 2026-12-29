@@ -9,20 +9,15 @@ import { COMPONENT_WHITELIST } from './capability-model';
  * indistinguishable from real transport names.
  */
 const SERVICE_TRANSPORT_CAPABILITIES: ReadonlyMap<string, string> = new Map([
-  ['call', 'service.call'],
-  ['tell', 'service.tell'],
-  ['on', 'service.on'],
+  ['call', 'host:service.call'],
+  ['tell', 'host:service.tell'],
+  ['on', 'host:service.on'],
 ]);
 
 /**
  * Compare the capability manifest emitted at build time with what the Host
  * allows. Inputs are already-unpacked manifest data or keel build artifacts;
- * signature, archive and hash verification stay in the Rust side.
- *
- * This is the verifier half of the capability-manifest pipeline. The native
- * package loader does not call it yet: runtime enforcement lands with the
- * Attach/session work, and until then the loader only applies the declared
- * `permissions` check.
+ * Rust verifies the package signature, archive and payload hashes.
  */
 
 export type CapabilityManifestV1 = {
@@ -262,7 +257,13 @@ export function verifyCapabilityManifest(
     const declared = new Set<string>();
     const declaredModules = new Set<string>();
     for (const capability of options.declaredCapabilities) {
-      for (const methodCapability of expandCapabilityName(capability)) {
+      if (capability === 'ui.render') continue;
+      const methods = expandCapabilityName(capability);
+      if (!methods.length) {
+        return fail('unknown_capability',
+          `Unknown Front capability "${capability}". Use host:<module> or host:<module>.<method>.`);
+      }
+      for (const methodCapability of methods) {
         declared.add(methodCapability);
         declaredModules.add(capabilityModule(methodCapability));
       }
@@ -296,16 +297,16 @@ export function verifyCapabilityManifest(
         const businessEvents = (entry.events ?? []).filter(
           (event) => !transportNames.has(event)
         );
-        if (businessRoutes.length > 0 && !declared.has('service.call')) {
+        if (businessRoutes.length > 0 && !declared.has('host:service.call')) {
           return fail(
             'capability_mismatch',
-            'Capability "service.call" is used but not declared by the package.'
+            'Capability "host:service.call" is used but not declared by the package.'
           );
         }
-        if (businessEvents.length > 0 && !declared.has('service.on')) {
+        if (businessEvents.length > 0 && !declared.has('host:service.on')) {
           return fail(
             'capability_mismatch',
-            'Capability "service.on" is used but not declared by the package.'
+            'Capability "host:service.on" is used but not declared by the package.'
           );
         }
         continue;
@@ -317,14 +318,12 @@ export function verifyCapabilityManifest(
         );
       }
 
-      // Method-level check when the manifest names a known contract export.
+      // A module declaration already expanded to its exact method IDs above.
       for (const methodName of [
         ...(entry.rpc ?? []),
         ...(entry.events ?? []),
       ]) {
-        const capabilities = expandCapabilityName(`${moduleId}.${methodName}`);
-        if (capabilities.length === 0) continue;
-        if (!capabilities.some((capability) => declared.has(capability))) {
+        if (!declared.has(`${moduleId}.${methodName}`)) {
           return fail(
             'capability_mismatch',
             `Capability "${moduleId}.${methodName}" is used but not declared by the package.`
@@ -337,17 +336,10 @@ export function verifyCapabilityManifest(
     // satisfied by any capability of the service module.
     for (const importName of manifest.imports) {
       if (!importName.startsWith('host:')) continue;
-      const capability =
-        importName === 'host:service' ? 'service' : importName;
-      const resolved = expandCapabilityName(capability);
-      const satisfied =
-        resolved.some((name) => declared.has(name)) ||
-        (resolved.length > 0 &&
-          declaredModules.has(capabilityModule(resolved[0])));
-      if (resolved.length === 0 || !satisfied) {
+      if (!declaredModules.has(importName)) {
         return fail(
           'capability_mismatch',
-          `Capability "${capability}" is imported but not declared by the package.`
+          `Capability "${importName}" is imported but not declared by the package.`
         );
       }
     }

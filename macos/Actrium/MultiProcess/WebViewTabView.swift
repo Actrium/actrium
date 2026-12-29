@@ -119,6 +119,7 @@ struct WebViewMultiProcessTabView: View {
     let url: URL
     let containerSize: CGSize
     var isFocused: Bool = false
+    var snapshot: NSImage? = nil
 
     @State private var webTitle: String = ""
     @State private var isLoading: Bool = true
@@ -130,8 +131,10 @@ struct WebViewMultiProcessTabView: View {
             Color.white
 
             if !isFocused {
-                // Try to show cached snapshot first
-                if let snapshot = WebViewHolderManager.shared.snapshot(for: tab.id) {
+                // Prefer the snapshot passed by the parent grid so a closing card
+                // keeps its image during the removal animation instead of flashing
+                // the globe placeholder after WebViewHolderManager.remove(tabId:).
+                if let snapshot = snapshot ?? WebViewHolderManager.shared.snapshot(for: tab.id) {
                     Image(nsImage: snapshot)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -249,13 +252,26 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
 
     /// Actrium User-Agent string
     /// Format follows standard browser convention: Mozilla/5.0 (Platform) Engine/Version (Compatibility) Browser/Version Engine/Version
-    private static let userAgent: String = {
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
-        let osVersionString = "\(osVersion.majorVersion)_\(osVersion.minorVersion)_\(osVersion.patchVersion)"
-        // Match Safari's UA to avoid "unsupported browser" warnings from sites like Google
-        return "Mozilla/5.0 (Macintosh; Intel Mac OS X \(osVersionString)) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+    /// Synthesizes a Safari-compatible UA so sites like Google never show
+    /// "unsupported browser" warnings. Safari freezes the platform token at
+    /// "Intel Mac OS X 10_15_7" and the WebKit token at 605.1.15 on every Mac,
+    /// so only `Version/` follows the running macOS (macOS 26+ shares the OS
+    /// major.minor version number). Shared with `URLSessionDownloader`.
+    static let userAgent: String = {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return safariUserAgent(macOSMajor: os.majorVersion, minor: os.minorVersion)
     }()
+
+    /// Safari `Version/` token for supported macOS releases (macOS 26+, where
+    /// Safari shares the OS `major.minor` version number).
+    static func safariVersion(macOSMajor major: Int, minor: Int) -> String {
+        "\(major).\(minor)"
+    }
+
+    static func safariUserAgent(macOSMajor major: Int, minor: Int) -> String {
+        let version = safariVersion(macOSMajor: major, minor: minor)
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(version) Safari/605.1.15"
+    }
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -1034,7 +1050,7 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             }
             // The navigation committed, so its address owns the mixed-content
             // verdict from here; failures never advance committedURL, so their
-            // destination keeps resolving to the grey unknown badge.
+            // destination keeps resolving to the unknown badge.
             self.committedURL = url
             self.onNavigationFinished?(title, url)
         }
@@ -1408,22 +1424,32 @@ struct PersistentWebView: NSViewRepresentable {
             let permissionLabel: String
             switch type {
             case .camera:
-                permissionLabel = "camera"
+                permissionLabel = NSLocalizedString("permission.media.camera", value: "camera", comment: "Camera permission label")
             case .microphone:
-                permissionLabel = "microphone"
+                permissionLabel = NSLocalizedString("permission.media.microphone", value: "microphone", comment: "Microphone permission label")
             case .cameraAndMicrophone:
-                permissionLabel = "camera and microphone"
+                permissionLabel = NSLocalizedString("permission.media.cameraAndMicrophone", value: "camera and microphone", comment: "Camera and microphone permission label")
             @unknown default:
-                permissionLabel = "media device"
+                permissionLabel = NSLocalizedString("permission.media.mediaDevice", value: "media device", comment: "Media device permission label")
             }
 
             DispatchQueue.main.async {
                 let alert = NSAlert()
-                alert.messageText = "\"\(domain)\" Would Like to Access Your \(permissionLabel.capitalized)"
-                alert.informativeText = "This website is requesting permission to use your \(permissionLabel)."
+                let titleFormat = NSLocalizedString(
+                    "permission.media.title",
+                    value: "Allow \"%@\" to use your %@?",
+                    comment: "Title for website media capture permission prompt"
+                )
+                let messageFormat = NSLocalizedString(
+                    "permission.media.message",
+                    value: "This website wants to access your %@.",
+                    comment: "Message for website media capture permission prompt"
+                )
+                alert.messageText = String(format: titleFormat, domain, permissionLabel)
+                alert.informativeText = String(format: messageFormat, permissionLabel)
                 alert.alertStyle = .informational
-                alert.addButton(withTitle: "Allow")
-                alert.addButton(withTitle: "Deny")
+                alert.addButton(withTitle: NSLocalizedString("permission.button.allow", value: "Allow", comment: "Allow website permission"))
+                alert.addButton(withTitle: NSLocalizedString("permission.button.dontAllow", value: "Don't Allow", comment: "Deny website permission"))
 
                 let response = alert.runModal()
                 decisionHandler(response == .alertFirstButtonReturn ? .grant : .deny)

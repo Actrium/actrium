@@ -11,10 +11,12 @@ Official release artifacts are published from the package-sync repository:
 - Native libraries: [GitHub Release assets](https://github.com/Actrium/actr-kotlin-package-sync/releases)
   - `actr-kotlin-native.zip` — `jniLibs/` for arm64-v8a + x86_64
 
-### Release flow
+### Manual release flow
+
+Follow the [manual SDK release instructions](../../crates/actr/README.md#manual-swift-and-kotlin-sdk-releases) to publish a tagged version.
 
 ```
-[actr monorepo release-train.sh]
+[Manual dispatch or release-train.sh --stage publish-kotlin]
   |
   | dispatch workflow_dispatch
   v

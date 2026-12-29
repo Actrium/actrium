@@ -53,6 +53,68 @@ struct URLParsingTests {
         #expect(url?.absoluteString == "about:blank")
     }
 
+    @Test func opensDiscoveryForBoundApplicationsAndReusesExistingDiscoveryTab() throws {
+        let source = try #require(vm.currentTabId)
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        let bindings = RealmServiceBindings.shared
+        bindings.attach(try makeRealmBinding(), to: source)
+        defer { bindings.remove(source) }
+        let index = try #require(vm.tabs.firstIndex { $0.id == source })
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        vm.tabs[index] = Tab(title: "Guest", id: source, unifiedScript: "guest")
+
+        // First security badge click opens a dedicated ACTR Discovery tab.
+        vm.openDiscovery(for: source)
+        let firstDiscovery = try #require(vm.currentTab)
+        let initialNonce = firstDiscovery.reloadNonce
+        #expect(firstDiscovery.id != source)
+        #expect(firstDiscovery.systemTabType == .actrDiscovery)
+        #expect(firstDiscovery.url?.absoluteString == "about:actr-discovery/\(source.uuidString)")
+        #expect(SystemTabType.discoverySource(in: firstDiscovery.url) == source)
+        #expect(SystemTabType.discoverySource(in: URL(string: "about:actr-discovery/invalid")) == nil)
+        #expect(bindings.binding(for: source) != nil)
+
+        // Subsequent security badge clicks (from the same or another bound tab)
+        // reuse the existing ACTR Discovery tab instead of opening duplicates.
+        let secondTab = vm.addNewTab(focusAddressBar: false)
+        let secondSource = secondTab.id
+        bindings.attach(try makeRealmBinding(), to: secondSource)
+        defer { bindings.remove(secondSource) }
+        let secondIndex = try #require(vm.tabs.firstIndex { $0.id == secondSource })
+        vm.tabs[secondIndex] = Tab(title: "Second Guest", id: secondSource, unifiedScript: "guest")
+        let tabCountBeforeReuse = vm.tabs.count
+
+        vm.switchToTab(id: secondSource)
+        vm.openDiscovery(for: secondSource)
+        let reusedDiscovery = try #require(vm.currentTab)
+        #expect(vm.tabs.count == tabCountBeforeReuse)
+        #expect(reusedDiscovery.id == firstDiscovery.id)
+        #expect(reusedDiscovery.systemTabType == .actrDiscovery)
+        #expect(reusedDiscovery.url?.absoluteString == "about:actr-discovery/\(secondSource.uuidString)")
+        #expect(SystemTabType.discoverySource(in: reusedDiscovery.url) == secondSource)
+        #expect(reusedDiscovery.reloadNonce > initialNonce)
+        #expect(bindings.binding(for: source) != nil)
+        #expect(bindings.binding(for: secondSource) != nil)
+    }
+
+    @Test func failedTabCannotOpenDiscoveryEvenWithALiveBinding() throws {
+        let source = try #require(vm.currentTabId)
+        let index = try #require(vm.tabs.firstIndex { $0.id == source })
+        let bindings = RealmServiceBindings.shared
+        bindings.attach(try makeRealmBinding(), to: source)
+        defer { bindings.remove(source) }
+        vm.tabs[index] = Tab(title: "Guest", id: source, unifiedScript: "guest")
+        #expect(vm.canOpenDiscovery(for: vm.tabs[index]))
+        vm.tabs[index].actrOpenFailure = .unknown
+        #expect(!vm.canOpenDiscovery(for: vm.tabs[index]))
+        let count = vm.tabs.count
+        vm.openDiscovery(for: source)
+        #expect(vm.currentTabId == source)
+        #expect(vm.tabs.count == count)
+    }
+
     @Test func actrDiscoveryNavigatesInTheCurrentTab() throws {
         let sourceId = try #require(vm.currentTabId)
         let bindings = RealmServiceBindings.shared

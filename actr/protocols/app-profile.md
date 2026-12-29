@@ -130,6 +130,7 @@ An App Profile is a UTF-8 JSON object. Member names use snake_case.
 | `packages[ref].sha256` | SHA-256 of all archive bytes, as 64 lowercase hexadecimal digits. Omit only for a local Front with `allow_rebuild: true`. |
 | `packages[ref].local_path` | Optional signed declaration for the selected Front: `signing_key_id` and `allow_rebuild`. |
 | `packages[ref].type` | Exact Actr type `publisher/program@version` declared by that archive's manifest. |
+| `packages[ref].display_name` | Optional human-readable title for this Actr (1–128 trimmed characters without control characters). It is not an identifier. |
 | `packages[ref].dependencies` | Optional map from a dependency alias in that package's manifest to a selected key in `packages`. See Section 4.3. |
 | `issuer.url` | Registration and verification endpoint of the Issuer. |
 | `issuer.keys` | Realm issuer public keys used to verify Actr credentials, 1 to 3 entries (Section 6.1). |

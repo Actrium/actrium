@@ -83,5 +83,15 @@
     "source": "commit 9db919966c987a7e8e548b1ee6cf34865dadb8b6 (fix(android): present a tapped page frame without further input (#817))",
     "line_sha256": "b5be5b6f4646547a5c99096f342eed1d686e59231d9d29d8abbca96d75bda5ca",
     "reason": "The verb in the reviewed squash commit describes requesting a frame after a tap."
+  },
+  {
+    "source": "commit 4129c06c1543a5618428af4b7a816656c6df9c64, message line 7",
+    "line_sha256": "603ccb8a28a6e80d05d285258bf44588e6a4fa85ee312c5f6b099e270c4d816b",
+    "reason": "The merged Discovery description uses an English verb to describe a query to the Realm Verifier."
+  },
+  {
+    "source": "android/android/app/src/main/java/io/actrium/app/renderer/RendererGuestModule.kt",
+    "line_sha256": "b3135ae1a4bd351dddc8677c283a1683ce4f9f5db92b84aa92d41754022444c0",
+    "reason": "English verb in a KDoc comment about laying out the renderer window on the Activity-window path, not a package protocol identifier; the current tree rewords the line."
   }
 ]

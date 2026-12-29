@@ -75,12 +75,10 @@ readonly CLI_BINARY_TARGETS=(
   "x86_64-pc-windows-msvc"
 )
 
-readonly VALID_STAGES=(
+readonly TRAIN_STAGES=(
   "create-tag"
   "publish-rust"
   "publish-python"
-  "publish-swift"
-  "publish-kotlin"
   "publish-web"
   "build-typescript-native"
   "publish-typescript-workload"
@@ -91,14 +89,18 @@ readonly VALID_STAGES=(
   "notify-wechat"
 )
 
+# Explicit SDK dispatches have their own state and do not affect train reports.
+readonly VALID_STAGES=("${TRAIN_STAGES[@]}" "publish-swift" "publish-kotlin")
+
 # State files produced by reusable workflows are report inputs even though
 # they are not directly executable release-train.sh stages.
 readonly REPORT_STAGES=(
-  "${VALID_STAGES[@]}"
+  "${TRAIN_STAGES[@]}"
   "publish-actrsharp"
   "publish-actrium-macos"
   "publish-actrium-windows"
   "publish-actrium-android"
+  "publish-actrium-ios"
 )
 
 readonly OPTIONAL_SKIPPED_COMPONENTS=(
@@ -168,7 +170,7 @@ Options:
                      build-typescript-native, publish-typescript-workload,
                      publish-typescript, build-cli-binaries, publish-cli-binaries,
                      report, notify-wechat.
-                     Default: all (runs full pipeline sequentially).
+                     Default: all (excludes manual publish-swift and publish-kotlin).
   --help             Show this help message.
 EOF
 }
@@ -240,6 +242,8 @@ generate_report() {
         merge_desktop_report_state "$stage_state" "$WINDOWS_RELEASE_JOB_RESULT" "Actrium Windows Installer" "$stage_name" windows_installer
       elif [[ "$stage_name" == publish-actrium-android && -n "${ANDROID_RELEASE_JOB_RESULT:-}" ]]; then
         merge_desktop_report_state "$stage_state" "$ANDROID_RELEASE_JOB_RESULT" "Actrium Android APK" "$stage_name" android_apk
+      elif [[ "$stage_name" == publish-actrium-ios && -n "${IOS_RELEASE_JOB_RESULT:-}" ]]; then
+        merge_desktop_report_state "$stage_state" "$IOS_RELEASE_JOB_RESULT" "Actrium iOS IPA" "$stage_name" ios_ipa
       elif [[ -f "$stage_state" ]]; then
         cat "$stage_state" >>"$STATE_FILE"
       fi
@@ -302,7 +306,7 @@ if failed_registry_jobs:
     overall_status = "failure"
     failure_reason = failure_reason or "Registry release jobs failed: " + ", ".join(failed_registry_jobs)
 
-if any(row["kind"] in {"macos_dmg", "windows_installer", "android_apk", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
+if any(row["kind"] in {"macos_dmg", "windows_installer", "android_apk", "ios_ipa", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
     overall_status = "failure"
 
 payload = {
@@ -862,10 +866,13 @@ read_context() {
   if [[ ! -f "$ctx" ]]; then
     fail "Context file not found: ${ctx}. Run --stage create-tag first."
   fi
-  eval "$(python3 - "$ctx" <<'PY'
+  eval "$(python3 - "$ctx" "$DRY_RUN" <<'PY'
 from __future__ import annotations
 import json, sys
 ctx = json.load(open(sys.argv[1]))
+# Either the saved context or the current invocation can require a dry run.
+if sys.argv[2] == "true":
+    ctx["dry_run"] = True
 for k, v in ctx.items():
     if isinstance(v, bool):
         print(f'{k.upper()}={"true" if v else "false"}')
@@ -2476,6 +2483,7 @@ kind_order = [
     ("macos_dmg", "Actrium macOS DMG"),
     ("windows_installer", "Actrium Windows Installer"),
     ("android_apk", "Actrium Android APK"),
+    ("ios_ipa", "Actrium iOS"),
     ("agent", "ASP Agent"),
 ]
 known_kinds = {kind for kind, _ in kind_order}
@@ -2651,8 +2659,6 @@ run_release_train() {
   done
 
   create_final_tag
-  publish_package_sync_repo "swift" "$SWIFT_PACKAGE_SYNC_REPO" "release.yml"
-  publish_package_sync_repo "kotlin" "$KOTLIN_PACKAGE_SYNC_REPO" "release.yml"
   if [[ "$SKIP_WEB" != true ]]; then
     publish_web_packages
   fi
@@ -2721,9 +2727,6 @@ main() {
     all)
       if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]] && [[ "$DRY_RUN" == false && "$PREPARE_ONLY" == false ]]; then
         fail "CARGO_REGISTRY_TOKEN must be set for publishing"
-      fi
-      if [[ -z "${PACKAGE_SYNC_GITHUB_TOKEN:-}" ]] && [[ "$DRY_RUN" == false && "$PREPARE_ONLY" == false ]]; then
-        fail "PACKAGE_SYNC_GITHUB_TOKEN must be set for package-sync publishing"
       fi
       ;;
     publish-rust)

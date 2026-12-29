@@ -95,9 +95,12 @@ final class RendererGuestMenu {
         return NSPoint(x: rect.minX, y: rect.maxY)
     }
 
-    private func makeMenu(_ content: GuestMenuCall.Content, target: GuestMenuSelection) -> NSMenu {
+    func makeMenu(_ content: GuestMenuCall.Content, target: AnyObject? = nil) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if let theme = content.theme {
+            menu.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
+        }
         for item in content.items {
             let entry = NSMenuItem(title: item.label, action: #selector(GuestMenuSelection.choose(_:)), keyEquivalent: "")
             entry.target = target

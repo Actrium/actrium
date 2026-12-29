@@ -159,6 +159,7 @@ fn verifies_both_signatures_and_binds_the_application_to_current_members() {
     let binding = VerifierBinding {
         config: config.clone(),
         profile_sequence: 3,
+        allow_unbound_streams: false,
     };
     let verify = |app: &ApplicationAssurance, front: &ActrAssurance, now| {
         verify_application_assurance(&binding, app, ids[0], ids[1], front, &service, now).is_ok()
@@ -482,8 +483,8 @@ fn keel_components_must_match_the_reported_host_catalog() {
         workload_profile: KEEL_PROFILE.into(),
         catalog: HostCapabilityCatalog {
             capabilities: [
-                ("service.call".into(), true),
-                ("host:clipboard.write".into(), true),
+                ("host:service.call".into(), true),
+                ("host:clipboard.writeText".into(), true),
             ]
             .into(),
             aliases: Default::default(),
@@ -496,9 +497,9 @@ fn keel_components_must_match_the_reported_host_catalog() {
             workload_profile: KEEL_PROFILE.into(),
             catalog_digest: hex::encode(manifest.catalog_digest()),
             capability_classes: [
-                ("service.call".into(), CapabilityClass::NoEgress),
+                ("host:service.call".into(), CapabilityClass::NoEgress),
                 (
-                    "host:clipboard.write".into(),
+                    "host:clipboard.writeText".into(),
                     CapabilityClass::PossibleEgress,
                 ),
             ]
@@ -531,16 +532,67 @@ fn keel_components_must_match_the_reported_host_catalog() {
     };
 
     assert_eq!(
-        evaluate(&["Text"], "service.call").0,
+        evaluate(&["Text"], "host:service.call").0,
         AssuranceResult::PrecheckControlled
     );
     for components in [&["Svg"][..], &["Text", "Svg"]] {
-        let (result, findings) = evaluate(components, "service.call");
+        let (result, findings) = evaluate(components, "host:service.call");
         assert_eq!(result, AssuranceResult::Unknown);
         assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
     }
-    let (result, findings) = evaluate(&["Svg"], "host:clipboard.write");
+    let (result, findings) = evaluate(&["Svg"], "host:clipboard.writeText");
     assert_eq!(result, AssuranceResult::Uncontrolled);
     assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
     assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
+}
+
+#[test]
+fn verifier_binding_defaults_fail_closed_and_projects_profile_stream_policy() {
+    use actr_protocol::app_profile::AppProfile;
+
+    let (config, _) = fixture();
+    // Deserializing legacy VerifierBinding without the new fields fails closed.
+    let legacy_json = serde_json::json!({
+        "url": config.url,
+        "public_key": config.public_key,
+        "policy_digest": config.policy_digest,
+        "profile_sequence": 7,
+    });
+    let legacy: VerifierBinding = serde_json::from_value(legacy_json).unwrap();
+    assert!(!legacy.allow_unbound_streams);
+
+    // Round-tripping a fail-closed binding omits default fields.
+    let encoded = serde_json::to_value(&legacy).unwrap();
+    assert!(encoded.get("allow_unbound_streams").is_none());
+
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../contracts/actr/test-vectors/app-profile.json"
+    ))
+    .unwrap();
+    let mut doc = vectors["profiles"]["active"]["document"].clone();
+
+    // No verifier in profile => None.
+    doc.as_object_mut().unwrap().remove("verifier");
+    let no_verifier: AppProfile = serde_json::from_value(doc.clone()).unwrap();
+    assert!(VerifierBinding::from_profile(&no_verifier).is_none());
+
+    // Ordinary verifier-enabled profile (no measured_rpc: true) => allow_unbound_streams: true.
+    doc["verifier"] = serde_json::to_value(&config).unwrap();
+    let ordinary: AppProfile = serde_json::from_value(doc.clone()).unwrap();
+    let ordinary_binding = VerifierBinding::from_profile(&ordinary).unwrap();
+    assert_eq!(ordinary_binding.profile_sequence, ordinary.sequence);
+    assert!(ordinary_binding.allow_unbound_streams);
+
+    // Any measured_rpc: true package fails closed.
+    let service_key = doc["primary_package"].as_str().unwrap().to_owned();
+    let packages = doc["packages"].as_object_mut().unwrap();
+    packages
+        .get_mut(&service_key)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("measured_rpc".into(), serde_json::json!(true));
+    let mixed: AppProfile = serde_json::from_value(doc).unwrap();
+    let mixed_binding = VerifierBinding::from_profile(&mixed).unwrap();
+    assert!(!mixed_binding.allow_unbound_streams);
 }

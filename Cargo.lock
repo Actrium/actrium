@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actr"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "actr-cabi"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "actr-cli"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr",
  "actr-cli",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "actr-config"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "actr-web-abi",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework-protoc-codegen"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -197,11 +197,11 @@ dependencies = [
 
 [[package]]
 name = "actr-hlc"
-version = "0.15.0"
+version = "0.17.0"
 
 [[package]]
 name = "actr-hyper"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -230,6 +230,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "hmac 0.12.1",
+ "hyper-util",
  "if-addrs",
  "libc",
  "libloading",
@@ -272,6 +273,8 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
+ "tonic",
+ "tower",
  "tracing",
  "tracing-log",
  "tracing-opentelemetry",
@@ -292,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "actr-mock-loran"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "actr-relay-security",
@@ -325,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "actr-pack"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -356,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-native"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-hyper",
  "actr-platform-traits",
@@ -374,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-traits"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -383,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "actr-protocol"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -412,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "actr-relay-security"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -429,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -441,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime-mailbox"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -460,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "actr-service-compat"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -479,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-abi"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "js-sys",
@@ -491,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-protoc-codegen"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -525,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-core"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -535,9 +538,11 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "hex",
+ "libc",
  "libsqlite3-sys",
  "rand 0.8.8",
  "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -545,12 +550,14 @@ dependencies = [
  "thiserror 2.0.21",
  "uniffi 0.29.5",
  "url",
+ "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
 [[package]]
 name = "actrium-runtime"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-pack",
  "actr-relay-security",
@@ -971,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "asp-agent"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -1005,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "asp-protocol"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -3551,6 +3558,7 @@ dependencies = [
  "futures-util",
  "hex",
  "log",
+ "opentelemetry_sdk",
  "opus",
  "opusic-sys",
  "parking_lot",
@@ -3656,7 +3664,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loran-admin"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -3679,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "loran-asp"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-hyper",
@@ -3707,6 +3715,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "subtle",
  "tempfile",
  "time",
@@ -3723,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "loran-issuer"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-hyper",
  "actr-mock-loran",
@@ -3769,7 +3778,7 @@ dependencies = [
 
 [[package]]
 name = "loran-packages"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-pack",
  "actr-protocol",
@@ -3791,7 +3800,7 @@ dependencies = [
 
 [[package]]
 name = "loran-platform"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -3843,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "loran-proto"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -3854,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "loran-publisher-registry"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "axum",
@@ -3878,7 +3887,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3896,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay-protocol"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "serde",
@@ -3906,14 +3915,14 @@ dependencies = [
 
 [[package]]
 name = "loran-sdk"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "loran-admin",
 ]
 
 [[package]]
 name = "loran-server"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -4009,10 +4018,11 @@ dependencies = [
 
 [[package]]
 name = "loran-signaling"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -4041,7 +4051,7 @@ dependencies = [
 
 [[package]]
 name = "loran-signer"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4078,7 +4088,7 @@ dependencies = [
 
 [[package]]
 name = "loran-stun"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4091,7 +4101,7 @@ dependencies = [
 
 [[package]]
 name = "loran-turn"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -4173,12 +4183,11 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "maxminddb"
-version = "0.27.3"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76371bd37ce742f8954daabd0fde7f1594ee43ac2200e20c003ba5c3d65e2192"
+checksum = "0673d20587e2a92e0a02e372a626ddc914955d645a0947613b8a7f39455e332b"
 dependencies = [
  "ipnetwork",
- "log",
  "memchr",
  "serde",
  "thiserror 2.0.21",

@@ -35,10 +35,11 @@ internal interface ReconfigurableSurface {
  * same-size relayout is a no-op to the window manager, so recovery steps the
  * size down by one pixel and back, forcing a real buffer reconfiguration.
  *
- * Two triggers share one flag. The Guest Host requests a reconfigure once its
- * UI settles (the proven timing, since the guest only redraws after the host
- * surface is ready). Independently, [markNeedsReconfigure] arms a bounded
- * deadline so a quiet Guest, or one that updates forever, still recovers.
+ * Two triggers share one flag. The Guest Host requests a presentation on a
+ * fixed pace while its UI updates (the proven timing, since the guest only
+ * redraws after the host surface is ready). Independently,
+ * [markNeedsReconfigure] arms a bounded deadline so a quiet Guest, or one that
+ * updates forever, still recovers.
  *
  * Each deadline callback carries the [ReconfigurableSurface.recoveryGeneration]
  * it was armed for; a callback whose generation has since advanced is dropped,
@@ -74,7 +75,8 @@ internal class EmbeddedSurfaceRecovery(
         }
     }
 
-    /** The Guest Host settle repaint for the normal (non-recovery) case.
+    /** The Guest Host's paced presentation request for the normal
+     *  (non-recovery) case.
      *
      *  The renderer process has no Activity driving vsync, so a Fabric commit
      *  can mount without a frame ever being presented: the Guest's next
@@ -145,9 +147,10 @@ internal class EmbeddedSurfaceRecovery(
     }
 
     companion object {
-        /** Bounded fallback: recover even if no Guest update ever settles.
-         *  Longer than the settle path's debounce so the settle triggers first
-         *  in the common case and this only catches a quiet or busy Guest. */
+        /** Bounded fallback: recover even if no Guest presentation arrives.
+         *  Longer than the Host's presentation pace so the paced request
+         *  triggers first in the common case and this only catches a quiet or
+         *  busy Guest. */
         const val RECOVERY_DEADLINE_MS = 3_000L
 
         /** Lets the shrunk relayout commit its own traversal before the

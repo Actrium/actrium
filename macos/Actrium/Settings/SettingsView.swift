@@ -35,6 +35,7 @@ struct SettingsView: View {
             // Content
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
         }
         .frame(minWidth: 550, minHeight: 420)
     }

@@ -1,6 +1,6 @@
 use super::ProfileError;
 use actr_protocol::app_profile::AppPackageSelection;
-use platform::realm::{PACKAGE_VERIFICATION_TIMEOUT, PackageRelease};
+use platform::realm::PACKAGE_VERIFICATION_TIMEOUT;
 use serde::Deserialize;
 use std::{io, path::Path};
 use tokio::process::Command;
@@ -12,25 +12,24 @@ struct VerificationReport {
 }
 
 impl VerificationReport {
-    fn check(
-        self,
-        selection: &AppPackageSelection,
-        release: PackageRelease<'_>,
-    ) -> Result<(), ProfileError> {
+    fn check(self, selection: &AppPackageSelection) -> Result<(), ProfileError> {
         if &self.selection != selection {
             return Err(ProfileError::Unavailable(
                 "The package verifier returned another selection.".into(),
             ));
         }
-        if matches!(release, PackageRelease::Service(_)) && self.front.is_none() {
-            // The CLI validates a local Front declaration and its Publisher key.
-            // The Host verifies the archive after the user grants file access.
-            let (_, front) = selection.selected().map_err(ProfileError::Invalid)?;
-            if front.local_path.is_none() {
-                return Err(ProfileError::Invalid(
-                    "The package verifier did not verify the selected Front archive.".into(),
-                ));
-            }
+        // Only a local Front can defer archive verification until the user
+        // grants the Host file access. Apply this to both kinds of release.
+        let (_, front) = selection.selected().map_err(ProfileError::Invalid)?;
+        if front.local_path.is_none()
+            && self
+                .front
+                .as_deref()
+                .is_none_or(|path| path.trim().is_empty())
+        {
+            return Err(ProfileError::Invalid(
+                "The package verifier did not verify the selected Front archive.".into(),
+            ));
         }
         Ok(())
     }
@@ -39,7 +38,6 @@ impl VerificationReport {
 pub(super) async fn verify(
     data_dir: &Path,
     selection: &AppPackageSelection,
-    release: PackageRelease<'_>,
 ) -> Result<(), ProfileError> {
     let executable = std::env::var_os("LORAN_PACKAGE_VERIFIER").ok_or_else(|| {
         ProfileError::Unavailable(
@@ -89,7 +87,7 @@ pub(super) async fn verify(
     }
     let report: VerificationReport = serde_json::from_slice(&output.stdout)
         .map_err(|_| ProfileError::Unavailable("Invalid package verification result.".into()))?;
-    report.check(selection, release)
+    report.check(selection)
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -122,11 +120,10 @@ fn private_directory(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actr_protocol::app_profile::FrontUpdate;
     use serde_json::json;
 
     #[test]
-    fn service_release_accepts_a_verified_local_front_declaration() {
+    fn only_a_local_front_can_defer_archive_verification() {
         let mut document = json!({
             "primary_package": "service",
             "front_package": "front",
@@ -153,22 +150,19 @@ mod tests {
         let downloadable: AppPackageSelection = serde_json::from_value(document).unwrap();
         downloadable.check().unwrap();
 
-        for rollback in [false, true] {
-            let operation = FrontUpdate {
-                operation_id: "1".repeat(32),
-                expected_sequence: 3,
-                rollback,
-            };
-            let release = PackageRelease::Service(&operation);
-            let report = |selection: &AppPackageSelection| VerificationReport {
-                selection: selection.clone(),
-                front: None,
-            };
-            report(&local).check(&local, release).unwrap();
+        let report = |selection: &AppPackageSelection, front| VerificationReport {
+            selection: selection.clone(),
+            front,
+        };
+        report(&local, None).check(&local).unwrap();
+        for missing in [None, Some(" ".into())] {
             assert!(matches!(
-                report(&downloadable).check(&downloadable, release),
+                report(&downloadable, missing).check(&downloadable),
                 Err(ProfileError::Invalid(_))
             ));
         }
+        report(&downloadable, Some("verified-front.actr".into()))
+            .check(&downloadable)
+            .unwrap();
     }
 }

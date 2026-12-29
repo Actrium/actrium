@@ -7,7 +7,10 @@ use actr_protocol::{
     app_profile::{AppPackageSelection, MembershipMode},
     realm_membership::{MembershipRequest, client_key_id},
 };
-use issuer::app_profile::{ConnectionOverrides, ProfileChange, ProviderEndpoints};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use issuer::app_profile::{
+    ConnectionOverrides, ObservabilityOverrides, ProfileChange, ProviderEndpoints,
+};
 use loran_sdk::control::CreateRealmRequest;
 
 use axum::{
@@ -67,7 +70,7 @@ pub(super) async fn status(State(state): State<Arc<AdminApiState>>) -> Json<AspS
     )
 }
 
-fn hosted_asp(state: &AdminApiState) -> Result<&loran_asp::server::Server, ApiError> {
+pub(super) fn hosted_asp(state: &AdminApiState) -> Result<&loran_asp::server::Server, ApiError> {
     let server = state
         .asp
         .as_ref()
@@ -262,6 +265,18 @@ fn validate_managed_connections(
     Ok(())
 }
 
+fn validate_managed_observability(
+    overrides: Option<&ObservabilityOverrides>,
+    endpoints: &ProviderEndpoints,
+) -> Result<(), ApiError> {
+    let default_overrides = ObservabilityOverrides::default();
+    overrides
+        .unwrap_or(&default_overrides)
+        .resolve(&endpoints.observability_defaults)
+        .map(|_| ())
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))
+}
+
 /// Return the first published bytes, including when publication raced a later
 /// Profile update. Legacy operations without a plan are snapshotted once.
 async fn freeze_application_profile(
@@ -430,6 +445,7 @@ pub(super) async fn create_application(
                 owner_device_signature: request.owner_device_signature,
                 use_afp_owner: false,
                 connection_overrides: request.connection_overrides,
+                observability: request.observability,
             };
             (input, Some((snapshot, request.services, fingerprint)))
         }
@@ -442,6 +458,11 @@ pub(super) async fn create_application(
     }
     if let Some(overrides) = &input.connection_overrides {
         overrides
+            .validate()
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    }
+    if let Some(observability) = &input.observability {
+        observability
             .validate()
             .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     }
@@ -544,6 +565,7 @@ pub(super) async fn create_application(
             // advertised default. Legacy requests had no overrides/snapshot.
             if let Some(endpoints) = &endpoints {
                 validate_managed_connections(input.connection_overrides.as_ref(), endpoints)?;
+                validate_managed_observability(input.observability.as_ref(), endpoints)?;
             }
             (saved.dispatch, selection, endpoints, saved.signed_profile)
         }
@@ -556,6 +578,7 @@ pub(super) async fn create_application(
                     .clone()
                     .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
                 validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
+                validate_managed_observability(input.observability.as_ref(), &endpoints)?;
                 let snapshot = inline.as_ref().map_or(&input.template_id, |(id, _, _)| id);
                 let template = super::application_templates::find(db, snapshot).await?;
                 if state
@@ -571,6 +594,24 @@ pub(super) async fn create_application(
                     ));
                 }
 
+                // Registration is not a permanent grant. Re-check Publisher trust
+                // before admitting a new snapshot, including non-Console callers.
+                for package in template
+                    .selection
+                    .packages
+                    .values()
+                    .filter(|p| p.href.contains(loran_asp::protocol::prepositioned::PREFIX))
+                {
+                    let artifact = asp
+                        .registered_artifact(package.href.clone(), package.sha256.clone())
+                        .await
+                        .map_err(|_| error(StatusCode::CONFLICT, "Local package unavailable"))?;
+                    let key = super::package_upload::registry_key(asp.provider(), &artifact.key_id)
+                        .await?;
+                    if STANDARD.encode(key.as_bytes()) != artifact.public_key {
+                        return Err(error(StatusCode::CONFLICT, "Local Publisher key changed"));
+                    }
+                }
                 if let Some((_, specs, hash)) = inline {
                     // All Admin checks precede placement. ASP validates the full graph
                     // and reserves all inline Services in a single transaction.
@@ -680,6 +721,10 @@ pub(super) async fn create_application(
                                 input.connection_overrides.as_ref(),
                                 &endpoints,
                             )?;
+                            validate_managed_observability(
+                                input.observability.as_ref(),
+                                &endpoints,
+                            )?;
                             sqlx::query(
                                 "INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints)
                                  VALUES (?1, ?2, ?3) ON CONFLICT(operation_id) DO UPDATE SET
@@ -744,6 +789,7 @@ pub(super) async fn create_application(
                             .connection_overrides
                             .clone()
                             .unwrap_or_default(),
+                        observability: input.observability.clone().unwrap_or_default(),
                         creation_endpoints: Some(endpoints),
                         ..Default::default()
                     };
@@ -1560,6 +1606,43 @@ mod tests {
         validate_managed_connections(None, &endpoints).unwrap();
     }
 
+    #[test]
+    fn managed_observability_resolves_against_frozen_defaults_before_reservation() {
+        let mut endpoints = endpoints();
+        validate_managed_observability(None, &endpoints).unwrap();
+
+        let missing_endpoint = ObservabilityOverrides {
+            enabled: Some(true),
+            endpoint: None,
+            logs_enabled: None,
+        };
+        assert_eq!(
+            validate_managed_observability(Some(&missing_endpoint), &endpoints)
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        endpoints.observability_defaults = issuer::app_profile::ObservabilityDefaults {
+            enabled: false,
+            endpoint: Some("otlp+https://otel.example.com".into()),
+            logs_enabled: false,
+        };
+        validate_managed_observability(Some(&missing_endpoint), &endpoints).unwrap();
+
+        let insecure = ObservabilityOverrides {
+            enabled: Some(true),
+            endpoint: Some("http://otel.example.com:4318".into()),
+            logs_enabled: Some(true),
+        };
+        assert_eq!(
+            validate_managed_observability(Some(&insecure), &endpoints)
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
     #[tokio::test]
     async fn legacy_persisted_request_replays_without_rewriting_fingerprint() {
         let dir = tempfile::tempdir().unwrap();
@@ -1578,6 +1661,7 @@ mod tests {
             .unwrap();
         let mut body: Value = serde_json::from_str(legacy).unwrap();
         body["connection_overrides"] = json!({"signaling_urls":[], "stun_urls":null});
+        body["observability"] = json!({});
         let input: CreatePublishedApplication = serde_json::from_value(body.clone()).unwrap();
         validate_application_replay(&saved, &serde_json::to_string(&input).unwrap(), realm)
             .unwrap();
@@ -1600,6 +1684,19 @@ mod tests {
                 StatusCode::CONFLICT
             );
         }
+        body["connection_overrides"] = json!({"signaling_urls":[]});
+        body["observability"] = json!({"enabled":true,"endpoint":"otlp+https://otel.example.com"});
+        let changed_obs: CreatePublishedApplication = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            validate_application_replay(
+                &saved,
+                &serde_json::to_string(&changed_obs).unwrap(),
+                realm
+            )
+            .unwrap_err()
+            .0,
+            StatusCode::CONFLICT
+        );
         assert_eq!(
             stored_application_plan(db, operation)
                 .await

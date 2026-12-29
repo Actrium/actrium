@@ -450,96 +450,6 @@ jobs:
           path: release/reports/release-train-v${{ needs.context.outputs.version }}.publish-python.state.tsv
           if-no-files-found: warn
 
-  # ── Publish Swift ─────────────────────────────────────────────────────
-  publish-swift:
-    name: Publish Swift package
-    needs:
-      - context
-      - create-tag
-    runs-on: ubuntu-latest
-    env:
-      PACKAGE_SYNC_GITHUB_TOKEN: ${{ secrets.PACKAGE_SYNC_GITHUB_TOKEN }}
-    steps:
-      - name: Checkout release commit
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.context.outputs.release_sha }}
-
-      - name: Download create-tag artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: create-tag-artifacts
-          path: release/reports
-
-      - name: Run publish-swift stage
-        run: |
-          args=(--stage publish-swift --branch "${{ needs.context.outputs.target_branch }}" --version "${{ needs.context.outputs.version }}")
-          if [[ "${{ needs.context.outputs.dry_run }}" == "true" ]]; then
-            args+=(--dry-run)
-          fi
-          if [[ "${{ needs.context.outputs.skip_python }}" == "true" ]]; then
-            args+=(--skip-python)
-          fi
-          if [[ "${{ needs.context.outputs.pre_release }}" == "true" ]]; then
-            args+=(--pre-release)
-          fi
-          scripts/actr/release-train.sh "${args[@]}"
-
-      - name: Upload publish-swift artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: publish-swift-artifacts
-          overwrite: true
-          path: release/reports/release-train-v${{ needs.context.outputs.version }}.publish-swift.state.tsv
-          if-no-files-found: warn
-
-  # ── Publish Kotlin ────────────────────────────────────────────────────
-  publish-kotlin:
-    name: Publish Kotlin package
-    needs:
-      - context
-      - create-tag
-    runs-on: ubuntu-latest
-    env:
-      PACKAGE_SYNC_GITHUB_TOKEN: ${{ secrets.PACKAGE_SYNC_GITHUB_TOKEN }}
-    steps:
-      - name: Checkout release commit
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.context.outputs.release_sha }}
-
-      - name: Download create-tag artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: create-tag-artifacts
-          path: release/reports
-
-      - name: Run publish-kotlin stage
-        run: |
-          args=(--stage publish-kotlin --branch "${{ needs.context.outputs.target_branch }}" --version "${{ needs.context.outputs.version }}")
-          if [[ "${{ needs.context.outputs.dry_run }}" == "true" ]]; then
-            args+=(--dry-run)
-          fi
-          if [[ "${{ needs.context.outputs.skip_python }}" == "true" ]]; then
-            args+=(--skip-python)
-          fi
-          if [[ "${{ needs.context.outputs.pre_release }}" == "true" ]]; then
-            args+=(--pre-release)
-          fi
-          scripts/actr/release-train.sh "${args[@]}"
-
-      - name: Upload publish-kotlin artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: publish-kotlin-artifacts
-          overwrite: true
-          path: release/reports/release-train-v${{ needs.context.outputs.version }}.publish-kotlin.state.tsv
-          if-no-files-found: warn
-
   # ── Publish Web ───────────────────────────────────────────────────────
   publish-web:
     name: Publish Web npm packages
@@ -920,6 +830,23 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
 
+  publish-actrium-ios:
+    name: Publish Actrium iOS IPA
+    needs: [context, create-release]
+    if: needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false'
+    uses: ./.github/workflows/_actrium-ios-release.yml
+    with:
+      tag: v${{ needs.context.outputs.version }}
+      source_sha: ${{ needs.context.outputs.release_sha }}
+      publish: ${{ !fromJSON(needs.context.outputs.dry_run) }}
+    secrets:
+      IOS_SIGNING_P12_BASE64: ${{ secrets.IOS_SIGNING_P12_BASE64 }}
+      IOS_SIGNING_P12_PASSWORD: ${{ secrets.IOS_SIGNING_P12_PASSWORD }}
+      IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+
   # ── Publish Loran server binaries ───────────────────────────────────────
   publish-loran:
     name: Publish Loran server binaries
@@ -1010,8 +937,6 @@ jobs:
       - create-release
       - publish-rust
       - publish-python
-      - publish-swift
-      - publish-kotlin
       - publish-web
       - build-typescript-native
       - publish-typescript-workload
@@ -1021,6 +946,7 @@ jobs:
       - publish-actrium-macos
       - publish-actrium-windows
       - publish-actrium-android
+      - publish-actrium-ios
       - publish-loran
       - build-asp-agent
       - publish-asp-agent
@@ -1051,6 +977,7 @@ jobs:
           MACOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-macos.result || '' }}
           WINDOWS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-windows.result || '' }}
           ANDROID_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-android.result || '' }}
+          IOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-ios.result || '' }}
           ASP_AGENT_BUILD_RESULT: ${{ needs.build-asp-agent.result }}
           ASP_AGENT_PUBLISH_RESULT: ${{ needs.publish-asp-agent.result }}
           REGISTRY_PUBLISH_JOB_RESULTS: |

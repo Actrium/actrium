@@ -42,7 +42,6 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio_util::sync::CancellationToken;
-#[cfg(feature = "opentelemetry")]
 use tracing::Instrument as _;
 
 /// The outcome of an inbound RPC's dispatch continuation (RFC-0323).
@@ -458,15 +457,15 @@ async fn send_on_ingress_channel(
     caller: &ActrId,
     envelope: RpcEnvelope,
     ingress: &VerifiedPeerContext,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) -> ActrResult<()> {
-    if let Some(manager) = rtc_route
+    if pin.is_none_or(|_| ingress.transport_kind == "webrtc")
+        && let Some(manager) = rtc_route
         && let Some(handle) = manager.get_controller(caller).await
         && let generation = handle.snapshot().pc_generation
         && handle
             .secure_cell_for(generation)
-            .verified_peer()
-            .as_deref()
-            == Some(ingress)
+            .accepts_pinned_channel(ingress)
     {
         // The receive lane may deliver a request before the controller
         // publishes sendability for that generation.
@@ -479,33 +478,54 @@ async fn send_on_ingress_channel(
         .await
         .is_ok_and(|snapshot| snapshot.is_ok_and(|snapshot| snapshot.pc_generation == generation));
         if !ready
-            || handle
+            || !handle
                 .secure_cell_for(generation)
-                .verified_peer()
-                .as_deref()
-                != Some(ingress)
+                .accepts_pinned_channel(ingress)
         {
             return Err(ActrError::Unavailable(
                 "the request's verified WebRTC channel is no longer sendable".into(),
             ));
         }
-        return handle
-            .send_with_progress(
-                crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
-                generation,
-                Bytes::from(envelope.encode_to_vec()),
-                false,
-            )
-            .await
+        let payload = Bytes::from(envelope.encode_to_vec());
+        let attempt = if let Some(pin) = pin {
+            handle
+                .send_pinned_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                    pin,
+                )
+                .await
+        } else {
+            handle
+                .send_with_progress(
+                    crate::wire::webrtc::rtc::status::LaneKind::RpcReliable,
+                    generation,
+                    payload,
+                    false,
+                )
+                .await
+        };
+        return attempt
             .result
             .map_err(|error| ActrError::Unavailable(error.to_string()));
     }
-    if let Some(gate) = ws_gate
-        && gate
-            .send_response_on_channel(caller, envelope, Some(ingress))
-            .await?
-    {
-        return Ok(());
+    if let Some(gate) = ws_gate {
+        let sent = match pin {
+            Some(pin) if ingress.transport_kind == "relay" => {
+                gate.send_response_on_pinned_channel(caller, envelope, pin)
+                    .await?
+            }
+            Some(_) => false,
+            None => {
+                gate.send_response_on_channel(caller, envelope, Some(ingress))
+                    .await?
+            }
+        };
+        if sent {
+            return Ok(());
+        }
     }
     Err(ActrError::Unavailable(
         "the request's verified Actr channel has retired".into(),
@@ -513,7 +533,9 @@ async fn send_on_ingress_channel(
 }
 
 /// Reply on the authenticated ingress generation for session RPCs.
-/// Ordinary RPCs use ready direct RTC, then the accepted relay, then other ready RTC.
+/// Ordinary RPCs use ready classified (direct or TURN) RTC, then the accepted
+/// relay, then other ready RTC.
+#[allow(clippy::too_many_arguments)]
 async fn send_envelope_to_caller(
     ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
     rtc_route: &RtcResponseRoute,
@@ -522,10 +544,16 @@ async fn send_envelope_to_caller(
     request_id: &str,
     route_key: &str,
     ingress: Option<&VerifiedPeerContext>,
+    pin: Option<&crate::transport::secure_channel::RpcPin>,
 ) {
+    if pin.is_some() && ingress.is_none() {
+        tracing::warn!(%request_id, %route_key, "pinned response has no ingress channel");
+        return;
+    }
     if let Some(ingress) = ingress {
         if let Err(error) =
-            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress).await
+            send_on_ingress_channel(ws_gate, rtc_route, caller, response_envelope, ingress, pin)
+                .await
         {
             tracing::warn!(%request_id, %route_key, %error, "session response could not be sent on its ingress channel");
         }
@@ -547,21 +575,29 @@ async fn send_envelope_to_caller(
         "response send attempted: routing guest response back to caller"
     );
     // Promote responses too: retaining the relay receive path must not pin
-    // every reply to WSS after direct ICE becomes usable.
-    let direct = if let Some(manager) = rtc_route {
+    // every reply to WSS once a classified (direct or TURN) ICE pair is
+    // usable, since the relay socket rotates before each certificate expiry.
+    let classified_rtc = if let Some(manager) = rtc_route {
         manager.get_controller(caller).await.and_then(|handle| {
             let snapshot = handle.snapshot();
             let generation = snapshot.pc_generation;
             (snapshot.sendable
-                && snapshot.network_path == crate::wire::webrtc::rtc::status::NetworkPath::Direct
+                && snapshot.network_path.outranks_wss_relay()
                 && handle.secure_cell_for(generation).is_io_sendable())
-            .then_some((handle, generation))
+            .then_some((handle, generation, snapshot.network_path))
         })
     } else {
         None
     };
-    let direct_send = direct.map(|(handle, generation)| {
+    let direct_send = classified_rtc.map(|(handle, generation, network_path)| {
         let payload = Bytes::from(response_envelope.encode_to_vec());
+        tracing::debug!(
+            target: "actr_response_send",
+            request_id = %request_id,
+            target_actr = %caller,
+            ?network_path,
+            "attempting response send over classified WebRTC lane"
+        );
         async move {
             handle
                 .send_with_progress(
@@ -738,7 +774,7 @@ where
                     target: "actr_response_send",
                     request_id = %request_id,
                     target_actr = %caller,
-                    "response send succeeded via direct RTC reliable lane"
+                    "response send succeeded via WebRTC reliable lane"
                 );
                 return true;
             }
@@ -751,7 +787,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response failed before submission; falling back to relay"
+                    "WebRTC response failed before submission; falling back to relay"
                 );
             }
             Err(error) => {
@@ -760,7 +796,7 @@ where
                     request_id = %request_id,
                     target_actr = %caller,
                     error = ?error,
-                    "direct RTC response submission failed; delivery may be uncertain"
+                    "WebRTC response submission failed; delivery may be uncertain"
                 );
                 return true;
             }
@@ -840,6 +876,7 @@ pub(crate) async fn mailbox_send_reply(
 ) {
     let finish_metadata = metadata.clone();
     let _ = &span; // consumed only under the opentelemetry feature
+    let ingress = reply_channel.as_deref();
     match result {
         Ok(response_bytes) => match caller {
             Ok(caller) if expects_response => {
@@ -880,7 +917,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 )
                 .instrument(span);
                 #[cfg(not(feature = "opentelemetry"))]
@@ -891,7 +929,8 @@ pub(crate) async fn mailbox_send_reply(
                     response_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 );
                 send_fut.await;
             }
@@ -958,7 +997,8 @@ pub(crate) async fn mailbox_send_reply(
                     error_envelope,
                     &request_id,
                     &route_key,
-                    reply_channel.as_deref(),
+                    ingress,
+                    None,
                 )
                 .await;
             }
@@ -1293,8 +1333,16 @@ pub(crate) struct Inner {
 
     /// Whether `start()` spawns the membership controller for on-demand
     /// credential recovery. Resolved from the private runtime configuration at
-    /// construction. The default `false` preserves the legacy lifecycle.
+    /// construction (enabled by default).
     pub(crate) membership_controller_enabled: bool,
+
+    /// Optional per-node OpenTelemetry session propagated across all background
+    /// runtime loops and finalized on node shutdown.
+    pub(crate) otel_session: Option<crate::observability::OtelSessionGuard>,
+
+    /// Grace window before an ordinary signaling disconnect flips reachability
+    /// health to `Unhealthy`.
+    pub(crate) reachability_disconnect_grace: Duration,
 }
 
 /// Credential state for shared access between tasks
@@ -2163,7 +2211,7 @@ fn spawn_workload_stop_task(
         };
         shutdown_actr_runner(scheduler, runner, Box::pin(quiesce_ingress), Box::pin(stop)).await;
     });
-    tokio::spawn(task)
+    crate::observability::spawn_otel_scoped(task)
 }
 
 /// W6 config guard for the RTC backend (Stage 7 Phase A decision): reject
@@ -2711,7 +2759,7 @@ impl Inner {
             request_id: envelope.request_id.clone(),
             is_tell,
         };
-        let outcome = self.dedup_state.lock().await.check_or_mark(&dedup_key);
+        let outcome = self.dedup_state.lock().await.check_bound(&dedup_key, None);
         match outcome {
             DedupOutcome::Fresh => {} // proceed normally
             DedupOutcome::InFlight(waiter) => {
@@ -2730,14 +2778,17 @@ impl Inner {
                 );
                 let timeout = Self::duplicate_wait_timeout(envelope.timeout_ms);
                 return Box::pin(async move {
-                    let result = Self::wait_for_inflight_duplicate(waiter, timeout).await;
+                    let result = match Self::wait_for_inflight_duplicate(waiter, timeout).await {
+                        Ok(result) => result,
+                        Err(error) => return IncomingOutcome::Replied(Err(error)),
+                    };
                     if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                         return IncomingOutcome::Replied(Err(ActrError::TimedOut));
                     }
                     if let Err(error) = authorize_inbound() {
                         return IncomingOutcome::Replied(Err(error));
                     }
-                    IncomingOutcome::Replied(result)
+                    IncomingOutcome::Replied(Ok(result))
                 });
             }
             DedupOutcome::Duplicate(cached) => {
@@ -2806,7 +2857,7 @@ impl Inner {
                 .map(|scope| crate::lifecycle::dedup::scoped_reply_deadline(scope.deadline())),
             None => arrival_reply_deadline,
         };
-
+        ctx.reply_deadline = reply_deadline;
         // RFC-0323: query the route's ReplyMode. Linked Rust dispatchers carry
         // the generated route match. Foreign linked workloads and Component
         // Model packages use an explicit host delivery boundary: generated
@@ -3021,6 +3072,7 @@ impl Inner {
         // Route through the conflict-key scheduler when the gate is on; otherwise
         // the continuation dispatches straight to the runner — bit-for-bit the
         // B1 path once awaited.
+        let dispatch_span = tracing::Span::current();
         if let Some(scheduler) = &self.dispatch_scheduler {
             let key = self.conflict_keys.extract(
                 &envelope.route_key,
@@ -3032,26 +3084,31 @@ impl Inner {
             let ctx_run = ctx.clone();
             let invocation = dispatch_ctx;
             let executor = call_executor;
+            let run_span = dispatch_span.clone();
             let run: crate::dispatch::scheduler::DispatchFn = Box::new(move || {
-                Box::pin(async move {
-                    if let Some(scope) = ctx_run.scope.as_ref() {
-                        if !scope.is_active() {
-                            tracing::debug!(
-                                request_id = %env.request_id,
-                                "request scope cancelled while queued in dispatch scheduler; skipping"
-                            );
-                            return Err(ActrError::TimedOut);
+                let span = run_span.clone();
+                Box::pin(
+                    async move {
+                        if let Some(scope) = ctx_run.scope.as_ref() {
+                            if !scope.is_active() {
+                                tracing::debug!(
+                                    request_id = %env.request_id,
+                                    "request scope cancelled while queued in dispatch scheduler; skipping"
+                                );
+                                return Err(ActrError::TimedOut);
+                            }
                         }
+                        tracing::debug!(
+                            "dispatch scheduler started job: route_key={}, request_id={}",
+                            env.route_key,
+                            env.request_id
+                        );
+                        workload
+                            .dispatch_envelope(env, ctx_run, invocation, &executor)
+                            .await
                     }
-                    tracing::debug!(
-                        "dispatch scheduler started job: route_key={}, request_id={}",
-                        env.route_key,
-                        env.request_id
-                    );
-                    workload
-                        .dispatch_envelope(env, ctx_run, invocation, &executor)
-                        .await
-                })
+                    .instrument(span),
+                )
             });
             // Submission (queue-slot acquisition + arrival-order enqueue) happens
             // now, before returning — this `.await` is the back-pressure point.
@@ -3063,31 +3120,37 @@ impl Inner {
                 key
             );
             let rx = scheduler.submit(key, run).await;
-            Box::pin(async move {
-                let result = rx.await.unwrap_or_else(|_| {
-                    Err(ActrError::Unavailable(
-                        "dispatch scheduler terminated".to_string(),
-                    ))
-                });
-                wrap_outcome(result).await
-            })
+            Box::pin(
+                async move {
+                    let result = rx.await.unwrap_or_else(|_| {
+                        Err(ActrError::Unavailable(
+                            "dispatch scheduler terminated".to_string(),
+                        ))
+                    });
+                    wrap_outcome(result).await
+                }
+                .instrument(dispatch_span),
+            )
         } else {
             let workload = self.workload_dispatch.clone();
-            Box::pin(async move {
-                if let Some(scope) = ctx.scope.as_ref() {
-                    if !scope.is_active() {
-                        tracing::debug!(
-                            request_id = %envelope.request_id,
-                            "request scope cancelled before dispatch; rejecting"
-                        );
-                        return wrap_outcome(Err(ActrError::TimedOut)).await;
+            Box::pin(
+                async move {
+                    if let Some(scope) = ctx.scope.as_ref() {
+                        if !scope.is_active() {
+                            tracing::debug!(
+                                request_id = %envelope.request_id,
+                                "request scope cancelled before dispatch; rejecting"
+                            );
+                            return wrap_outcome(Err(ActrError::TimedOut)).await;
+                        }
                     }
+                    let result = workload
+                        .dispatch_envelope(envelope, ctx, dispatch_ctx, &call_executor)
+                        .await;
+                    wrap_outcome(result).await
                 }
-                let result = workload
-                    .dispatch_envelope(envelope, ctx, dispatch_ctx, &call_executor)
-                    .await;
-                wrap_outcome(result).await
-            })
+                .instrument(dispatch_span),
+            )
         }
     }
 
@@ -3391,6 +3454,8 @@ impl Inner {
             mailbox_backpressure_threshold,
             credential_expiry_warning,
             membership_controller_enabled,
+            otel_session: None,
+            reachability_disconnect_grace: Duration::from_secs(60),
         })
     }
 
@@ -3559,10 +3624,24 @@ impl Inner {
 
     /// Start the system behind a type-erased future boundary.
     pub fn start(self) -> NodeStartFuture {
-        Box::pin(self.start_inner())
+        let scope_idx = self.otel_session.as_ref().map_or(0, |s| s.id());
+        let fut: NodeStartFuture = Box::pin(self.start_inner());
+        if scope_idx != 0 {
+            Box::pin(crate::observability::with_otel_scope_index(scope_idx, fut))
+        } else {
+            fut
+        }
     }
 
     async fn start_inner(mut self) -> ActrResult<ActrRef> {
+        let verifier_client = self
+            .config
+            .verifier
+            .clone()
+            .map(crate::verifier::Client::new)
+            .transpose()
+            .map_err(|e| ActrError::Unavailable(format!("invalid Verifier config: {e}")))?
+            .map(Arc::new);
         tracing::info!("🚀 Starting ActrNode");
         tracing::info!("Actr Rust version: {}", env!("CARGO_PKG_VERSION"));
 
@@ -3722,7 +3801,7 @@ impl Inner {
         // recovery engine could refresh. With the controller disabled, behavior
         // is unchanged: any connect failure aborts start.
         let mut deferred_initial_verdict: Option<crate::transport::AuthVerdict> = None;
-        match self.signaling_client.connect().await {
+        match Box::pin(self.signaling_client.connect()).await {
             Ok(()) => tracing::info!("✅ Connected to signaling server"),
             Err(e) => match e.auth_verdict() {
                 Some(verdict) if self.membership_controller_enabled => {
@@ -3751,6 +3830,9 @@ impl Inner {
         let node_hook_callback: Option<crate::wire::webrtc::HookCallback>;
         let session_state: SessionState;
         let credential_manager: CredentialManager;
+        let reachability_health_rx: tokio::sync::watch::Receiver<
+            crate::lifecycle::ReachabilityHealth,
+        >;
         // Set when the membership controller is enabled; handed to the heartbeat
         // task so credential events report to the owner instead of triggering
         // the legacy fire-and-forget renewal directly.
@@ -4100,7 +4182,7 @@ impl Inner {
                     let factory_for_turn_refresh = factory.clone();
                     let manager_for_turn_refresh = rtc_manager.clone();
                     let turn_refresh_shutdown = self.shutdown_token.child_token();
-                    let turn_refresh_handle = tokio::spawn(async move {
+                    let turn_refresh_handle = crate::observability::spawn_otel_scoped(async move {
                         loop {
                             tokio::select! {
                                 _ = turn_refresh_shutdown.cancelled() => break,
@@ -4150,7 +4232,7 @@ impl Inner {
                 let router_test_faults = self.test_faults.clone();
                 #[cfg(feature = "test-utils")]
                 let router_local_id = rtc_local_id.clone();
-                let router_handle = tokio::spawn(async move {
+                let router_handle = crate::observability::spawn_otel_scoped(async move {
                     let run_router = async move {
                         #[cfg(feature = "test-utils")]
                         if let Some(faults) = router_test_faults {
@@ -4166,10 +4248,12 @@ impl Inner {
                     }
                 });
                 task_handles.push(router_handle);
-                task_handles.push(tokio::spawn(self.peer_types.clone().follow_webrtc_peers(
-                    rtc_manager.clone(),
-                    self.shutdown_token.child_token(),
-                )));
+                task_handles.push(crate::observability::spawn_otel_scoped(
+                    self.peer_types.clone().follow_webrtc_peers(
+                        rtc_manager.clone(),
+                        self.shutdown_token.child_token(),
+                    ),
+                ));
 
                 // Pull forward the snapshot→hook projection (B3): subscribe
                 // to each peer's snapshot and fire the 3 hooks on transitions.
@@ -4193,15 +4277,16 @@ impl Inner {
                         });
                     let manager_for_hooks = rtc_manager.clone();
                     let hook_shutdown = self.shutdown_token.child_token();
-                    let hook_projection_handle = tokio::spawn(async move {
-                        rtc::notification::run_hook_projection(
-                            manager_for_hooks,
-                            hook_observer,
-                            ctx_builder,
-                            hook_shutdown,
-                        )
-                        .await;
-                    });
+                    let hook_projection_handle =
+                        crate::observability::spawn_otel_scoped(async move {
+                            rtc::notification::run_hook_projection(
+                                manager_for_hooks,
+                                hook_observer,
+                                ctx_builder,
+                                hook_shutdown,
+                            )
+                            .await;
+                        });
                     task_handles.push(hook_projection_handle);
                 }
 
@@ -4346,10 +4431,11 @@ impl Inner {
                     self.shutdown_token.clone(),
                 );
 
-                // Install the two typed channels on the signaling client.
+                // Install the two typed channels on the signaling and relay clients.
                 self.signaling_client
                     .install_membership(handle.clone())
                     .await;
+                relay_client.install_membership(handle.clone());
 
                 pending_membership_controller = Some(controller);
                 membership_handle = Some(handle);
@@ -4388,6 +4474,14 @@ impl Inner {
                 ));
                 tracing::info!("✅ Membership controller spawned (credential owner online)");
             }
+
+            task_handles.push(crate::observability::spawn_otel_scoped(
+                crate::lifecycle::credential_manager::proactive_renewal_task(
+                    credential_manager.clone(),
+                    membership_handle.clone(),
+                    self.shutdown_token.clone(),
+                ),
+            ));
 
             // If the initial handshake was answered with a typed auth verdict,
             // hand it to the freshly-spawned controller now. This routes the
@@ -4465,20 +4559,22 @@ impl Inner {
                 };
                 let issuer_endpoint_for_heartbeat = self.config.issuer_endpoint.clone();
                 let client_key_for_heartbeat = client_key.clone();
-                let heartbeat_handle = tokio::spawn(crate::lifecycle::heartbeat::heartbeat_task(
-                    shutdown,
-                    client,
-                    actr_id_for_heartbeat,
-                    credential_state_for_heartbeat,
-                    mailbox_for_heartbeat,
-                    heartbeat_interval,
-                    register_request_for_heartbeat,
-                    issuer_endpoint_for_heartbeat,
-                    client_key_for_heartbeat,
-                    Some(credential_manager_for_heartbeat),
-                    node_hook_callback.clone(),
-                    membership_handle_for_heartbeat,
-                ));
+                let heartbeat_handle = crate::observability::spawn_otel_scoped(
+                    crate::lifecycle::heartbeat::heartbeat_task(
+                        shutdown,
+                        client,
+                        actr_id_for_heartbeat,
+                        credential_state_for_heartbeat,
+                        mailbox_for_heartbeat,
+                        heartbeat_interval,
+                        register_request_for_heartbeat,
+                        issuer_endpoint_for_heartbeat,
+                        client_key_for_heartbeat,
+                        Some(credential_manager_for_heartbeat),
+                        node_hook_callback.clone(),
+                        membership_handle_for_heartbeat,
+                    ),
+                );
                 task_handles.push(heartbeat_handle);
             }
             tracing::info!(
@@ -4529,7 +4625,19 @@ impl Inner {
                     .network_event_internal
                     .take()
                     .expect("always-on recovery supervisor channel missing at start");
-                let network_event_handle = tokio::spawn(async move {
+                let signaling_park_rx = internal_channel.subscribe_signaling_park();
+                let (health_rx, health_handle) =
+                    crate::lifecycle::health::spawn_reachability_health_monitor(
+                        self.signaling_client.clone(),
+                        session_state.clone(),
+                        signaling_park_rx,
+                        self.reachability_disconnect_grace,
+                        self.shutdown_token.clone(),
+                    )
+                    .await;
+                reachability_health_rx = health_rx;
+                task_handles.push(health_handle);
+                let network_event_handle = crate::observability::spawn_otel_scoped(async move {
                     crate::lifecycle::network_event::run_network_event_reconciler_with_channel_and_rtc_recovery(
                         event_rx,
                         internal_channel,
@@ -4560,7 +4668,7 @@ impl Inner {
                 let credential_state_for_unreg = credential_state.clone();
                 let rtc_manager_for_unreg = self.rtc_manager.clone();
 
-                let unregister_handle = tokio::spawn(async move {
+                let unregister_handle = crate::observability::spawn_otel_scoped(async move {
                     // Wait for shutdown signal
                     shutdown.cancelled().await;
                     tracing::info!(
@@ -4739,7 +4847,7 @@ impl Inner {
                 // handoff marker through the same registry).
                 let scope_registry = shell_to_workload.scope_registry().clone();
 
-                let inproc_handle = tokio::spawn(async move {
+                let inproc_handle = crate::observability::spawn_otel_scoped(async move {
                     // Dropping the sender also releases the response pump on
                     // task failure or cancellation.
                     let _done = inproc_request_done;
@@ -4775,7 +4883,7 @@ impl Inner {
                                 if !pending_saturated.swap(true, Ordering::AcqRel) {
                                     if let Some(cb) = hook_cb.as_ref() {
                                         let cb = cb.clone();
-                                        tokio::spawn(async move {
+                                        crate::observability::spawn_otel_scoped(async move {
                                             cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                                 queue_len: pending,
                                                 threshold: max_pending_replies,
@@ -4908,7 +5016,10 @@ impl Inner {
                                                 response_tx: response_tx.clone(),
                                                 span: span.clone(),
                                             };
-                                            let cont = node.admit_incoming(envelope, None, Some(reply_sink), scope).await;
+                                            let admit_fut = node.admit_incoming(envelope, None, Some(reply_sink), scope);
+                                            #[cfg(feature = "opentelemetry")]
+                                            let admit_fut = admit_fut.instrument(span.clone());
+                                            let cont = admit_fut.await;
                                             let response_tx = response_tx.clone();
                                             inflight.push(Box::pin(async move {
                                                 match cont.await {
@@ -4986,7 +5097,7 @@ impl Inner {
                 let response_transport = workload_to_shell.clone();
                 let shutdown = shutdown_token.clone();
 
-                let shell_receive_handle = tokio::spawn(async move {
+                let shell_receive_handle = crate::observability::spawn_otel_scoped(async move {
                     let _done = inproc_response_done;
                     let stop = async {
                         if drain_guest_replies {
@@ -5080,7 +5191,7 @@ impl Inner {
                         if !triggered.swap(true, Ordering::AcqRel) {
                             if let Some(cb) = hook_cb.as_ref() {
                                 let cb = cb.clone();
-                                tokio::spawn(async move {
+                                crate::observability::spawn_otel_scoped(async move {
                                     cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                         queue_len,
                                         threshold: backpressure_threshold,
@@ -5127,7 +5238,7 @@ impl Inner {
                 let mailbox_for_poll = mailbox.clone();
                 let shutdown_for_poll = shutdown.clone();
                 let fire_for_poll = fire_if_rising.clone();
-                let watchdog_handle = tokio::spawn(async move {
+                let watchdog_handle = crate::observability::spawn_otel_scoped(async move {
                     let mut ticker = crate::timer::interval(
                         crate::timer::ids::MAILBOX_DEPTH_FALLBACK,
                         Duration::from_secs(1),
@@ -5174,7 +5285,7 @@ impl Inner {
             let dedup_state = node_ref.dedup_state.clone();
             let outstanding_replies = node_ref.outstanding_replies.clone();
             let shutdown = shutdown_token.clone();
-            let sweep_handle = tokio::spawn(async move {
+            let sweep_handle = crate::observability::spawn_otel_scoped(async move {
                 use crate::lifecycle::dedup::INFLIGHT_TTL;
                 let mut ticker = crate::timer::interval(
                     crate::timer::ids::INFLIGHT_TTL_SWEEP,
@@ -5225,7 +5336,7 @@ impl Inner {
             let max_pending_replies = node_ref.max_pending_replies;
             let hook_cb = node_hook_callback.clone();
 
-            let mailbox_handle = tokio::spawn(async move {
+            let mailbox_handle = crate::observability::spawn_otel_scoped(async move {
                 let _done = mailbox_done;
                 use futures_util::StreamExt as _;
                 use futures_util::stream::FuturesUnordered;
@@ -5258,7 +5369,7 @@ impl Inner {
                             if !pending_saturated.swap(true, Ordering::AcqRel) {
                                 if let Some(cb) = hook_cb.as_ref() {
                                     let cb = cb.clone();
-                                    tokio::spawn(async move {
+                                    crate::observability::spawn_otel_scoped(async move {
                                         cb(crate::wire::webrtc::HookEvent::MailboxBackpressure {
                                             queue_len: pending,
                                             threshold: max_pending_replies,
@@ -5449,9 +5560,10 @@ impl Inner {
                                                         msg_id,
                                                         span: span.clone(),
                                                     };
-                                                    let cont = node
-                                                        .admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None)
-                                                        .await;
+                                                    let admit_fut = node.admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None);
+                                                    #[cfg(feature = "opentelemetry")]
+                                                    let admit_fut = admit_fut.instrument(span.clone());
+                                                    let cont = admit_fut.await;
                                                     inflight.push(Box::pin(async move {
                                                         match cont.await {
                                                             IncomingOutcome::Replied(result) => {
@@ -5677,7 +5789,7 @@ impl Inner {
         if let Some((drain_timer, failed)) = failure {
             let lifetime = shutdown_token.clone();
             let rtc = node_ref.rtc_manager.clone();
-            task_handles.push(tokio::spawn(async move {
+            task_handles.push(crate::observability::spawn_otel_scoped(async move {
                 let reason = tokio::select! {
                     _ = lifetime.cancelled() => return,
                     reason = failed => reason,
@@ -5717,6 +5829,7 @@ impl Inner {
             bootstrap_ctx_builder,
             credential_state,
             session_state: Some(session_state),
+            reachability_health_rx,
             shutdown_token,
             #[cfg(feature = "wasm-engine")]
             wasm_recovery_failed,
@@ -5729,8 +5842,16 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
-            verifier: std::sync::OnceLock::new(),
+            verifier: {
+                let lock = std::sync::OnceLock::new();
+                if let Some(client) = verifier_client {
+                    let _ = lock.set(client);
+                }
+                lock
+            },
             peer_runtime,
+            otel_session: node_ref.otel_session.clone(),
+            shutdown_complete: std::sync::Mutex::new(None),
         });
 
         // Create ActrRef

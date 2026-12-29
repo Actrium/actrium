@@ -119,6 +119,57 @@ class BrowserStorageDatabase private constructor(
         }
     }
 
+    /** Realm fronts (`actr://`) this device visited, newest first. They sit
+     *  beside the shared `browser_history_pages` table in the same database
+     *  file; web pages stay in that shared table alone. */
+    fun loadShellHistory(limit: Int = MAX_HISTORY_ITEMS): List<BrowserHistoryItem> {
+        return query(
+            SHELL_HISTORY_SELECT_RECENT,
+            listOf(limit.coerceIn(0, MAX_HISTORY_ITEMS)),
+        ) { cursor ->
+            BrowserHistoryItem(
+                title = cursor.stringValue("title"),
+                address = cursor.stringValue("address"),
+                visitedAtUnixSeconds = cursor.longValue("last_visited_at"),
+                visitCount = cursor.intValue("visit_count")
+            )
+        }
+    }
+
+    fun recordShellHistoryVisit(item: BrowserHistoryItem): Boolean {
+        return withDatabase { database ->
+            val recorded = database.execute(
+                SHELL_HISTORY_UPSERT,
+                listOf(
+                    item.address,
+                    item.title,
+                    item.visitedAtUnixSeconds,
+                    item.visitedAtUnixSeconds,
+                    item.visitedAtUnixSeconds
+                )
+            )
+            if (recorded) {
+                database.execute(SHELL_HISTORY_TRIM, listOf(MAX_HISTORY_ITEMS))
+            }
+            recorded
+        }
+    }
+
+    fun updateShellHistoryTitle(title: String, address: String): Boolean {
+        return withDatabase { database ->
+            database.execute(
+                SHELL_HISTORY_UPDATE_TITLE,
+                listOf(title, System.currentTimeMillis() / 1000, address)
+            )
+        }
+    }
+
+    fun deleteShellHistory(address: String): Boolean {
+        return withDatabase { database ->
+            database.execute(SHELL_HISTORY_DELETE, listOf(address))
+        }
+    }
+
     fun loadRecentBookmarks(limit: Int = DEFAULT_LIMIT): List<BrowserBookmarkItem> {
         return query(sql.selectBookmarksRecent, listOf(limit)) { cursor ->
             BrowserBookmarkItem(
@@ -461,6 +512,9 @@ class BrowserStorageDatabase private constructor(
                 database.execute(statement)
             }
             database.migrateBrowserStorageSchemaIfNeeded()
+            // Android-only table; no other platform reads or syncs it.
+            database.execute(SHELL_HISTORY_SCHEMA)
+            database.execute(SHELL_HISTORY_INDEX)
         }
     }
 
@@ -961,7 +1015,57 @@ class BrowserStorageDatabase private constructor(
 
     companion object {
         const val DEFAULT_SESSION_ID = "default"
-        private const val DEFAULT_LIMIT = 500
+        const val MAX_HISTORY_ITEMS = 500
+        private const val DEFAULT_LIMIT = MAX_HISTORY_ITEMS
+
+        /** Android-only device-local history: `actr://` Realm addresses the
+         *  shell visited. It shares [BrowserStorageDatabase]'s file with the
+         *  synced `browser_history_pages` table but never syncs. */
+        private const val SHELL_HISTORY_SCHEMA = """
+            CREATE TABLE IF NOT EXISTS android_shell_history (
+                address TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                visit_count INTEGER NOT NULL DEFAULT 1,
+                last_visited_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+        """
+
+        private const val SHELL_HISTORY_INDEX =
+            "CREATE INDEX IF NOT EXISTS idx_android_shell_history_last_visited " +
+                "ON android_shell_history(last_visited_at DESC)"
+
+        private const val SHELL_HISTORY_SELECT_RECENT = """
+            SELECT address, title, visit_count, last_visited_at
+            FROM android_shell_history
+            ORDER BY last_visited_at DESC
+            LIMIT ?
+        """
+
+        private const val SHELL_HISTORY_UPSERT = """
+            INSERT INTO android_shell_history (address, title, visit_count, last_visited_at, created_at, updated_at)
+            VALUES (?, ?, 1, ?, ?, ?)
+            ON CONFLICT(address) DO UPDATE SET
+                title = CASE WHEN excluded.title <> '' THEN excluded.title
+                             ELSE android_shell_history.title END,
+                visit_count = android_shell_history.visit_count + 1,
+                last_visited_at = MAX(android_shell_history.last_visited_at, excluded.last_visited_at),
+                updated_at = excluded.updated_at
+        """
+
+        private const val SHELL_HISTORY_UPDATE_TITLE =
+            "UPDATE android_shell_history SET title = ?, updated_at = ? WHERE address = ?"
+
+        private const val SHELL_HISTORY_DELETE =
+            "DELETE FROM android_shell_history WHERE address = ?"
+
+        private const val SHELL_HISTORY_TRIM = """
+            DELETE FROM android_shell_history WHERE address NOT IN (
+                SELECT address FROM android_shell_history ORDER BY last_visited_at DESC LIMIT ?
+            )
+        """
+
         fun createDefault(context: Context): BrowserStorageDatabase {
             return BrowserStorageDatabase(databasePath(context))
         }

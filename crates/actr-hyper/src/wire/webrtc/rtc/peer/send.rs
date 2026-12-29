@@ -57,6 +57,10 @@ impl SendPermit {
     pub(crate) fn lane(&self) -> LaneKind {
         self.lane
     }
+
+    pub(crate) async fn cancelled(&self) {
+        self.cancellation.cancelled().await;
+    }
 }
 
 /// Stable Actr send errors (RFC §"Error model"). `ConnectionNotReady` covers a
@@ -76,12 +80,19 @@ pub(crate) enum RtcSendError {
     /// `u16::MAX` fragments); retrying the same payload can never succeed.
     #[error("message too large for lane fragmentation")]
     MessageTooLarge,
+    #[error("pinned channel authorization expired")]
+    PinnedExpired,
+    #[error("pinned channel authorization changed")]
+    PinnedRejected,
+    #[error("pinned channel authorization expired while delivery was in progress")]
+    PinnedExpiredUncertain,
+    #[error("pinned channel authorization changed while delivery was in progress")]
+    PinnedRejectedUncertain,
 }
 
 /// One RTC send result with the delivery fact and adapter-level pre-send proof
-/// observed by the controller. `DataChunkDeliveryUncertain` is the only
-/// current outcome that may have entered the channel; all other errors are
-/// proven pre-send failures.
+/// observed by the controller. Delivery-uncertain errors and pin failures
+/// marked uncertain may have entered the channel; the others are pre-send.
 #[derive(Debug)]
 pub(crate) struct RtcSendAttempt {
     pub(crate) result: Result<(), RtcSendError>,
@@ -93,12 +104,18 @@ impl RtcSendAttempt {
     pub(crate) fn from_result(result: Result<(), RtcSendError>) -> Self {
         let (progress, proven_pre_send) = match &result {
             Ok(()) => (DeliveryProgress::SubmittedLocally, false),
-            Err(RtcSendError::DataChunkDeliveryUncertain) => (DeliveryProgress::Unknown, false),
+            Err(
+                RtcSendError::DataChunkDeliveryUncertain
+                | RtcSendError::PinnedExpiredUncertain
+                | RtcSendError::PinnedRejectedUncertain,
+            ) => (DeliveryProgress::Unknown, false),
             Err(
                 RtcSendError::ConnectionNotReady
                 | RtcSendError::DataChannelClosed
                 | RtcSendError::DataChannelBufferFull
-                | RtcSendError::MessageTooLarge,
+                | RtcSendError::MessageTooLarge
+                | RtcSendError::PinnedExpired
+                | RtcSendError::PinnedRejected,
             ) => (DeliveryProgress::NotAttempted, true),
         };
         Self {
@@ -159,11 +176,8 @@ mod tests {
 
     #[test]
     fn every_non_uncertain_error_is_a_proven_pre_send_failure() {
-        // The invariant documented on `RtcSendAttempt`: `DataChunkDeliveryUncertain`
-        // is the only error that may have entered the channel. Every other
-        // variant — including buffer-full and message-too-large, which are
-        // detected before fragmentation hands bytes to the channel — must
-        // classify as a proven pre-send failure so route recovery may replay.
+        // Every variant classified as not attempted must be detected before
+        // framing or handing any bytes to the channel.
         //
         // The match below is exhaustiveness-checked on purpose (same-crate
         // enum, no wildcard arm): adding a new `RtcSendError` variant breaks
@@ -176,7 +190,9 @@ mod tests {
                 RtcSendError::ConnectionNotReady
                 | RtcSendError::DataChannelClosed
                 | RtcSendError::DataChannelBufferFull
-                | RtcSendError::MessageTooLarge => {
+                | RtcSendError::MessageTooLarge
+                | RtcSendError::PinnedExpired
+                | RtcSendError::PinnedRejected => {
                     assert_eq!(
                         attempt.progress,
                         DeliveryProgress::NotAttempted,
@@ -188,11 +204,13 @@ mod tests {
                     );
                     DeliveryProgress::NotAttempted
                 }
-                RtcSendError::DataChunkDeliveryUncertain => {
+                RtcSendError::DataChunkDeliveryUncertain
+                | RtcSendError::PinnedExpiredUncertain
+                | RtcSendError::PinnedRejectedUncertain => {
                     assert_eq!(
                         attempt.progress,
                         DeliveryProgress::Unknown,
-                        "{error:?} must stay the only ambiguous outcome"
+                        "{error:?} must remain an ambiguous outcome"
                     );
                     DeliveryProgress::Unknown
                 }
@@ -204,5 +222,9 @@ mod tests {
         classify(RtcSendError::DataChannelBufferFull);
         classify(RtcSendError::MessageTooLarge);
         classify(RtcSendError::DataChunkDeliveryUncertain);
+        classify(RtcSendError::PinnedExpired);
+        classify(RtcSendError::PinnedRejected);
+        classify(RtcSendError::PinnedExpiredUncertain);
+        classify(RtcSendError::PinnedRejectedUncertain);
     }
 }

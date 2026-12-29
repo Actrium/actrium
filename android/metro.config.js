@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+const { resolveDiagramModule } = require('../scripts/actrium/metro/shared-resolver.cjs');
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '..');
@@ -62,6 +63,9 @@ const config = {
       ) {
         return { type: 'sourceFile', filePath: resolveFromProject(moduleName) };
       }
+
+      const diagram = resolveDiagramModule(moduleName, platform, context.originModulePath);
+      if (diagram) return diagram;
 
       const localModules = {
         keel: path.resolve(keelRoot, 'src/host/index.ts'),

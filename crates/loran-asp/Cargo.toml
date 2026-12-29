@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Actr Service Provider control plane embedded in Loran"
 
 [features]
+runtime-projection = ["dep:sqlx"]
 test-fixtures = []
 
 [dependencies]
@@ -38,6 +39,7 @@ rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx = { workspace = true, optional = true }
 subtle = "2"
 tempfile.workspace = true
 tokio.workspace = true

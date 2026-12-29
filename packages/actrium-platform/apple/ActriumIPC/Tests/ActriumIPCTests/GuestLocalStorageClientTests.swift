@@ -4,6 +4,21 @@ import XCTest
 
 @MainActor
 final class GuestLocalStorageClientTests: XCTestCase {
+    func testWorkspaceMutationsCannotUseAnotherStoragePermission() {
+        func accepts(_ operation: GuestLocalStorageCall.Operation, _ action: String) -> Bool {
+            GuestLocalStorageCall(
+                id: UUID(), documentId: UUID(), operation: operation, key: "",
+                value: #"{"action":"\#(action)"}"#
+            ).hasValidArguments
+        }
+        for operation in GuestLocalStorageCall.Operation.allCases where operation.fileMethod != nil {
+            XCTAssertEqual(accepts(operation, "writeText"), operation == .writeText)
+            XCTAssertEqual(accepts(operation, "editText"), operation == .editText)
+        }
+        XCTAssertFalse(accepts(.editText, "remove"))
+        XCTAssertFalse(accepts(.writeText, "open"))
+    }
+
     func testBlockedStorageWriteLeavesTheMainActorAndTimeoutResponsive() async throws {
         let descriptors = try socketPair()
         defer { Darwin.close(descriptors[0]) }

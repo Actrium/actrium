@@ -40,7 +40,10 @@ use actr_protocol::{
 use futures_util::{SinkExt, StreamExt};
 use platform::aid::credential::validator::AIdCredentialValidator;
 use platform::config::signaling::EgressQueueConfig;
-use platform::realm::{Realm as RealmEntity, RealmStatus};
+use platform::realm::{
+    Realm as RealmEntity, RealmStatus,
+    profile::{self, BindingProvider},
+};
 use prost::Message as ProstMessage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -261,6 +264,26 @@ impl ClientEgress {
     }
 }
 
+/// Active reverse-relay authorization created by a forward-authorized `RoleNegotiation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthorizedHandshake {
+    initiator_client_id: String,
+    responder_client_id: String,
+}
+
+fn is_reverse_webrtc_payload(payload: Option<&actr_relay::Payload>) -> bool {
+    matches!(
+        payload,
+        Some(
+            actr_relay::Payload::IceCandidate(_)
+                | actr_relay::Payload::SessionDescription(_)
+                | actr_relay::Payload::IceRestartRequest(_)
+                | actr_relay::Payload::IceRestartRejected(_)
+                | actr_relay::Payload::IceRestartRequestAck(_)
+        )
+    )
+}
+
 /// Signaling server state
 #[derive(Debug)]
 pub struct SignalingServer {
@@ -272,6 +295,8 @@ pub struct SignalingServer {
     pub actr_registry: Arc<RwLock<ActrRegistry>>,
     /// Presence subscription manager
     pub presence_manager: Arc<RwLock<PresenceManager>>,
+    /// Authorized WebRTC handshakes keyed by `(initiator, responder)`.
+    authorized_handshakes: Arc<RwLock<HashMap<(ActrId, ActrId), AuthorizedHandshake>>>,
     /// Connection rate limiter
     pub connection_rate_limiter: Option<Arc<crate::ratelimit::ConnectionRateLimiter>>,
     /// Message rate limiter
@@ -284,6 +309,7 @@ pub struct SignalingServer {
     pub queue_metrics: Arc<SignalingQueueMetrics>,
     /// Actr Facility Provider ID that Actr credentials must carry
     pub provider_id: String,
+    pub(crate) bindings: Option<Arc<dyn BindingProvider>>,
 }
 
 /// Client connection info
@@ -320,6 +346,8 @@ pub struct SignalingServerHandle {
     pub actr_id_index: Arc<RwLock<HashMap<ActrId, String>>>,
     pub actr_registry: Arc<RwLock<ActrRegistry>>,
     pub presence_manager: Arc<RwLock<PresenceManager>>,
+    /// Authorized WebRTC handshakes keyed by `(initiator, responder)`.
+    authorized_handshakes: Arc<RwLock<HashMap<(ActrId, ActrId), AuthorizedHandshake>>>,
     pub connection_rate_limiter: Option<Arc<crate::ratelimit::ConnectionRateLimiter>>,
     pub message_rate_limiter: Option<Arc<crate::ratelimit::MessageRateLimiter>>,
     /// Per-client egress queue bound configuration (issue #351)
@@ -330,6 +358,7 @@ pub struct SignalingServerHandle {
     pub queue_metrics: Arc<SignalingQueueMetrics>,
     /// Actr Facility Provider ID that Actr credentials must carry
     pub provider_id: String,
+    pub(crate) bindings: Option<Arc<dyn BindingProvider>>,
 }
 impl SignalingServerHandle {
     /// Create a SignalingEnvelope
@@ -386,12 +415,14 @@ impl SignalingServer {
             actr_id_index: Arc::new(RwLock::new(HashMap::new())),
             actr_registry: Arc::new(RwLock::new(ActrRegistry::new())),
             presence_manager: Arc::new(RwLock::new(PresenceManager::new())),
+            authorized_handshakes: Arc::new(RwLock::new(HashMap::new())),
             connection_rate_limiter: None, // Initialized in axum_router based on config
             message_rate_limiter: None,    // Initialized in axum_router based on config
             egress_config,
             target_rate_limiter,
             queue_metrics: Arc::new(SignalingQueueMetrics::default()),
             provider_id: String::new(),
+            bindings: None,
         }
     }
 
@@ -402,12 +433,14 @@ impl SignalingServer {
             actr_id_index: self.actr_id_index.clone(),
             actr_registry: self.actr_registry.clone(),
             presence_manager: self.presence_manager.clone(),
+            authorized_handshakes: self.authorized_handshakes.clone(),
             connection_rate_limiter: self.connection_rate_limiter.clone(),
             message_rate_limiter: self.message_rate_limiter.clone(),
             egress_config: self.egress_config.clone(),
             target_rate_limiter: self.target_rate_limiter.clone(),
             queue_metrics: self.queue_metrics.clone(),
             provider_id: self.provider_id.clone(),
+            bindings: self.bindings.clone(),
         }
     }
 }
@@ -2034,6 +2067,27 @@ async fn handle_actr_relay(
         return Ok(());
     }
 
+    if matches!(
+        relay.payload.as_ref(),
+        Some(actr_relay::Payload::RoleAssignment(_))
+    ) {
+        platform::recording::warn!(
+            "Rejecting client-supplied RoleAssignment relay: {} -> {}",
+            source.to_string_repr(),
+            target.to_string_repr()
+        );
+        send_error_response(
+            client_id,
+            &source,
+            403,
+            "RoleAssignment is reserved for the signaling server",
+            server,
+            Some(request_envelope_id),
+        )
+        .await?;
+        return Ok(());
+    }
+
     // ACL check: can source relay to target? Same-realm / cross-realm both go
     // through the same rule query. The target type comes from the registry
     // record of the target, never from the sender (SIG-02).
@@ -2062,7 +2116,7 @@ async fn handle_actr_relay(
         return Ok(());
     };
 
-    let can_relay = ActrAcl::can_discover_actr(
+    let forward_allowed = ActrAcl::can_discover_actr(
         &source.realm,
         &type_key(&source_type),
         &target,
@@ -2070,6 +2124,53 @@ async fn handle_actr_relay(
     )
     .await
     .unwrap_or(false);
+
+    // WebRTC signaling is bidirectional even when call authorization is one-way
+    // (for example, a managed service with strict `actr_instance_acl` calling a
+    // downstream dependency that also enforces `actr_instance_acl`).
+    // `RoleNegotiation` initiates a connection and still requires forward
+    // authorization (`source -> target`), whereas explicit SDP / ICE /
+    // ICE-restart payloads are also permitted in the reverse direction only
+    // within an active handshake previously authorized in the forward direction
+    // and while `target` remains authorized to discover/call `source`.
+    let authorized_reverse_target = if forward_allowed {
+        None
+    } else if is_reverse_webrtc_payload(relay.payload.as_ref()) {
+        let initiator_client_id = {
+            let handshakes = server.authorized_handshakes.read().await;
+            handshakes
+                .get(&(target.clone(), source.clone()))
+                .filter(|handshake| handshake.responder_client_id == client_id)
+                .map(|handshake| handshake.initiator_client_id.clone())
+        };
+        if let Some(initiator_client_id) = initiator_client_id {
+            let initiator_active = {
+                let clients = server.clients.read().await;
+                clients
+                    .get(&initiator_client_id)
+                    .is_some_and(|client| client.actr_id.as_ref() == Some(&target))
+            };
+            if initiator_active
+                && ActrAcl::can_discover_actr(
+                    &target.realm,
+                    &type_key(&target_type),
+                    &source,
+                    &type_key(&source_type),
+                )
+                .await
+                .unwrap_or(false)
+            {
+                Some(initiator_client_id)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let can_relay = forward_allowed || authorized_reverse_target.is_some();
 
     if !can_relay {
         platform::recording::warn!(
@@ -2125,7 +2226,7 @@ async fn handle_actr_relay(
             .await?;
             return Ok(());
         }
-        if resolve_client_id_by_actr_id(&to, server).await.is_err() {
+        let Ok(target_client_id) = resolve_client_id_by_actr_id(&to, server).await else {
             platform::recording::warn!(
                 "⚠️ Role negotiation target Actr {} is unavailable",
                 to.to_string_repr()
@@ -2141,13 +2242,27 @@ async fn handle_actr_relay(
             )
             .await?;
             return Ok(());
-        }
+        };
         let clients_guard = server.clients.read().await;
 
         // Use determine_webrtc_role function to determine role
         let is_offerer = determine_webrtc_role(&from, &to, &clients_guard);
 
         drop(clients_guard);
+
+        // Authorize reverse WebRTC handshake payloads before delivering
+        // RoleAssignment so an immediate responder answer cannot race ahead of
+        // registration. If delivery fails or is rejected, roll back this entry.
+        let handshake_key = (from.clone(), to.clone());
+        let handshake = AuthorizedHandshake {
+            initiator_client_id: client_id.to_string(),
+            responder_client_id: target_client_id,
+        };
+        server
+            .authorized_handshakes
+            .write()
+            .await
+            .insert(handshake_key.clone(), handshake.clone());
 
         // Both assignments are server-to-client notifications: the receiver only
         // consumes `is_offerer`, so the sender's bearer credential must not ride
@@ -2170,14 +2285,23 @@ async fn handle_actr_relay(
                 remote_fixed: None,
             })),
         };
-        send_role_assignment(
+        let from_error = send_role_assignment(
             &from,
             server,
             new_relay.clone(),
             #[cfg(feature = "opentelemetry")]
             remote_context.clone(),
         )
-        .await?;
+        .await
+        .err()
+        .map(|err| err.to_string());
+        if let Some(err) = from_error {
+            let mut handshakes = server.authorized_handshakes.write().await;
+            if handshakes.get(&handshake_key) == Some(&handshake) {
+                handshakes.remove(&handshake_key);
+            }
+            return Err(err.into());
+        }
 
         // Send RoleAssignment to to
         let new_relay = ActrRelay {
@@ -2193,14 +2317,31 @@ async fn handle_actr_relay(
             })),
         };
 
-        let target_disposition = send_role_assignment(
+        let target_disposition = match send_role_assignment(
             &to,
             server,
             new_relay,
             #[cfg(feature = "opentelemetry")]
             remote_context,
         )
-        .await?;
+        .await
+        .map_err(|err| err.to_string())
+        {
+            Ok(disposition) => disposition,
+            Err(err) => {
+                let mut handshakes = server.authorized_handshakes.write().await;
+                if handshakes.get(&handshake_key) == Some(&handshake) {
+                    handshakes.remove(&handshake_key);
+                }
+                return Err(err.into());
+            }
+        };
+        if target_disposition != RelayEgressDisposition::Accepted {
+            let mut handshakes = server.authorized_handshakes.write().await;
+            if handshakes.get(&handshake_key) == Some(&handshake) {
+                handshakes.remove(&handshake_key);
+            }
+        }
 
         send_relay_delivery_result_if_requested(
             client_id,
@@ -2218,7 +2359,9 @@ async fn handle_actr_relay(
 
     // Find the target client and forward other relay messages (resolve client_id under a short read lock, then release before awaiting
     // delivery -- the delivery path may take a write lock to clean up a slow-consumer connection, so holding the read lock would deadlock).
-    let target_client_id = {
+    let target_client_id = if let Some(initiator_client_id) = authorized_reverse_target {
+        Some(initiator_client_id)
+    } else {
         let clients_guard = server.clients.read().await;
         clients_guard
             .iter()
@@ -2632,6 +2775,11 @@ async fn cleanup_client(client_id: &str, server: &SignalingServerHandle, mode: C
             }
         }
 
+        // Drop any reverse-handshake authorizations bound to this connection.
+        server.authorized_handshakes.write().await.retain(|_, hs| {
+            hs.initiator_client_id != client_id && hs.responder_client_id != client_id
+        });
+
         // Remove message rate limiter
         if let Some(ref limiter) = server.message_rate_limiter {
             limiter.remove_connection(client_id).await;
@@ -2750,8 +2898,8 @@ async fn handle_discovery_request(
 
     platform::recording::info!(
         "✅ Returned {} service types for Actr {}",
+        entries.len(),
         source.to_string_repr(),
-        entries.len()
     );
 
     let response = actr_protocol::DiscoveryResponse {
@@ -2787,6 +2935,48 @@ async fn handle_route_candidates_request(
         req.target_type.publisher,
         req.target_type.name,
     );
+
+    // The source type comes from the authenticated credential. Only previously
+    // accepted, signature-verified documents are stored in realm_profile.
+    let primary = req.service_actr_id.as_ref();
+    let topology = if req.for_app_topology() {
+        let document = platform::realm::AppProfileRecord::get_document(&source.realm).await?;
+        let profile = document.as_deref().map(serde_json::from_str).transpose()?;
+        let Some(profile) = profile.filter(|profile| {
+            primary.is_some_and(|id| id.realm == source.realm)
+                && req.profile_sequence.is_some_and(|sequence| {
+                    profile::allows_app_topology(
+                        profile,
+                        &source.realm,
+                        sequence,
+                        source_type,
+                        &req.target_type,
+                    )
+                })
+        }) else {
+            return send_error_response(
+                client_id,
+                &source,
+                403,
+                "App topology query denied",
+                server,
+                Some(request_envelope_id),
+            )
+            .await;
+        };
+        let selection = profile.selection.as_ref().ok_or("missing App selection")?;
+        let kind = req.target_type.to_program_identity();
+        let bindings = if kind == selection.packages[&selection.front_package].r#type
+            || kind == selection.packages[&selection.primary_package].r#type
+        {
+            Default::default()
+        } else {
+            profile::topology_bindings(server.bindings.as_deref(), primary, &profile).await
+        };
+        Some((profile, bindings))
+    } else {
+        None
+    };
 
     // Query all instances of the requester's Realm matching target_type from ActrRegistry
     let registry = server.actr_registry.read().await;
@@ -2838,6 +3028,19 @@ async fn handle_route_candidates_request(
 
     let mut acl_filtered_candidates = Vec::new();
     for candidate in candidates {
+        if let Some((profile, bindings)) = &topology {
+            if profile::topology_instance(
+                profile,
+                &source,
+                primary,
+                bindings,
+                &candidate.actr_type,
+                &candidate.actr_id,
+            ) {
+                acl_filtered_candidates.push(candidate);
+            }
+            continue;
+        }
         let target_realm = &candidate.actr_id.realm;
         let target_type = type_key(&candidate.actr_type);
 
@@ -2886,12 +3089,6 @@ async fn handle_route_candidates_request(
         }
     });
 
-    // Extract ws_address (rank_candidates moves candidates, collect beforehand)
-    let ws_address_map: std::collections::HashMap<ActrId, Option<String>> = acl_filtered_candidates
-        .iter()
-        .map(|c| (c.actr_id.clone(), c.ws_address.clone()))
-        .collect();
-
     // Ranking: ACL filtered, same ActrType means protocol compatible, apply ranking_factors in order
     // is_exact_match flag handled internally by LB via client_fingerprint
     // Cap arbitrary wire requests before ranking/encoding response candidates.
@@ -2912,21 +3109,27 @@ async fn handle_route_candidates_request(
 
     platform::recording::info!(
         "✅ Returned {} candidates for Actr {}",
-        source.to_string_repr(),
         ranked_actr_ids.len(),
+        source.to_string_repr(),
     );
 
-    let ws_address_map: Vec<actr_protocol::WsAddressEntry> = ranked_actr_ids
-        .iter()
-        .filter_map(|id| {
-            ws_address_map
-                .get(id)
-                .map(|ws| actr_protocol::WsAddressEntry {
+    let ws_address_map = if topology.is_some() {
+        Vec::new()
+    } else {
+        let addresses: std::collections::HashMap<_, _> = acl_filtered_candidates
+            .into_iter()
+            .map(|c| (c.actr_id, c.ws_address))
+            .collect();
+        ranked_actr_ids
+            .iter()
+            .filter_map(|id| {
+                addresses.get(id).map(|ws| actr_protocol::WsAddressEntry {
                     candidate_id: id.clone(),
                     ws_address: ws.clone(),
                 })
-        })
-        .collect();
+            })
+            .collect()
+    };
 
     let response = actr_protocol::RouteCandidatesResponse {
         result: Some(actr_protocol::route_candidates_response::Result::Success(
@@ -4251,6 +4454,165 @@ mod tests {
 
         #[tokio::test]
         #[serial]
+        async fn topology_candidates_require_the_current_front_and_return_only_online_ids() {
+            setup().await;
+            #[derive(Debug)]
+            struct Deployment;
+            #[async_trait::async_trait]
+            impl BindingProvider for Deployment {
+                async fn resolve(
+                    &self,
+                    primary: &ActrId,
+                    sequence: u64,
+                    _: &actr_protocol::app_profile::AppPackageSelection,
+                ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+                    assert_eq!(sequence, 7);
+                    if *primary != create_test_actr_id(705) {
+                        anyhow::bail!("unconfirmed deployment");
+                    }
+                    Ok([("search".into(), create_test_actr_id(701).to_string_repr())].into())
+                }
+            }
+            let mut server = create_test_server_handle();
+            server.bindings = Some(Arc::new(Deployment));
+            let mut source = connect(&server, 700, "front").await;
+            let target = connect(&server, 701, "search").await;
+            let front = ActrType::from_program_identity("example.com/front@1.0.0").unwrap();
+            let service = ActrType::from_program_identity("example.com/llm@1.0.0").unwrap();
+            let search = ActrType::from_program_identity("example.com/search@1.0.0").unwrap();
+            server
+                .actr_registry
+                .write()
+                .await
+                .register_service_full(
+                    target.id.clone(),
+                    search.clone(),
+                    "search".into(),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    Some("wss://search.example.com".into()),
+                )
+                .unwrap();
+            register(&server, &create_test_actr_id(702), search.clone()).await;
+            let replica = connect(&server, 704, "other-search").await;
+            register(&server, &replica.id, search.clone()).await;
+            let primary = connect(&server, 705, "llm").await;
+            register(&server, &primary.id, service.clone()).await;
+            let other = connect(&server, 706, "other-llm").await;
+            register(&server, &other.id, service.clone()).await;
+            register(&server, &source.id, front.clone()).await;
+            let second = connect(&server, 707, "second-front").await;
+            register(&server, &second.id, front.clone()).await;
+            register(
+                &server,
+                &ActrId {
+                    realm: "other@example.com".into(),
+                    serial_number: 703,
+                },
+                search.clone(),
+            )
+            .await;
+
+            // Accepted Profile without a Verifier: Front -> Service -> search.
+            use base64::Engine as _;
+            let key = base64::engine::general_purpose::STANDARD
+                .encode(signing_key().verifying_key().as_bytes());
+            let document = serde_json::json!({
+                "schema":"actr.app/v1", "sequence":7, "issued_at":"2026-01-01T00:00:00Z",
+                "app":{"name":REALM, "display_name":"Chat", "status":"active", "application_template_id":"chat"},
+                "issuer":{"url":"https://example.com/issuer","keys":[
+                    {"id":KEY_ID.to_string(),"algorithm":"Ed25519","public_key":key,"status":"active"}
+                ]},
+                "provider":{"id":"example.com","signaling":[],"ice":[]},
+                "policy":{"membership":"invite-only"},
+                "signature":{"key_id":"test","algorithm":"Ed25519","value":""},
+                "front_package":"front", "primary_package":"service",
+                "packages":{
+                    "front":{"href":"https://example.com/f","type":front.to_program_identity(),"sha256":"a".repeat(64),"dependencies":{"service":"service"}},
+                    "service":{"href":"https://example.com/s","type":service.to_program_identity(),"sha256":"b".repeat(64),"dependencies":{"search":"search"}},
+                    "search":{"href":"https://example.com/w","type":search.to_program_identity(),"sha256":"c".repeat(64)}
+                }
+            });
+            let pool = platform::storage::db::get_database().get_pool();
+            sqlx::query("INSERT INTO realm_profile(realm,sequence,digest,document,accepted_at) VALUES (?,7,'test',?,0)")
+                .bind(REALM).bind(document.to_string()).execute(pool).await.unwrap();
+            let source_id = source.id.clone();
+            let query =
+                async |caller: &ActrType, target: &ActrType, mode, sequence, service_actr_id| {
+                    let request = actr_protocol::RouteCandidatesRequest {
+                        target_type: target.clone(),
+                        for_app_topology: mode,
+                        profile_sequence: sequence,
+                        service_actr_id,
+                        ..Default::default()
+                    };
+                    let message = ActrToSignaling {
+                        credential: credential(&source_id, caller.clone()),
+                        source: source_id.clone(),
+                        payload: Some(actr_to_signaling::Payload::RouteCandidatesRequest(request)),
+                    };
+                    handle_actr_to_server(message, "front", &server, "q")
+                        .await
+                        .unwrap();
+                };
+            let wrong_version = ActrType {
+                version: "2.0.0".into(),
+                ..search.clone()
+            };
+            for (caller, kind, sequence) in [
+                (&service, &search, Some(7)),
+                (&front, &search, None),
+                (&front, &search, Some(6)),
+                (&front, &wrong_version, Some(7)),
+            ] {
+                query(caller, kind, Some(true), sequence, Some(primary.id.clone())).await;
+                assert_eq!(error_code(next_flow(&mut source)), 403);
+            }
+            let foreign = ActrId {
+                realm: "other@example.com".into(),
+                ..primary.id.clone()
+            };
+            for root in [None, Some(foreign)] {
+                query(&front, &search, Some(true), Some(7), root).await;
+                assert_eq!(error_code(next_flow(&mut source)), 403);
+            }
+            for (kind, mode, root, expected) in [
+                (&search, Some(true), &primary.id, vec![target.id.clone()]),
+                (&search, Some(true), &other.id, vec![]),
+                (&search, Some(false), &primary.id, vec![]),
+                (&search, None, &primary.id, vec![]),
+                (&service, Some(true), &primary.id, vec![primary.id.clone()]),
+                (&front, Some(true), &primary.id, vec![source.id.clone()]),
+            ] {
+                query(&front, kind, mode, Some(7), Some(root.clone())).await;
+                let Some(signaling_envelope::Flow::ServerToActr(SignalingToActr {
+                    payload: Some(signaling_to_actr::Payload::RouteCandidatesResponse(response)),
+                    ..
+                })) = next_flow(&mut source)
+                else {
+                    panic!("missing response")
+                };
+                let Some(actr_protocol::route_candidates_response::Result::Success(ok)) =
+                    response.result
+                else {
+                    panic!("lookup failed")
+                };
+                let mut ids = ok.candidates;
+                ids.sort_by_key(|id| id.serial_number);
+                assert_eq!(ids, expected);
+                assert!(ok.ws_address_map.is_empty());
+            }
+            sqlx::query("DELETE FROM realm_profile WHERE realm = ?")
+                .bind(REALM)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn route_candidate_responses_are_bounded_before_encoding() {
             setup().await;
             let server = create_test_server_handle();
@@ -4439,6 +4801,170 @@ mod tests {
             send(&server, "source", relay(&source.id, &target.id, forged)).await;
 
             assert_eq!(error_code(next_flow(&mut source)), 401);
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn reverse_relay_requires_authorized_handshake_and_rejects_client_role_assignment() {
+            setup().await;
+            let server = create_test_server_handle();
+            let mut initiator = connect(&server, 1, "initiator").await;
+            let mut responder = connect(&server, 2, "responder").await;
+            register(&server, &initiator.id, edge()).await;
+            register(&server, &responder.id, worker()).await;
+
+            // Client-supplied RoleAssignment is rejected even on the forward ACL-allowed path.
+            send(
+                &server,
+                "initiator",
+                ActrRelay {
+                    source: initiator.id.clone(),
+                    credential: credential(&initiator.id, edge()),
+                    target: responder.id.clone(),
+                    delivery_context: None,
+                    source_type: None,
+                    payload: Some(actr_relay::Payload::RoleAssignment(RoleAssignment {
+                        is_offerer: true,
+                        remote_fixed: None,
+                    })),
+                },
+            )
+            .await;
+            assert_eq!(error_code(next_flow(&mut initiator)), 403);
+            assert!(next_flow(&mut responder).is_none());
+
+            // Reverse IceCandidate without a prior RoleNegotiation is denied (403).
+            send(
+                &server,
+                "responder",
+                relay(
+                    &responder.id,
+                    &initiator.id,
+                    credential(&responder.id, worker()),
+                ),
+            )
+            .await;
+            assert_eq!(error_code(next_flow(&mut responder)), 403);
+            assert!(next_flow(&mut initiator).is_none());
+
+            // Forward RoleNegotiation authorizes the handshake and sends server RoleAssignments.
+            send(
+                &server,
+                "initiator",
+                ActrRelay {
+                    source: initiator.id.clone(),
+                    credential: credential(&initiator.id, edge()),
+                    target: responder.id.clone(),
+                    delivery_context: None,
+                    source_type: None,
+                    payload: Some(actr_relay::Payload::RoleNegotiation(RoleNegotiation {
+                        from: initiator.id.clone(),
+                        to: responder.id.clone(),
+                    })),
+                },
+            )
+            .await;
+            assert!(matches!(
+                next_flow(&mut initiator),
+                Some(signaling_envelope::Flow::ActrRelay(ActrRelay {
+                    payload: Some(actr_relay::Payload::RoleAssignment(_)),
+                    ..
+                }))
+            ));
+            assert!(matches!(
+                next_flow(&mut responder),
+                Some(signaling_envelope::Flow::ActrRelay(ActrRelay {
+                    payload: Some(actr_relay::Payload::RoleAssignment(_)),
+                    ..
+                }))
+            ));
+
+            // Allowed reverse payloads are forwarded within the authorized handshake.
+            for payload in [
+                actr_relay::Payload::IceCandidate(actr_protocol::IceCandidate {
+                    candidate: "candidate".to_string(),
+                    ..Default::default()
+                }),
+                actr_relay::Payload::SessionDescription(actr_protocol::SessionDescription {
+                    r#type: actr_protocol::session_description::Type::Answer as i32,
+                    sdp: "v=0\r\n".to_string(),
+                    sdp_exchange_id: Some("ex-1".to_string()),
+                }),
+                actr_relay::Payload::IceRestartRequest(actr_protocol::IceRestartRequest {
+                    ..Default::default()
+                }),
+                actr_relay::Payload::IceRestartRejected(actr_protocol::IceRestartRejected {
+                    ..Default::default()
+                }),
+                actr_relay::Payload::IceRestartRequestAck(actr_protocol::IceRestartRequestAck {
+                    ..Default::default()
+                }),
+            ] {
+                send(
+                    &server,
+                    "responder",
+                    ActrRelay {
+                        source: responder.id.clone(),
+                        credential: credential(&responder.id, worker()),
+                        target: initiator.id.clone(),
+                        delivery_context: None,
+                        source_type: None,
+                        payload: Some(payload),
+                    },
+                )
+                .await;
+                assert!(next_flow(&mut responder).is_none());
+                assert!(matches!(
+                    next_flow(&mut initiator),
+                    Some(signaling_envelope::Flow::ActrRelay(_))
+                ));
+            }
+
+            // Disallowed reverse payloads (RoleAssignment, RoleNegotiation, None) are denied.
+            for payload in [
+                Some(actr_relay::Payload::RoleAssignment(RoleAssignment {
+                    is_offerer: true,
+                    remote_fixed: None,
+                })),
+                Some(actr_relay::Payload::RoleNegotiation(RoleNegotiation {
+                    from: responder.id.clone(),
+                    to: initiator.id.clone(),
+                })),
+                None,
+            ] {
+                send(
+                    &server,
+                    "responder",
+                    ActrRelay {
+                        source: responder.id.clone(),
+                        credential: credential(&responder.id, worker()),
+                        target: initiator.id.clone(),
+                        delivery_context: None,
+                        source_type: None,
+                        payload,
+                    },
+                )
+                .await;
+                assert_eq!(error_code(next_flow(&mut responder)), 403);
+                assert!(next_flow(&mut initiator).is_none());
+            }
+
+            // Closing the initiator invalidates the authorized handshake.
+            cleanup_client("initiator", &server, CleanupMode::ConnectionClosed).await;
+            let mut reconnected = connect(&server, 1, "initiator-2").await;
+            register(&server, &reconnected.id, edge()).await;
+            send(
+                &server,
+                "responder",
+                relay(
+                    &responder.id,
+                    &reconnected.id,
+                    credential(&responder.id, worker()),
+                ),
+            )
+            .await;
+            assert_eq!(error_code(next_flow(&mut responder)), 403);
+            assert!(next_flow(&mut reconnected).is_none());
         }
 
         #[tokio::test]

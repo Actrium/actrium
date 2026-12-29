@@ -23,8 +23,8 @@ If you do not agree, you will not be able to use the features of this applicatio
 "blackTab" = "New Tab";
 
 /* 길게 누르기 메뉴 */
-"bookmark" = "북마크";
-"unbookmark" = "북마크 해제";
+"bookmark" = "즐겨찾기에 추가";
+"unbookmark" = "즐겨찾기에서 삭제";
 "closeTab" = "탭 닫기";
 "closeOtherTabs" = "다른 탭 닫기";
 

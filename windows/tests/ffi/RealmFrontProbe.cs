@@ -109,7 +109,39 @@ internal static class RealmFrontProbe
         CoreProbe.Equal<ActrRealmServicePlan?>(null, await ActrRealmService.ReadPlanAsync(realm,
             front with { Launch = front.Launch with { CapabilityManifest = null } }));
         await VerifyVerifierConfigurationAsync(path, root, plan);
-        Console.WriteLine("[ok] Service session metadata, verified endpoints, Verifier binding and declared RPC limits");
+        await VerifyObservabilityConfigurationAsync(path, root, plan);
+        Console.WriteLine("[ok] Service session metadata, verified endpoints, Verifier binding, OpenTelemetry projection and declared RPC limits");
+    }
+
+    private static async Task VerifyObservabilityConfigurationAsync(string path, string root, ActrRealmServicePlan plan)
+    {
+        var bodyNode = System.Text.Json.Nodes.JsonNode.Parse(plan.Realm.ProfileBody)!.AsObject();
+        bodyNode["observability"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["endpoint"] = "otlp+https://otel.example.com",
+            ["logs_enabled"] = true,
+        };
+        var configured = plan with { Realm = plan.Realm with { ProfileBody = System.Text.Encoding.UTF8.GetBytes(bodyNode.ToJsonString()) } };
+        var configuration = configured.BuildConfiguration(root);
+        foreach (var line in new[]
+        {
+            "[observability]",
+            "tracing_enabled = true",
+            "tracing_endpoint = \"otlp+https://otel.example.com\"",
+            "tracing_service_name = \"actrium-client\"",
+            "logs_enabled = true",
+            "enforce_public_destination = true",
+        })
+            CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
+        await File.WriteAllTextAsync(path, configuration);
+        CoreProbe.Equal(plan.Realm.Profile.realmName, uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path).Realm);
+
+        bodyNode["observability"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["endpoint"] = "http://127.0.0.1:4317",
+        };
+        var insecure = plan with { Realm = plan.Realm with { ProfileBody = System.Text.Encoding.UTF8.GetBytes(bodyNode.ToJsonString()) } };
+        RejectServiceCall(() => _ = insecure.BuildConfiguration(root));
     }
 
     private static async Task VerifyVerifierConfigurationAsync(string path, string root, ActrRealmServicePlan plan)
@@ -119,7 +151,7 @@ internal static class RealmFrontProbe
         var policy = new string('a', 64);
         var profile = plan.Realm.Profile with
         {
-            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy),
+            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy, true),
         };
         var configured = plan with { Realm = plan.Realm with { Profile = profile } };
         var configuration = configured.BuildConfiguration(root);
@@ -127,8 +159,16 @@ internal static class RealmFrontProbe
         {
             "[verifier]", $"url = \"{url}\"", $"public_key = \"{publicKey}\"",
             $"policy_digest = \"{policy}\"", $"profile_sequence = {profile.sequence}",
+            "allow_unbound_streams = true",
         })
             CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
+        var closedProfile = plan.Realm.Profile with
+        {
+            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy, false),
+        };
+        var closedConfiguration = (plan with { Realm = plan.Realm with { Profile = closedProfile } })
+            .BuildConfiguration(root);
+        CoreProbe.Equal(true, closedConfiguration.Split('\n').Any(candidate => candidate.Trim() == "allow_unbound_streams = false"));
         await File.WriteAllTextAsync(path, configuration);
         CoreProbe.Equal(profile.realmName, uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path).Realm);
     }

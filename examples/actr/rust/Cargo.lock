@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "actr"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "actr-config"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "actr-hyper"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -134,6 +134,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "hmac 0.12.1",
+ "hyper-util",
  "if-addrs",
  "libc",
  "libloading",
@@ -173,6 +174,8 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tokio-util",
  "toml 1.0.7+spec-1.1.0",
+ "tonic",
+ "tower",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -191,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "actr-mock-loran"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "actr-relay-security",
@@ -223,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "actr-pack"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-protocol",
@@ -249,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-native"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-hyper",
  "actr-platform-traits",
@@ -264,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-traits"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -273,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "actr-protocol"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -298,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "actr-relay-security"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -315,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -327,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime-mailbox"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -344,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "actr-service-compat"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -363,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-core"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -372,19 +375,23 @@ dependencies = [
  "base64",
  "chrono",
  "ed25519-dalek",
+ "libc",
  "rand 0.8.8",
  "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.18",
  "uniffi 0.29.5",
  "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "actrium-runtime"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-pack",
  "actrium-core",
@@ -2857,7 +2864,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "loran-platform"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -2904,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "loran-proto"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -2915,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2932,7 +2939,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay-protocol"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "serde",
@@ -2942,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "loran-signaling"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -2966,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "loran-signer"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2999,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "loran-stun"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3012,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "loran-turn"
-version = "0.15.0"
+version = "0.17.0"
 dependencies = [
  "actr-protocol",
  "anyhow",

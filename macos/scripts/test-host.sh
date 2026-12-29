@@ -9,7 +9,9 @@ trap 'rm -rf "${TEST_DIR}"' EXIT
 for script in build-app.sh sign-app.sh package-dmg.sh; do
   bash -n "${SCRIPT_DIR}/${script}"
 done
+bash -n "${PROJECT_ROOT}/../scripts/actrium/run-macos.sh"
 python3 "${SCRIPT_DIR}/tests/test_sign_app.py"
+python3 "${SCRIPT_DIR}/tests/test_run_macos.py"
 xcrun swiftc -swift-version 5 \
   "${PROJECT_ROOT}/Actrium/Views/Bookmarks/AddBookmarkCommand.swift" \
   "${PROJECT_ROOT}/Tests/BookmarkCommandRegression.swift" \

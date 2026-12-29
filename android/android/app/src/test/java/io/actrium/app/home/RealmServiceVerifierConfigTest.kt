@@ -15,6 +15,7 @@ class RealmServiceVerifierConfigTest {
         publicKey = "90ffc2f07dfeb74ab68bbdd2a28c4db597f8201411a689383af18ec0de63e744",
         policyDigest = "dbe6321d71462ca193f2bd1f65df0cf2855c9a94597c1034c066a8142c6aa29d",
         profileSequence = 7u,
+        allowUnboundStreams = true,
     )
 
     private fun config(verifier: VerifierConfig? = this.verifier): String = runtimeConfig(
@@ -29,14 +30,15 @@ class RealmServiceVerifierConfigTest {
         verifier = verifier,
     )
 
-    private fun verifierProfile(): JSONObject = JSONObject()
+    private fun verifierProfile(allowUnboundStreams: Boolean = true): JSONObject = JSONObject()
         .put("profileSequence", "7")
         .put(
             "verifier",
             JSONObject()
                 .put("url", verifier.url)
                 .put("publicKey", verifier.publicKey)
-                .put("policyDigest", verifier.policyDigest),
+                .put("policyDigest", verifier.policyDigest)
+                .put("allowUnboundStreams", allowUnboundStreams),
         )
 
     @Test
@@ -73,9 +75,9 @@ class RealmServiceVerifierConfigTest {
     fun `appends the verifier table after the trust section`() {
         val lines = config().lines()
         assertEquals(1, lines.count { it == "[verifier]" })
-        assertEquals("[[trust]]", lines[lines.size - 9])
-        assertEquals("pubkey_b64 = \"a2V5\"", lines[lines.size - 7])
-        assertEquals("", lines[lines.size - 6])
+        assertEquals("[[trust]]", lines[lines.size - 10])
+        assertEquals("pubkey_b64 = \"a2V5\"", lines[lines.size - 8])
+        assertEquals("", lines[lines.size - 7])
         assertEquals(
             listOf(
                 "[verifier]",
@@ -83,9 +85,17 @@ class RealmServiceVerifierConfigTest {
                 "public_key = \"90ffc2f07dfeb74ab68bbdd2a28c4db597f8201411a689383af18ec0de63e744\"",
                 "policy_digest = \"dbe6321d71462ca193f2bd1f65df0cf2855c9a94597c1034c066a8142c6aa29d\"",
                 "profile_sequence = 7",
+                "allow_unbound_streams = true",
             ),
-            lines.takeLast(5),
+            lines.takeLast(6),
         )
+    }
+
+    @Test
+    fun `renders false when unbound streams are disallowed`() {
+        val closed = verifier.copy(allowUnboundStreams = false)
+        assertEquals(closed, verifierConfig(verifierProfile(allowUnboundStreams = false)))
+        assertEquals("allow_unbound_streams = false", config(verifier = closed).lines().last())
     }
 
     @Test
@@ -121,8 +131,72 @@ class RealmServiceVerifierConfigTest {
     }
 
     @Test
+    fun `missing allowUnboundStreams fails closed`() {
+        val profile = verifierProfile()
+        profile.getJSONObject("verifier").remove("allowUnboundStreams")
+        assertThrows(JSONException::class.java) { verifierConfig(profile) }
+    }
+
+    @Test
     fun `a non-numeric profile sequence is rejected`() {
         val profile = verifierProfile().put("profileSequence", "seven")
         assertThrows(IllegalArgumentException::class.java) { verifierConfig(profile) }
+    }
+
+    @Test
+    fun `reads signed observability from verifiedProfileBody and renders observability table`() {
+        val verifiedBody = JSONObject()
+            .put(
+                "observability",
+                JSONObject()
+                    .put("endpoint", "otlp+https://otel.example.com")
+                    .put("logs_enabled", true),
+            )
+            .toString()
+        val profile = JSONObject().put("verifiedProfileBody", verifiedBody)
+        val obs = observabilityConfig(profile)
+        assertEquals(ObservabilityConfig(endpoint = "otlp+https://otel.example.com", logsEnabled = true), obs)
+
+        val rendered = runtimeConfig(
+            signalingUrl = "wss://afp-dev.askaway.chat/signaling/ws",
+            issuerUrl = "https://afp-dev.askaway.chat/issuer",
+            realm = "notes@afp-dev.askaway.chat",
+            dataDir = "/data/front",
+            serviceType = "afp-dev.askaway.chat/notes@1.0.0",
+            stunUrls = emptyList(),
+            turnUrls = emptyList(),
+            trustedKeyBase64 = "a2V5",
+            verifier = null,
+            observability = obs,
+        )
+        assertEquals(
+            listOf(
+                "[observability]",
+                "tracing_enabled = true",
+                "tracing_endpoint = \"otlp+https://otel.example.com\"",
+                "tracing_service_name = \"actrium-client\"",
+                "logs_enabled = true",
+                "enforce_public_destination = true",
+            ),
+            rendered.lines().takeLast(6),
+        )
+    }
+
+    @Test
+    fun `rejects insecure or private observability endpoints in verifiedProfileBody`() {
+        for (bad in listOf(
+            "http://otel.example.com:4318",
+            "https://localhost:4317",
+            "https://127.0.0.1:4317",
+            "https://10.0.0.5:4317",
+            "https://user:secret@otel.example.com",
+            "https://otel.example.com?token=1",
+        )) {
+            val body = JSONObject()
+                .put("observability", JSONObject().put("endpoint", bad))
+                .toString()
+            val profile = JSONObject().put("verifiedProfileBody", body)
+            assertThrows(IllegalArgumentException::class.java) { observabilityConfig(profile) }
+        }
     }
 }

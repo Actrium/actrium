@@ -82,6 +82,23 @@ export interface AppConnectionSettings {
 
 export type AppConnectionOverrides = Partial<AppConnectionSettings>;
 
+export interface AppObservabilityDefaults {
+  enabled: boolean;
+  endpoint?: string | null;
+  logs_enabled: boolean;
+}
+
+export interface AppObservabilityOverrides {
+  enabled?: boolean;
+  endpoint?: string;
+  logs_enabled?: boolean;
+}
+
+export interface AppObservability {
+  endpoint: string;
+  logs_enabled?: boolean;
+}
+
 export interface AdminCapabilities {
   max_members_per_realm: number;
   realm_writes_enabled: boolean;
@@ -89,6 +106,8 @@ export interface AdminCapabilities {
   superv_managed: boolean;
   provider_id: string | null;
   connection_defaults?: AppConnectionSettings | null;
+  observability_defaults?: AppObservabilityDefaults | null;
+  managed_application_observability?: boolean;
   wss_relay_url?: string | null;
 }
 
@@ -204,6 +223,7 @@ export interface LocalFront {
 
 export interface AppPackage {
   type: string;
+  display_name?: string;
   sha256?: string;
   href: string;
   dependencies?: Record<string, string>;
@@ -234,6 +254,7 @@ export interface PublishedPackage {
   profile_href?: string;
   signing_key_id?: string;
   actr_type: string;
+  display_name?: string | null;
   runtime: string;
   sha256: string;
   href: string;
@@ -271,7 +292,12 @@ export interface AspResources {
   memory_bytes: number;
   storage_bytes: number;
 }
+export interface PackageProbe {
+  artifact: { actor_type: string; sha256: string };
+  size: number;
+}
 export interface AspInventory {
+  pool_packages?: { pool_id: string; artifact: PackageProbe["artifact"] }[];
   provider: string;
   pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm" | "macos"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
   services: AspManagedService[];
@@ -286,6 +312,8 @@ export interface AspApplicationRequest {
   dependency_services?: Record<string, string>;
   open: boolean;
   use_afp_owner?: boolean;
+  connection_overrides?: AppConnectionOverrides;
+  observability?: AppObservabilityOverrides;
 }
 export interface AspDeployment {
   request_id: string;
@@ -305,6 +333,7 @@ export interface AppProfile {
   app: { name: string; display_name: string; status: string; application_template_id: string };
   provider: { id: string; signaling?: {url: string}[]; ice?: {urls: string[]}[] };
   issuer?: { url: string; keys?: {id:string;status:string}[] };
+  observability?: AppObservability;
   primary_package?: string;
   front_package?: string;
   packages?: Record<string, AppPackage>;
@@ -456,6 +485,12 @@ export const api = {
   },
   listActrPublisherPackages: (id: string) =>
     request<PublishedPackage[]>(`/actr-publishers/${encodeURIComponent(id)}/packages`),
+  inspectPoolPackage: (pool_id: string, filename: string) =>
+    request<{ id: string }>("/pool-packages", { method: "POST", body: JSON.stringify({ pool_id, filename }) }),
+  packageProbe: (id: string, signal: AbortSignal) =>
+    request<PackageProbe | null>(`/pool-packages/${encodeURIComponent(id)}`, { signal, cache: "no-store" }),
+  registerPoolPackage: (id: string) =>
+    request(`/pool-packages/${encodeURIComponent(id)}`, { method: "POST" }),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {
@@ -479,6 +514,7 @@ export const api = {
     display_name?: string;
     template_id?: string;
     connection_overrides?: AppConnectionOverrides;
+    observability?: AppObservabilityOverrides;
     primary_package?: string;
     front_package?: string;
     packages?: Record<string, AppPackage>;

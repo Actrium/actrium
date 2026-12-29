@@ -185,6 +185,7 @@ mod tests {
                 publisher: "publisher.example".to_string(),
                 name: "echo-ui".to_string(),
                 version: "1.0.0".to_string(),
+                display_name: None,
             },
             workload: WorkloadDescriptor {
                 config: Default::default(),
@@ -204,7 +205,7 @@ mod tests {
             host: HostRequirements {
                 profile: "actr.host/1".to_string(),
                 api: "^1.0.0".to_string(),
-                required_capabilities: vec!["actr.call".to_string()],
+                required_capabilities: vec!["host:service.call".to_string()],
                 optional_capabilities: Vec::new(),
             },
             workspace: None,

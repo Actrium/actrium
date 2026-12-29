@@ -7,6 +7,7 @@ import {
   Platform,
   Pressable,
   Text as NativeText,
+  useColorScheme,
   type ViewStyle,
   View as NativeView,
 } from 'react-native';
@@ -22,8 +23,10 @@ import {
 import { guestLoadingColors } from './guest-loading';
 import { GuestTextInput } from './GuestTextInput';
 import { GuestFlatList } from './GuestFlatList';
+import { createReporter, serviceFailure, tabFailure } from './diagnostics';
 import { ActrErrorPage } from './ActrErrorPage';
 import { describeActrError } from './actr-error';
+import { supportedCapabilities, type HostPlatform } from './capability-model';
 import { hasDeclaredCapability } from './capabilities';
 import {
   capabilitiesFromSnapshotJSON,
@@ -31,10 +34,15 @@ import {
   evaluateCapabilityAccess,
 } from './capability-authorization';
 import {
-  contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
+  contract, encodeStoredFileRequest, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
-import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
+import {
+  createGuestMenuComponents,
+  GuestColorSchemeContext,
+  guestMenuNames,
+  inferGuestSurfaceColorScheme,
+} from './guest-menu';
 import { runWithRendererActivity } from './renderer-activity';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
@@ -195,6 +203,14 @@ const guestInsetsConfig = (safeAreaInsets: ResolvedSafeAreaInsets) => ({
   contentInsets: { top: safeAreaInsets.top, bottom: safeAreaInsets.bottom },
 });
 
+const normalizeColorScheme = (
+  value: string | null | undefined,
+): 'light' | 'dark' | undefined =>
+  value === 'dark' || value === 'light' ? value : undefined;
+
+const guestColorSchemeConfig = (colorScheme: 'light' | 'dark' | undefined) =>
+  colorScheme ? { colorScheme } : {};
+
 const logToNative = (message: string) => {
   console.log(message);
   try {
@@ -302,6 +318,8 @@ const requestNativeCapabilityGrant = (
   return bridge.requestGrant(tabId, capability);
 };
 
+const platformCapabilities = supportedCapabilities(Platform.OS as HostPlatform);
+
 export const StandaloneGuestApp: React.FC<Props> = ({
   tab,
   isOverviewMode,
@@ -316,6 +334,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     () => normalizeSafeAreaInsets(safeAreaInsets),
     [safeAreaInsets?.top, safeAreaInsets?.right, safeAreaInsets?.bottom, safeAreaInsets?.left],
   );
+  const colorScheme = normalizeColorScheme(useColorScheme());
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<Preview | null>(null);
@@ -340,11 +359,11 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const declarations = [...(tab.permissions ?? []), ...(tab.optionalPermissions ?? [])];
   const hasServiceCapability = hasDeclaredCapability(
     declarations,
-    'service.call'
+    'host:service.call'
   );
   const hasServiceOnCapability = hasDeclaredCapability(
     declarations,
-    'service.on'
+    'host:service.on'
   );
   const permissionsKey = JSON.stringify([tab.permissions, tab.optionalPermissions]);
   const serviceBridge = nativeModules?.RealmService ?? NativeModules.RealmService;
@@ -359,14 +378,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const capabilitySnapshotAvailable = capabilitySnapshot !== null;
   const { request: recognizeSpeech, stop: stopSpeech, cancel: cancelSpeech } = useGuestSpeech(
     isGuestSpeechTabActive(isOverviewMode) && capabilitySnapshot !== null &&
-      evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot).allowed
+      evaluateCapabilityAccess('host:speech.recognize', capabilitySnapshot, { hostSupported: platformCapabilities }).allowed
   );
   const authorizerRef = React.useRef<CapabilityAuthorizer | null>(null);
   if (!authorizerRef.current && capabilitySnapshot) {
     authorizerRef.current = new CapabilityAuthorizer(
       capabilitySnapshot,
       (capability) => requestNativeCapabilityGrant(tab.id, tab.windowId, capability,
-        nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission)
+        nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission),
+      platformCapabilities
     );
   }
 
@@ -384,6 +404,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   );
 
   const safeAreaRef = React.useRef(safeArea);
+  const colorSchemeRef = React.useRef(colorScheme);
+  colorSchemeRef.current = colorScheme;
   const engineRef = React.useRef<Engine | null>(null);
   React.useEffect(() => {
     // Insets are layout inputs, not bundle inputs: push them into the live
@@ -391,6 +413,13 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     safeAreaRef.current = safeArea;
     engineRef.current?.updateConfig(guestInsetsConfig(safeArea));
   }, [safeArea]);
+  React.useEffect(() => {
+    // Guests resolve "Follow System" from config.colorScheme; push changes
+    // into the live Engine so appearance transitions never destroy Guest state.
+    colorSchemeRef.current = colorScheme;
+    if (!colorScheme) return;
+    engineRef.current?.updateConfig({ colorScheme });
+  }, [colorScheme]);
 
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
@@ -401,9 +430,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     setPreview(null);
     setVoiceNotice(null);
 
+    const report = createReporter(tab.id, tab.appUrl ?? tab.url, nativeModules?.NativeLogger ?? NativeModules.NativeLogger);
     const fail = (code: string, diagnostic: unknown, detail?: string) => {
-      logToNative(`[StandaloneGuestApp] ${code}: ${String(diagnostic)}`);
-      setError({ code, detail });
+      setError(tabFailure(report, code, diagnostic, detail));
     };
     const failMissingFeature = (detail: string) => fail('ACTR_HOST_FEATURE_MISSING', detail, detail);
     if (!guestScript) {
@@ -472,10 +501,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       const url = tab.serviceCallUrl;
       return runActivity(() => callHttpService(url, request));
     };
+    if (requiresModule('host:fs') && Platform.OS !== 'macos') {
+      failMissingFeature('Workspace text editing is unavailable.');
+      return;
+    }
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
     );
-    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage') && !localStorage) {
+    if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage' || id === 'host:file-storage' || id === 'host:fs') && !localStorage) {
       failMissingFeature('Local storage is unavailable.');
       return;
     }
@@ -567,7 +600,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
           const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
           return () => listener.remove();
-        }, tab.windowId)
+        }, tab.windowId, report)
       : undefined;
     let stopEngine: (() => void) | undefined;
     const dispose = () => {
@@ -586,9 +619,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
     const start = async () => {
       if (disposed) return;
+    let resolveStored = async (id: string) => id;
     const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
       if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
-      const value = await accessReferencedFile(variant, fileId, 0);
+      const value = await accessReferencedFile(variant, await resolveStored(fileId), 0);
       if (value != null && typeof value !== 'string') throw new Error('Invalid native image preview.');
       return value ?? null;
     };
@@ -596,10 +630,18 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceCapability,
       hasServiceOnCapability,
       callActr: callServiceActr,
-      setActiveTopology: streamBridge?.setActiveTopology ? async edges => {
-        if (disposed) throw new Error('The application tab has closed.');
-        await streamBridge.setActiveTopology(tab.id, JSON.stringify(edges));
-      } : undefined,
+      report,
+      setActiveTopology: (tab.windowId && streamBridge?.setActiveTopologyInWindow) || streamBridge?.setActiveTopology
+        ? async edges => {
+          if (disposed) throw new Error('The application tab has closed.');
+          const serialized = JSON.stringify(edges);
+          if (tab.windowId && streamBridge?.setActiveTopologyInWindow) {
+            await streamBridge.setActiveTopologyInWindow(tab.id, tab.windowId, serialized);
+          } else {
+            await streamBridge.setActiveTopology(tab.id, serialized);
+          }
+        }
+        : undefined,
       serviceCallReplyGraceMs: tab.serviceCallUrl ? undefined : nativeServiceCallReplyGraceMs,
       serviceEventSource,
       serviceStreams,
@@ -612,6 +654,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       writeClipboardText: nativeModules?.Clipboard?.setString ?? writeClipboardText,
       setTabTitle: (title) => setTabTitle(tab.id, tab.reloadKey ?? 0, title, nativeModules?.TabTitle),
       localStorage,
+      bindStoredReference: resolve => { resolveStored = resolve; },
+      storedFile: async (method, request) => {
+        if (disposed || !storageBridge || !tab.localStorageDocumentId) throw new Error('File storage is unavailable.');
+        const operation = { save: 'fileSave', get: 'fileGet', remove: 'fileRemove', write: 'writeText', edit: 'editText' } as const;
+        const result = await storageBridge.perform(tab.id, tab.localStorageDocumentId, operation[method],
+          encodeStoredFileRequest(tab.windowId ?? '', request));
+        return JSON.parse(JSON.parse(result));
+      },
       saveFile: nativeSave && ((input: FileExportSaveInput) => {
         if (disposed) throw new Error('The file export session has ended.');
         return nativeSave(JSON.stringify(input));
@@ -793,7 +843,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
               requestId,
               success: response.success,
               payloadBase64: response.payloadBase64,
-              error: response.message,
+              error: response.success ? undefined : serviceFailure(report, response.message ?? 'Service call failed'),
             };
           },
         },
@@ -813,8 +863,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         containerWidth,
         platformOS: Platform.OS,
         ...guestInsetsConfig(safeAreaRef.current),
+        ...guestColorSchemeConfig(colorSchemeRef.current),
       });
-      engine.updateConfig(guestInsetsConfig(safeAreaRef.current));
+      engine.updateConfig({
+        ...guestInsetsConfig(safeAreaRef.current),
+        ...guestColorSchemeConfig(colorSchemeRef.current),
+      });
       update();
       setTimeout(update, 0);
     };
@@ -835,6 +889,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     tab.id,
     tab.windowId,
     tab.legacyActrBridge,
+    tab.appUrl,
+    tab.url,
     tab.serviceCallUrl,
     tab.serviceEventsUrl,
     tab.reloadKey,
@@ -857,6 +913,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 
   const guestHandlesVertical = React.isValidElement<{ handlesVerticalSafeArea?: boolean }>(content)
     && content.props.handlesVerticalSafeArea === true;
+  const guestSurfaceColorScheme = inferGuestSurfaceColorScheme(content) ?? colorScheme;
   const hostInsets = guestHandlesVertical ? { ...safeArea, top: 0, bottom: 0 } : safeArea;
   const body = (
     <ScrollRecoveryProvider
@@ -867,40 +924,42 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       scrollViewComponent={NativeScrollView}
       reportViewState={reportTabViewState}
     >
-      <>
-        <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
-          {content ?? (
-            <NativeView
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: guestLoadingColors(Platform.OS).guest,
-              }}
-            >
-              <NativeActivityIndicator color='#60a5fa' />
-            </NativeView>
-          )}
-        </NativeView>
-        <GuestOverlayLayer insets={safeArea}>
-          {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
-            previewRequests.invalidate(preview.fileId);
-            setPreview(current => current === preview ? null : current);
-          }} /> : null}
-          {voiceNotice && (
-            <NativeView pointerEvents="none" style={{
-              position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
-            }}>
-              <NativeText accessibilityLiveRegion="polite" style={{
-                color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
-                paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+      <GuestColorSchemeContext.Provider value={guestSurfaceColorScheme}>
+        <>
+          <NativeView style={{ flex: 1, ...safeAreaPaddingStyle(hostInsets) }}>
+            {content ?? (
+              <NativeView
+                style={{
+                  flex: 1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: guestLoadingColors(Platform.OS).guest,
+                }}
+              >
+                <NativeActivityIndicator color='#60a5fa' />
+              </NativeView>
+            )}
+          </NativeView>
+          <GuestOverlayLayer insets={safeArea}>
+            {preview ? <AttachmentPreview key={preview.fileId} preview={preview} Markdown={Supramark} copy={setClipboardText} close={() => {
+              previewRequests.invalidate(preview.fileId);
+              setPreview(current => current === preview ? null : current);
+            }} /> : null}
+            {voiceNotice && (
+              <NativeView pointerEvents="none" style={{
+                position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
               }}>
-                {voiceNotice.message}
-              </NativeText>
-            </NativeView>
-          )}
-        </GuestOverlayLayer>
-      </>
+                <NativeText accessibilityLiveRegion="polite" style={{
+                  color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+                  paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+                }}>
+                  {voiceNotice.message}
+                </NativeText>
+              </NativeView>
+            )}
+          </GuestOverlayLayer>
+        </>
+      </GuestColorSchemeContext.Provider>
     </ScrollRecoveryProvider>
   );
   return Supramark && !nativeModules?.Clipboard ? (

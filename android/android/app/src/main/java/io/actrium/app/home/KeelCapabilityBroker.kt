@@ -8,6 +8,7 @@ import org.json.JSONObject
 /** Routes Keel's public v1 modules to native shell facilities. */
 class KeelCapabilityBroker(
     private val authorizer: GuestPermissionController,
+    private val onReportError: (JSONObject) -> Unit,
     private val onTabTitle: (tabId: String, title: String) -> Unit,
     private val fileExporter: FileExporter,
     private val serviceInvoker: ServiceInvoker,
@@ -18,8 +19,18 @@ class KeelCapabilityBroker(
     private val textToSpeech: TextToSpeech,
     private val viewStateReporter: ViewStateReporter,
     private val systemPageHandler: SystemPageHandler,
+    private val topologySelector: TopologySelector,
     private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) : KeelCapabilityHandler {
+
+    /** Applies the Front's `host:tab.setActiveTopology` selection. */
+    fun interface TopologySelector {
+        fun select(
+            request: KeelCapabilityRequest,
+            edges: List<Pair<String, String>>,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+    }
 
     interface SystemPageHandler {
         fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
@@ -196,6 +207,17 @@ class KeelCapabilityBroker(
             }
             return
         }
+        if (request.moduleId == "host:tab" && request.method == "reportError") {
+            try {
+                require(request.payloadJson.length <= 16_384)
+                val address = request.profileJson?.let { JSONObject(it).optString("address") }.orEmpty()
+                onReportError(DiagnosticLog.rendererReport(input.value, address))
+                completion(KeelCapabilityResult.success())
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure("Invalid error report"))
+            }
+            return
+        }
         // Host-internal ScrollRecoveryProvider report, not a guest-callable capability.
         if (request.moduleId == "host:tab" && request.method == "reportViewState") {
             try {
@@ -247,8 +269,8 @@ class KeelCapabilityBroker(
 
     private fun requiredCapability(request: KeelCapabilityRequest): String? = when {
         request.moduleId == "host:service" || request.moduleId.startsWith(SERVICE_PREFIX) -> when (request.method) {
-            "call" -> "service.call"
-            "subscribeEvents", "unsubscribeEvents" -> "service.on"
+            "call" -> "host:service.call"
+            "subscribeEvents", "unsubscribeEvents" -> "host:service.on"
             else -> null
         }
         request.moduleId == "host:service-stream" -> when (request.method) {
@@ -256,9 +278,11 @@ class KeelCapabilityBroker(
                 "${request.moduleId}.${request.method}"
             else -> null
         }
-        request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.write"
+        request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.writeText"
         request.moduleId == "host:tab" && request.method == "setTitle" -> "host:tab.setTitle"
-        request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS ->
+        request.moduleId == "host:tab" && request.method == "setActiveTopology" -> "host:tab.setActiveTopology"
+        (request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS) ||
+            (request.moduleId == "host:file-storage" && request.method in setOf("save", "get", "remove")) ->
             "${request.moduleId}.${request.method}"
         request.moduleId == "host:speech" && request.method in setOf("recognize", "stop") ->
             "${request.moduleId}.${request.method}"
@@ -282,13 +306,17 @@ class KeelCapabilityBroker(
                 onTabTitle(request.tabId, title)
                 completion(KeelCapabilityResult.success())
             }
+            request.moduleId == "host:tab" && request.method == "setActiveTopology" -> {
+                topologySelector.select(request, RealmTabTopology.parseEdges(input), completion)
+            }
             request.moduleId == "host:file-export" && request.method == "save" -> {
                 fileExporter.save(request, input, completion)
             }
             request.moduleId == "host:clipboard" && request.method == "writeText" -> {
                 clipboardWriter.write(request, input.getString("text"), completion)
             }
-            request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS -> {
+            (request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS) ||
+            (request.moduleId == "host:file-storage" && request.method in setOf("save", "get", "remove")) -> {
                 localStorage.perform(request, request.method, input, completion)
             }
             request.moduleId == "host:file-import" && request.method == "pick" -> {

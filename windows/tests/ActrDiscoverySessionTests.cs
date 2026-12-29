@@ -5,6 +5,41 @@ internal static class ActrDiscoverySessionTests
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    public static async Task RefreshesPickerWhenSourceOpensAsync()
+    {
+        var page = Guid.NewGuid();
+        var tab = Guid.NewGuid();
+        var source = new Source();
+        var tabs = new List<ActrDiscoverySourceTab>();
+        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => true, () => tabs, null);
+        var updates = new List<Guid>();
+        Task Publish(string kind, object value)
+        {
+            Equal("realmDiscoveryProgress", kind);
+            var update = JsonSerializer.SerializeToElement(value, Json);
+            if (update.TryGetProperty("topologyChanged", out var binding)) updates.Add(binding.GetGuid());
+            return Task.CompletedTask;
+        }
+        async Task<JsonElement> Send(string method, object payload) => JsonSerializer.SerializeToElement(
+            await session.ReceiveAsync(JsonSerializer.SerializeToElement(new { method, payload }),
+                Publish, CancellationToken.None), Json);
+
+        Equal(0, (await Send("discovery.list", new { tabId = page })).GetArrayLength());
+        tabs.Add(new(tab, "Test Realm", source));
+        await session.SourceAvailableAsync(source.BindingId);
+        Equal(source.BindingId, updates.Single());
+        var list = await Send("discovery.list", new { tabId = page });
+        Equal(tab, list[0].GetProperty("tabId").GetGuid());
+
+        await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 1 });
+        await session.SourceAvailableAsync(Guid.NewGuid());
+        Equal(1, updates.Count);
+        await Send("discovery.list", new { tabId = page });
+        session.StopWatching();
+        await session.SourceAvailableAsync(Guid.NewGuid());
+        Equal(1, updates.Count);
+    }
+
     public static async Task RunAsync()
     {
         var source = new Source();
@@ -12,7 +47,7 @@ internal static class ActrDiscoverySessionTests
         var tab = Guid.NewGuid();
         var open = true;
         var tabs = new List<ActrDiscoverySourceTab> { new(tab, "Test Realm", source) };
-        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs);
+        var session = new ActrDiscoverySession(page, new SynchronizationContext(), () => open, () => tabs, tab);
         var progress = new List<JsonElement>();
         var reconnected = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         var changed = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -30,13 +65,16 @@ internal static class ActrDiscoverySessionTests
                 Publish, CancellationToken.None), Json);
 
         var list = await Send("discovery.list", new { tabId = page });
+        Equal(true, list[0].GetProperty("initialSource").GetBoolean());
         Equal(tab, list[0].GetProperty("tabId").GetGuid());
         Equal(source.BindingId, list[0].GetProperty("bindingId").GetGuid());
         Equal("discovery_service_changed", ErrorCode(await Send("discovery.list", new { tabId = Guid.NewGuid() })));
 
         var graph = await Send("discovery.graph", new { tabId = page, sourceTabId = tab, sourceBindingId = source.BindingId, requestId = 41 });
         Equal("Sample", graph.GetProperty("app").GetProperty("displayName").GetString());
+        Equal("sample-template", graph.GetProperty("app").GetProperty("applicationTemplateId").GetString());
         Equal("9007199254740993", graph.GetProperty("app").GetProperty("profileSequence").GetString());
+        Equal("Chat", graph.GetProperty("packages")[0].GetProperty("displayName").GetString());
         Equal("front", graph.GetProperty("connection").GetProperty("frontId").GetString());
         Equal("rpc", graph.GetProperty("connection").GetProperty("kind").GetString());
         Equal("worker", graph.GetProperty("packages")[1].GetProperty("dependencies")[0].GetProperty("targetPackage").GetString());
@@ -143,12 +181,12 @@ internal static class ActrDiscoverySessionTests
         {
             ActrDiscoveryPackage[] packages =
             [
-                new("front", "front-type", [new("main", "service")]),
+                new("front", "front-type", [new("main", "service")], "Chat"),
                 new("service", "service-type", [new("search", "worker")]),
                 new("worker", "worker-type", []),
             ];
             var snapshot = new ActrDiscoverySnapshot(RealmName, "front", "service", packages, [],
-                App: new ActrDiscoveryApp("Sample", "example.test", "9007199254740993", null));
+                App: new ActrDiscoveryApp("Sample", "example.test", "9007199254740993", null, "sample-template"));
             await publish(new { kind = "profile", snapshot });
             return snapshot with
             {

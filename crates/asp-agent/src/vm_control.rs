@@ -96,6 +96,11 @@ pub trait VmControl: Send + Sync {
         false
     }
 
+    /// The measured host checks direct approvals itself before launch.
+    fn accepts_direct_deployments(&self) -> bool {
+        false
+    }
+
     /// Stage a delivery for local verification, or clear the staged delivery.
     fn stage_authorizations(
         &self,

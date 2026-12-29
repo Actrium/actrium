@@ -223,6 +223,7 @@ Workload。清单和依赖示例见
 | `publisher` | 发布及命名 Actr 类型的 publisher 标识（规范化 DNS 域名）。 |
 | `name` | 该 publisher 下的 Actr 类型名称。 |
 | `version` | 此 release 的语义版本。 |
+| `display-name` | 可选的人类可读显示名称（1–128 字符，首尾无空白、无控制字符），不是标识符，不参与类型或路由绑定。 |
 
 三者共同形成 Actr 类型，唯一的规范文本形式为（`program` 即 `name` 字段）：
 
@@ -279,16 +280,16 @@ Wasmtime 默认每消耗 1,000,000 fuel 让出执行权。Host 可配置
 | `profile` | Actr Host 所实现的带版本运行 Profile。 |
 | `api` | Package 可接受的 Actr Host API 版本范围。 |
 
-它还可以包含：
+以 `keel.guest/1` 为例，以下声明要求服务调用、事件订阅和界面渲染，并将本地存储列为可选能力。
 
 ```toml
 required-capabilities = [
-  "actr.call",
-  "actr.tell",
+  "host:service.call",
+  "host:service.on",
   "ui.render",
 ]
 optional-capabilities = [
-  "actr.storage",
+  "host:local-storage",
 ]
 ```
 
@@ -509,7 +510,7 @@ entry = "workload/guest.js"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actr.call", "actr.tell", "ui.render"]
+required-capabilities = ["host:service.call", "host:service.on", "ui.render"]
 
 [workload.keel]
 runtime = "js"
@@ -700,11 +701,11 @@ contract = "contracts/notes.json"
 profile = "actr.host/1"
 api = "^1.0.0"
 required-capabilities = [
-  "actr.call",
-  "actr.tell",
+  "host:service.call",
+  "host:service.on",
   "ui.render",
 ]
-optional-capabilities = ["actr.storage"]
+optional-capabilities = ["host:local-storage"]
 
 [dependencies.sync]
 actr = "acme.com/notes-sync"

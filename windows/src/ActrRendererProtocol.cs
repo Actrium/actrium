@@ -25,14 +25,32 @@ internal static class ActrRendererProtocol
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static async Task WriteAsync<T>(Stream stream, T message, CancellationToken cancellation = default)
+    public static Task WriteAsync<T>(Stream stream, T message, CancellationToken cancellation = default) =>
+        WriteFrameAsync(stream, Encode(message), cancellation);
+
+    internal static byte[] Encode<T>(T message)
     {
         var data = JsonSerializer.SerializeToUtf8Bytes(message, Json);
         ValidateLength(data.Length, MaximumMessageBytes);
+        return data;
+    }
+
+    internal static async Task WriteFrameAsync(Stream stream, byte[] data, CancellationToken cancellation,
+        Action? resetWriteDeadline = null)
+    {
         var length = new byte[sizeof(int)];
         BinaryPrimitives.WriteInt32LittleEndian(length, data.Length);
+        resetWriteDeadline?.Invoke();
         await stream.WriteAsync(length, cancellation).ConfigureAwait(false);
-        await stream.WriteAsync(data, cancellation).ConfigureAwait(false);
+        // A large frame may take longer than one stall interval while still making progress.
+        const int chunkSize = 64 * 1024;
+        for (var offset = 0; offset < data.Length; offset += chunkSize)
+        {
+            resetWriteDeadline?.Invoke();
+            var chunk = data.AsMemory(offset, Math.Min(chunkSize, data.Length - offset));
+            await stream.WriteAsync(chunk, cancellation).ConfigureAwait(false);
+        }
+        resetWriteDeadline?.Invoke();
         await stream.FlushAsync(cancellation).ConfigureAwait(false);
     }
 

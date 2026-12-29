@@ -14,6 +14,7 @@ pub struct DummyContext {
     self_id: ActrId,
     caller_id: Option<ActrId>,
     request_id: String,
+    measured: Option<([u8; 32], u64)>,
 }
 
 impl DummyContext {
@@ -22,6 +23,7 @@ impl DummyContext {
         Self {
             self_id,
             caller_id: None,
+            measured: None,
             request_id: uuid::Uuid::new_v4().to_string(),
         }
     }
@@ -35,6 +37,12 @@ impl DummyContext {
     /// Set the authenticated caller observed by a workload dispatcher.
     pub fn with_caller_id(mut self, caller_id: ActrId) -> Self {
         self.caller_id = Some(caller_id);
+        self
+    }
+
+    /// Supply a host-authenticated channel and expiration for Guest tests.
+    pub fn with_measured_rpc_scope(mut self, scope: [u8; 32], until_ms: u64) -> Self {
+        self.measured = Some((scope, until_ms));
         self
     }
 
@@ -52,6 +60,10 @@ impl Context for DummyContext {
 
     fn caller_id(&self) -> Option<&ActrId> {
         self.caller_id.as_ref()
+    }
+
+    fn measured_rpc_scope(&self) -> Option<([u8; 32], u64)> {
+        self.measured
     }
 
     fn request_id(&self) -> &str {

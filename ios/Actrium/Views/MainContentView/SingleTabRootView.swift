@@ -27,57 +27,98 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
     var safeAreaInsets: RuntimeSafeAreaInsets = .zero
 
+    /// Always resolve the latest tab snapshot from `viewModel.tabs` when the
+    /// tab lives in the browser list, falling back to the passed-in value for
+    /// standalone system tabs (`systemTabs`). This prevents a parent
+    /// `GeometryReader` closure from pinning a stale `Tab` copy after an
+    /// in-place Realm Front replacement.
+    private var resolvedTab: Tab {
+        viewModel.tabs.first(where: { $0.id == tab.id }) ?? tab
+    }
+
     var body: some View {
+        let activeTab = resolvedTab
         Group {
-            if tab.isWebPage {
+            if activeTab.isWebPage {
                 // Ordinary http/https pages render in WKWebView. The identity is
                 // fixed per tab id so URL/title updates never recreate the view;
                 // it also stays clear of the RN pool's fingerprint space.
                 WebTabRepresentable(
-                    tab: tab,
+                    tab: activeTab,
                     viewModel: viewModel,
                     historyVM: historyVM,
                     containerSize: containerSize
                 )
                 .id(SingleTabRootIdentity(
-                    tabId: tab.id,
+                    tabId: activeTab.id,
                     windowId: viewModel.windowId,
-                    runtimeFingerprint: "web.\(tab.id.uuidString)",
+                    runtimeFingerprint: "web.\(activeTab.id.uuidString)",
                     rebuildGeneration: 0,
                     contentVariant: "web"
                 ))
             } else {
-                let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
-                SingleTabRootRepresentable(
-                    tab: tab,
-                    viewModel: viewModel,
-                    historyVM: historyVM,
-                    containerSize: containerSize,
-                    safeAreaInsets: safeAreaInsets
-                )
-                .id(SingleTabRootIdentity(
-                    tabId: tab.id,
+                let fingerprint = RuntimeInstancePool.canonicalFingerprint(activeTab.runtimeFingerprint)
+                let identity = SingleTabRootIdentity(
+                    tabId: activeTab.id,
                     windowId: viewModel.windowId,
                     runtimeFingerprint: fingerprint,
                     rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint),
-                    contentVariant: tab.systemTabType?.rawValue ?? "guest"
-                ))
+                    contentVariant: activeTab.systemTabType?.rawValue ?? "guest"
+                )
+                SingleTabRootRepresentable(
+                    tab: activeTab,
+                    viewModel: viewModel,
+                    historyVM: historyVM,
+                    containerSize: containerSize,
+                    safeAreaInsets: safeAreaInsets,
+                    identity: identity
+                )
             }
         }
         // The cached React root outlives this SwiftUI view. Push the native
         // foreground transition so a running Guest speech session stops when
-        // the user switches tabs or leaves fullscreen.
+        // the user switches tabs or leaves fullscreen. Skip the disappear
+        // notification when this view was torn down solely because the tab
+        // swapped to a new runtime fingerprint in place.
         .onAppear { updateForeground(true) }
-        .onDisappear { updateForeground(false) }
+        .onDisappear {
+            if resolvedTab.runtimeFingerprint == tab.runtimeFingerprint {
+                updateForeground(false)
+            }
+        }
     }
 
     private func updateForeground(_ isForeground: Bool) {
-        guard !tab.isWebPage else { return }
+        let activeTab = resolvedTab
+        guard !activeTab.isWebPage else { return }
         ActriumReactNativeHost.shared.updateTabForeground(
-            tabId: tab.id,
+            tabId: activeTab.id,
             windowId: viewModel.windowId,
             isForeground: isForeground
         )
+    }
+}
+
+private final class SingleTabContainerView: UIView {
+    private var lastLayoutSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let sizeChanged = lastLayoutSize != bounds.size
+        lastLayoutSize = bounds.size
+        for subview in subviews {
+            if subview.frame != bounds {
+                subview.frame = bounds
+            }
+            #if canImport(React)
+            if sizeChanged,
+               let rootView = subview as? RCTRootView,
+               let uiManager = (rootView.bridge as RCTBridge?)?.uiManager {
+                uiManager.setSize(bounds.size, for: rootView)
+            }
+            #endif
+        }
     }
 }
 
@@ -87,68 +128,136 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
     var safeAreaInsets: RuntimeSafeAreaInsets = .zero
+    let identity: SingleTabRootIdentity
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(tab: tab, viewModel: viewModel, safeAreaInsets: safeAreaInsets)
+        Coordinator(
+            tab: tab,
+            viewModel: viewModel,
+            safeAreaInsets: safeAreaInsets,
+            identity: identity
+        )
     }
 
     func makeUIView(context: Context) -> UIView {
         #if canImport(React)
+        let container = SingleTabContainerView()
+        container.backgroundColor = .clear
+        container.clipsToBounds = true
+        if containerSize.width > 0 && containerSize.height > 0 {
+            container.frame = CGRect(origin: .zero, size: containerSize)
+        }
+        mountRootView(in: container, coordinator: context.coordinator)
+        return container
+        #else
+        return UIView()
+        #endif
+    }
+
+    #if canImport(React)
+    private func mountRootView(in container: UIView, coordinator: Coordinator) {
         logger.notice("[SingleTabRootView] Getting RootView for Tab: \(tab.title) (\(tab.id.uuidString.prefix(8)))")
 
-        let properties = makeProperties(includeScrollOffsets: true)
+        let existingView = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: tab.id,
+            windowId: viewModel.windowId
+        )
+        let initialProperties = makeProperties(includeScrollOffsets: true)
         let rootView = ActriumReactNativeHost.shared.viewForTab(
             tabId: tab.id,
             windowId: viewModel.windowId,
             fingerprint: tab.runtimeFingerprint,
-            initialProperties: properties
+            initialProperties: initialProperties
         )
+        let reusedCachedRoot = (existingView != nil && existingView === rootView)
 
-        if let rctRootView = rootView as? RCTRootView {
-            context.coordinator.rootView = rctRootView
+        for subview in container.subviews where subview !== rootView {
+            subview.removeFromSuperview()
         }
 
         rootView.translatesAutoresizingMaskIntoConstraints = true
         rootView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         rootView.backgroundColor = .clear
 
-        if containerSize.width > 0 && containerSize.height > 0 {
-            rootView.frame = CGRect(origin: .zero, size: containerSize)
-            rootView.bounds = CGRect(origin: .zero, size: containerSize)
+        let targetSize = containerSize.width > 0 && containerSize.height > 0 ? containerSize : container.bounds.size
+        if targetSize.width > 0 && targetSize.height > 0 {
+            let frame = CGRect(origin: .zero, size: targetSize)
+            rootView.frame = frame
+            rootView.bounds = frame
         }
 
-        return rootView
-        #else
-        return UIView()
-        #endif
+        if rootView.superview !== container {
+            rootView.removeFromSuperview()
+            container.addSubview(rootView)
+        }
+
+        if let rctRootView = rootView as? RCTRootView {
+            coordinator.rootView = rctRootView
+            if reusedCachedRoot {
+                // `RuntimeInstance.loadContent` returns an existing cached root view
+                // without applying `initialProperties`. Push fresh props when remounting
+                // a cached root so tab re-entry and same-fingerprint content swaps pick up
+                // data and reloadNonce updates made while the tab was off screen.
+                rctRootView.appProperties = makeProperties(includeScrollOffsets: false)
+            }
+            rctRootView.sizeFlexibility = .none
+            if targetSize.width > 0 && targetSize.height > 0 {
+                setupRootViewOnce(rctRootView, frame: CGRect(origin: .zero, size: targetSize))
+                if let uiManager = (rctRootView.bridge as RCTBridge?)?.uiManager {
+                    uiManager.setSize(targetSize, for: rctRootView)
+                }
+            }
+        }
+        container.setNeedsLayout()
+        coordinator.lastIdentity = identity
+        coordinator.lastLeftPanelVisible = viewModel.isLeftPanelVisible(for: tab.id)
+        coordinator.lastReloadKey = tab.reloadNonce
+        coordinator.lastCapabilityRevision = tab.capabilityRevision
+        coordinator.lastSafeAreaInsets = safeAreaInsets
+        coordinator.lastGuestContentKey = Self.guestContentKey(for: tab)
+        if targetSize.width > 0 && targetSize.height > 0 {
+            coordinator.lastUpdatedSize = targetSize
+            coordinator.lastPropsSize = targetSize
+        }
     }
+    #endif
 
     func updateUIView(_ uiView: UIView, context: Context) {
         #if canImport(React)
-        guard let rootView = uiView as? RCTRootView else { return }
+        let coordinator = context.coordinator
+        if coordinator.lastIdentity != identity
+            || coordinator.rootView == nil
+            || coordinator.rootView?.superview !== uiView {
+            mountRootView(in: uiView, coordinator: coordinator)
+            return
+        }
+
+        guard let rootView = coordinator.rootView else { return }
         guard containerSize.width > 0 && containerSize.height > 0 else { return }
 
-        let coordinator = context.coordinator
         let newFrame = CGRect(origin: .zero, size: containerSize)
 
         // Inspection isLeftPanelVisible Change (update immediately, no waiting) debounce)
         let currentIsLeftPanelVisible = viewModel.isLeftPanelVisible(for: tab.id)
+        let currentGuestContentKey = Self.guestContentKey(for: tab)
         let sizeChanged = coordinator.lastUpdatedSize != containerSize
         let reloadKeyChanged = coordinator.lastReloadKey != tab.reloadNonce
         let capabilityRevisionChanged = coordinator.lastCapabilityRevision != tab.capabilityRevision
         let leftPanelChanged = coordinator.lastLeftPanelVisible != currentIsLeftPanelVisible
         let safeAreaInsetsChanged = coordinator.lastSafeAreaInsets != safeAreaInsets
+        let guestContentChanged = coordinator.lastGuestContentKey != currentGuestContentKey
 
         // 🛑 Guard: Skip if there is no change in key attributes — Prevention SwiftUI ↔ RN Feedback cycle
-        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !safeAreaInsetsChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
+        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !safeAreaInsetsChanged && !guestContentChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
             return
         }
 
-        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged || safeAreaInsetsChanged {
+        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged || safeAreaInsetsChanged || guestContentChanged {
             coordinator.lastLeftPanelVisible = currentIsLeftPanelVisible
             coordinator.lastReloadKey = tab.reloadNonce
             coordinator.lastCapabilityRevision = tab.capabilityRevision
             coordinator.lastSafeAreaInsets = safeAreaInsets
+            coordinator.lastGuestContentKey = currentGuestContentKey
             rootView.appProperties = self.makeProperties()
             logger.debug("[SingleTabRootView] Key attribute change, update immediately props (tab: \(tab.title))")
         }
@@ -198,21 +307,17 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
     private func setupRootViewOnce(_ rootView: RCTRootView, frame: CGRect) {
         // Settings masksToBounds Prevention RN Spill
         rootView.clipsToBounds = true
+        rootView.sizeFlexibility = .none
 
         rootView.frame = frame
         rootView.bounds = frame
 
-        // Settings contentView Constraints
+        // Keep contentView tracking rootView bounds without duplicating Auto Layout constraints
         let contentView = rootView.contentView
-        contentView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.translatesAutoresizingMaskIntoConstraints = true
+        contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.frame = rootView.bounds
         contentView.clipsToBounds = true
-
-        NSLayoutConstraint.activate([
-            contentView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            contentView.topAnchor.constraint(equalTo: rootView.topAnchor),
-            contentView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
-        ])
     }
 
     private func makeProperties(includeScrollOffsets: Bool = false) -> [String: Any] {
@@ -383,6 +488,10 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         return props
     }
 
+    private static func guestContentKey(for tab: Tab) -> String {
+        "\(tab.guestExtractedPath ?? "")|\(tab.guestEntry ?? "")|\(tab.unifiedScript != nil)|\(tab.guestScript != nil)|\(tab.leftPanelScript != nil)"
+    }
+
     private func runtimeDimension(_ value: CGFloat) -> Int32 {
         Int32(clamping: Int(value.rounded()))
     }
@@ -402,6 +511,8 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         var lastReloadKey: Int = 0             // Track Load State
         var lastCapabilityRevision: Int         // Track session grant snapshot updates
         var lastSafeAreaInsets: RuntimeSafeAreaInsets
+        var lastGuestContentKey: String        // Track restored Realm guest script arrival
+        var lastIdentity: SingleTabRootIdentity // Track in-place runtime/content swaps
         var lastPropsSize: CGSize = .zero      // Track Last Sync props Size
         var pendingSize: CGSize?
         var throttleWorkItem: DispatchWorkItem?
@@ -412,11 +523,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         // Drag the end of the decision delay:20ms No change is considered to be the end of drag
         static let dragEndDelay: CFAbsoluteTime = 0.020
 
-        init(tab: Tab, viewModel: BrowserViewModel, safeAreaInsets: RuntimeSafeAreaInsets = .zero) {
+        init(
+            tab: Tab,
+            viewModel: BrowserViewModel,
+            safeAreaInsets: RuntimeSafeAreaInsets = .zero,
+            identity: SingleTabRootIdentity
+        ) {
             self.tab = tab
             self.viewModel = viewModel
             self.lastCapabilityRevision = tab.capabilityRevision
             self.lastSafeAreaInsets = safeAreaInsets
+            self.lastGuestContentKey = SingleTabRootRepresentable.guestContentKey(for: tab)
+            self.lastIdentity = identity
         }
 
         deinit {

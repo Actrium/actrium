@@ -8,14 +8,18 @@ internal static class BrowserActrErrorPolicy
     private static readonly IReadOnlyDictionary<string, ActrErrorCopy> Copy = LoadCopy();
 
     public static string KnownCode(string? code, string fallback = ActrOpenFailure.Unknown) =>
-        code is not null && Copy.ContainsKey(code) ? code : fallback;
+        code is not null && (Copy.ContainsKey(code) || DiagnosticLog.IsTabId(code)) ? code : fallback;
 
-    public static string Title(string code) => Copy[KnownCode(code)].Title;
+    public static string Title(string code) => GetCopy(code).Title;
+
+    private static ActrErrorCopy GetCopy(string code) => DiagnosticLog.IsTabId(code)
+        ? new ActrErrorCopy("App temporarily unavailable", "Please try again later.")
+        : Copy[KnownCode(code)];
 
     public static string BuildErrorDocument(string code)
     {
         code = KnownCode(code);
-        var copy = Copy[code];
+        var copy = GetCopy(code);
         return BrowserNavigationErrorPolicy.BuildDocument(
             copy.Title, copy.Message, $"<p><code>{WebUtility.HtmlEncode(code)}</code></p>");
     }

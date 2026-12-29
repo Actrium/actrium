@@ -164,12 +164,12 @@ impl OciWorkload {
                 .all(|capability| config.allowed_capabilities.contains(capability)),
             "OCI deployment does not grant all required capabilities"
         );
-        ensure!(
-            !capabilities
-                .iter()
-                .any(|capability| capability == actr_pack::oci::GPU_CUDA),
-            "gpu.cuda requires the confidential accelerator runtime"
-        );
+        // A capability requests a device, not a hardware assurance claim.
+        // The confidential path is independently authorized; an ordinary VM
+        // needs an explicit operator grant for this exact verified archive.
+        if capabilities.iter().any(|c| c == actr_pack::oci::GPU_CUDA) {
+            actr_config::standard_cuda::authorize_vm(&package_digest)?;
+        }
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
         let privacy = package.privacy_contract()?;
         let resolved = actr_pack::deployment::resolve(
@@ -285,16 +285,26 @@ impl OciWorkload {
                 return Err(ActrError::TimedOut);
             }
         };
-        self.invoke(
-            wire::InvocationKind::Start,
-            invocation,
-            Some(ctx),
-            None,
-            None,
-            deadline,
-        )
-        .await
-        .map(drop)
+        if let Err(error) = self
+            .invoke(
+                wire::InvocationKind::Start,
+                invocation,
+                Some(ctx),
+                None,
+                None,
+                deadline,
+            )
+            .await
+        {
+            // A failed Start never hands a running node to the caller. Join any
+            // pending supervisor cleanup before the executor drops the workload.
+            self.admission.failed(GuestFailure::Disconnected);
+            if let Err(cleanup) = self.stop_container().await {
+                tracing::warn!(%cleanup, "OCI startup cleanup requires reconciliation");
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) async fn on_ready(
@@ -414,6 +424,10 @@ impl OciWorkload {
 
     pub(crate) async fn shutdown(&mut self) -> ActrResult<()> {
         self.admission.status.send_replace(Status::Stopping);
+        self.stop_container().await
+    }
+
+    async fn stop_container(&mut self) -> ActrResult<()> {
         if let Some(cleanup) = self.cleanup.take() {
             cleanup
                 .await
@@ -463,6 +477,8 @@ impl OciWorkload {
             kind: kind as i32,
             envelope,
             observation,
+            measured_channel: Vec::new(),
+            measured_until_ms: 0,
         };
         let sequence = session.next();
         let frame = session.frame(sequence, wire::Body::Invoke(wire_invocation));
@@ -626,7 +642,7 @@ impl OciWorkload {
                     self.admission.failed(failure);
                     session.disconnect.cancel();
                     session.reader.abort();
-                    self.cleanup = Some(tokio::spawn(async move {
+                    self.cleanup = Some(crate::observability::spawn_otel_scoped(async move {
                         session.container.stop().await.map_err(|error| {
                             tracing::warn!(%error, "failed to stop OCI workload");
                             unavailable(error.to_string())
@@ -731,6 +747,7 @@ impl Session {
                 minor: wire::MINOR,
                 actr: Some(actr),
                 capabilities: capabilities.clone(),
+                max_inflight: 0,
             };
             let frame = wire::Frame {
                 session: token.clone(),
@@ -789,13 +806,17 @@ impl Session {
             stream_permissions,
             disconnect.clone(),
         ));
-        let write_task = tokio::spawn(write_frames(write, outgoing, disconnect.clone()));
+        let write_task = crate::observability::spawn_otel_scoped(write_frames(
+            write,
+            outgoing,
+            disconnect.clone(),
+        ));
         let callback_port = Arc::clone(&streams);
         let https_streams = Arc::new(HttpsStreams::new(disconnect.clone()));
         let reader_disconnect = disconnect.clone();
         let (send, incoming) = mpsc::channel(8);
         let session_token = token.clone();
-        let reader = tokio::spawn(async move {
+        let reader = crate::observability::spawn_otel_scoped(async move {
             let failure = loop {
                 tokio::select! {
                     biased;

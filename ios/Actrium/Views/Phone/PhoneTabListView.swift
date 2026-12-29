@@ -1,5 +1,4 @@
 import SwiftUI
-import Kingfisher
 import ActriumCore
 
 /// Safari-style tab switcher — the "edit view" of the shell.
@@ -9,6 +8,7 @@ import ActriumCore
 /// underneath), and a bottom row of new-tab, an Active/Bookmarks segment and a
 /// done button.
 struct PhoneTabListView: View {
+    @State private var exportLogs = false
     enum Segment: Hashable {
         /// The open pages grid.
         case recentlyVisited
@@ -91,8 +91,12 @@ struct PhoneTabListView: View {
         // The grid fills the full screen so cards scroll underneath the
         // floating Liquid Glass top and bottom controls like iOS Safari.
         activeGrid
+            .modifier(ErrorReportExporter(requested: $exportLogs))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ActriumTheme.workspaceBackground.ignoresSafeArea())
+            .onAppear {
+                viewModel.refreshBookmarks()
+            }
             .onChange(of: viewModel.tabGroups.map(\.id)) { _, groupIds in
                 if let selectedGroupId, !groupIds.contains(selectedGroupId) {
                     self.selectedGroupId = nil
@@ -151,11 +155,12 @@ struct PhoneTabListView: View {
                         Button {
                             bookmarkAllTabs()
                         } label: {
-                            Label("Bookmark All Tabs", systemImage: "star")
+                            Label("Add All Tabs to Favorites", systemImage: "star")
                         }
 
                         Divider()
 
+                        Button("Export Logs") { exportLogs = true }
                         Button {
                             openSystemSettings()
                         } label: {
@@ -718,6 +723,10 @@ struct PhoneTabCardView: View {
                         Image(uiImage: snapshot)
                             .resizable()
                             .scaledToFill()
+                    } else if tab.isPhoneStartPage {
+                        PhoneStartPageCardPreview(
+                            bookmarks: Array(viewModel.bookmarks.prefix(24))
+                        )
                     } else {
                         ActriumTheme.tabContentBackground
                     }
@@ -759,9 +768,15 @@ struct PhoneTabCardView: View {
                 if tab.status == .dead {
                     Image("service_stop")
                 } else if let icon = tab.icon, let url = URL(string: icon) {
-                    KFImage(url)
-                        .resizable()
-                        .scaledToFit()
+                    CachedAsyncImage(url: url) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color(hslString: tab.backgroundColor))
+                            .overlay(
+                                Image(systemName: "globe")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            )
+                    }
                 } else {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(Color(hslString: tab.backgroundColor))
@@ -796,11 +811,17 @@ private struct BookmarkRow: View {
             HStack(spacing: 12) {
                 ZStack(alignment: .topTrailing) {
                     if let icon = bookmark.favicon, let url = URL(string: icon) {
-                        KFImage(url)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 32, height: 32)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        CachedAsyncImage(url: url) {
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(ActriumTheme.tabContentBackground)
+                                .overlay(
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(ActriumTheme.secondaryLabel)
+                                )
+                        }
+                        .frame(width: 32, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                     } else {
                         RoundedRectangle(cornerRadius: 7)
                             .fill(ActriumTheme.tabContentBackground)
@@ -834,6 +855,37 @@ private struct BookmarkRow: View {
         .buttonStyle(.plain)
     }
 }
+
+/// Scaled-down preview of the phone start page for New Tab cards in the
+/// tab switcher. `PhoneStartPageView` is pure SwiftUI (no WKWebView or RN
+/// root view), so `captureTabSnapshot` has no UIKit surface to snapshot.
+private struct PhoneStartPageCardPreview: View {
+    let bookmarks: [AppleBrowserBookmarkItem]
+
+    private static let virtualWidth: CGFloat = 390
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let height = max(geometry.size.height, 1)
+            let scale = width / Self.virtualWidth
+            let virtualHeight = height / max(scale, 0.01)
+
+            PhoneStartPageView(
+                bookmarks: bookmarks,
+                historyItems: [],
+                onOpen: { _ in }
+            )
+            .padding(.top, 12)
+            .frame(width: Self.virtualWidth, height: virtualHeight, alignment: .top)
+            .background(ActriumTheme.workspaceBackground)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+}
+
 struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
@@ -853,12 +905,11 @@ struct PhoneBrowserView: View {
 
     private var pageSafeAreaInsets: RuntimeSafeAreaInsets {
         let windowInsets = UIApplication.shared.keyWindowSafeAreaInsets
-        let toolbarInset = ActriumTheme.Metrics.iosControlHeight
-            + ActriumTheme.Metrics.iosControlBottomPadding
+        let toolbarInset = ActriumTheme.Metrics.iosTopToolbarInset
         return RuntimeSafeAreaInsets(
-            top: windowInsets.top,
+            top: windowInsets.top + toolbarInset,
             right: windowInsets.right,
-            bottom: windowInsets.bottom + toolbarInset,
+            bottom: windowInsets.bottom,
             left: windowInsets.left
         )
     }

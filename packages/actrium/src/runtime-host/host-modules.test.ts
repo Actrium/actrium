@@ -12,6 +12,7 @@ import { NativeServiceStreams } from './service-streams';
 const input = { route: 'echo.EchoService.Echo', payloadBase64: 'AAEC' };
 
 function createTestHostModules(options?: {
+  report?: Parameters<typeof createHostModules>[0]['report'];
   callActr?: ActrCall;
   serviceCallReplyGraceMs?: number;
   hasServiceCapability?: boolean;
@@ -27,11 +28,14 @@ function createTestHostModules(options?: {
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (id: string, reference?: boolean) => Promise<void>;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
+  readFile?: Parameters<typeof createHostModules>[0]['readFile'];
+  storedFile?: Parameters<typeof createHostModules>[0]['storedFile'];
   saveFile?: HostModules['host:file-export']['save'];
   recognizeSpeech?: Parameters<typeof createHostModules>[0]['recognizeSpeech'];
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
   return createHostModules({
+    report: options?.report,
     hasServiceCapability: options?.hasServiceCapability ?? true,
     hasServiceOnCapability: options?.hasServiceOnCapability ?? true,
     callActr: options?.callActr ?? (async () => ({ success: true, payloadBase64: 'AAEC' })),
@@ -47,6 +51,8 @@ function createTestHostModules(options?: {
     openFilePreview: options?.openFilePreview,
     releaseCachedFile: options?.releaseCachedFile,
     pickFiles: options?.pickFiles,
+    readFile: options?.readFile,
+    storedFile: options?.storedFile,
     saveFile: options?.saveFile,
     recognizeSpeech: options?.recognizeSpeech,
     onVoiceUnavailable: options?.onVoiceUnavailable,
@@ -330,7 +336,7 @@ describe('host:service implementation', () => {
     );
   });
 
-  test('rejects service.on without the service.on capability', () => {
+  test('rejects host:service.on without the host:service.on capability', () => {
     const hostModules = createTestHostModules({
       hasServiceOnCapability: false,
       serviceEventSource: createTestServiceEventSource(['notes.v1.changed'])
@@ -338,11 +344,11 @@ describe('host:service implementation', () => {
     });
 
     expect(() => hostModules['host:service'].on(() => {})).toThrow(
-      'service.on capability'
+      'host:service.on capability'
     );
   });
 
-  test('rejects service.on when no event source is available', () => {
+  test('rejects host:service.on when no event source is available', () => {
     const hostModules = createTestHostModules({
       serviceEventSource: undefined,
     });
@@ -379,7 +385,7 @@ describe('host:service implementation', () => {
     expect(received).toHaveLength(1);
   });
 
-  test('unsubscribes the transport when service.on is revoked', async () => {
+  test('unsubscribes the transport when host:service.on is revoked', async () => {
     let subscriptions = 0;
     let revoke!: () => void;
     const hostModules = createTestHostModules({
@@ -437,7 +443,7 @@ describe('host:service implementation', () => {
     expect(transportSubscriptions).toBe(0);
   });
 
-  test('unsubscribes when service.on authorization is rejected', async () => {
+  test('unsubscribes when host:service.on authorization is rejected', async () => {
     const { source, emit, subscriberCount } = createTestServiceEventSource([
       'notes.v1.changed',
     ]);
@@ -461,7 +467,7 @@ describe('host:service implementation', () => {
     expect(received).toEqual([]);
   });
 
-  test('cancelling pending service.on authorization never opens the transport', async () => {
+  test('cancelling pending host:service.on authorization never opens the transport', async () => {
     const { source, subscriberCount } = createTestServiceEventSource([
       'notes.v1.changed',
     ]);
@@ -644,7 +650,7 @@ describe('host:clipboard implementation', () => {
     let called = false;
     const hostModules = createTestHostModules({
       authorizeCapability: async () => {
-        throw new Error('permission_required: host:clipboard.write');
+        throw new Error('permission_required: host:clipboard.writeText');
       },
       writeClipboardText: async () => {
         called = true;
@@ -945,4 +951,191 @@ test('preview titles use native picker metadata and expire with the reference', 
   await modules.release({ fileId, reference: true });
   await modules.openPreview({ fileId, reference: true });
   expect(names).toEqual(['draft.PDF', undefined]);
+});
+
+test('private files reuse the native reference for preview and export without a picker grant', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const grants: string[] = [];
+  const writes: string[] = [];
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { grants.push(capability); },
+    storedFile: async (_, request) => {
+      const { action } = request as { action: string };
+      if (action === 'open') return 'preview';
+      return { fileId, name: 'note.txt', type: 'text/plain', size: 2 };
+    },
+    openFilePreview: async (id, reference, name) => {
+      expect([id, reference, name]).toEqual(['preview', true, 'note.txt']);
+    },
+    saveFile: async input => {
+      writes.push(input.action === 'reference' ? input.fileId : input.action);
+      return { saved: input.action === 'reference' };
+    },
+  });
+  await modules['host:file-storage'].get({ fileId });
+  await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(await modules['host:file-export'].save({ action: 'reference', fileId })).toEqual({ saved: true });
+  expect(writes).toEqual(['preview']);
+  expect(grants).not.toContain('host:file-import.pick');
+  expect(grants).toContain('host:file-export.save');
+});
+
+test('the Guest can reopen, preview, export and delete a streamed file after rebinding', async () => {
+  const { createFileStorage } = await import('../../../keel/src/sdk/file-storage');
+  const { createFileSaver } = await import('../../../keel/src/sdk/file-export');
+  const fileId = 'a1111111-aaaa-4bbb-8ccc-000000000001';
+  const chunks = new Map<number, string>();
+  const exports: string[] = [];
+  let exists = false;
+  let previewed = false;
+  function bind() {
+    const host = createTestHostModules({
+      storedFile: async (_, input) => {
+        const r = input as { action: string; offset: number; base64: string };
+        if (r.action === 'write') { chunks.set(r.offset, r.base64); return null; }
+        if (r.action === 'finish') exists = true;
+        if (!exists) throw new Error('File unavailable');
+        if (r.action === 'open') return 'native-preview';
+        if (r.action === 'remove') { exists = false; return null; }
+        return { fileId, size: 3, name: 'a.txt', type: 'text/plain' };
+      },
+      readFile: async ({ fileId, offset }) => {
+        expect(fileId).toBe('native-preview');
+        return chunks.get(offset)!;
+      },
+      openFilePreview: async id => { previewed = id === 'native-preview'; },
+      saveFile: async r => {
+        if (r.action === 'reference') exports.push(r.fileId);
+        return { saved: r.action === 'reference' };
+      },
+    });
+    const dispatch = createHostModuleDispatch(contract, host);
+    const files = dispatch['host:file-storage'];
+    const access = dispatch['host:file-import'];
+    const storage = createFileStorage({
+      save: async input => await files.save(input) as Awaited<ReturnType<typeof host['host:file-storage']['save']>>,
+      get: async input => await files.get(input) as Awaited<ReturnType<typeof host['host:file-storage']['get']>>,
+      remove: async input => { await files.remove(input); },
+    }, {
+      read: async input => await access.read(input) as string,
+      openPreview: async input => { await access.openPreview(input); },
+      release: async input => { await access.release(input); },
+    });
+    const exportFile = createFileSaver(async input => await dispatch['host:file-export'].save(input) as { saved: boolean });
+    return { storage, exportFile };
+  }
+  async function* stream() { yield Uint8Array.of(97); yield Uint8Array.of(98, 99); }
+  const saved = await bind().storage.save({ name: 'a.txt', type: 'text/plain', data: stream() });
+  const { storage, exportFile } = bind();
+  const file = await storage.get(saved.fileId);
+  expect(await file.text()).toBe('abc');
+  await file.preview();
+  expect(previewed).toBe(true);
+  expect(await exportFile(file)).toEqual({ saved: true });
+  expect(exports).toEqual(['native-preview']);
+  await storage.remove(file.fileId);
+  await expect(storage.get(file.fileId)).rejects.toThrow('File unavailable');
+});
+
+test('workspace mutations require their own grant and refresh the native file reference', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const calls: string[] = [];
+  const meta = { fileId, name: 'note.txt', type: 'text/plain', size: 3 };
+  let opens = 0;
+  const modules = createTestHostModules({
+    authorizeCapability: async capability => { calls.push(capability); },
+    storedFile: async (_, input) => {
+      const { action } = input as { action: string };
+      calls.push(action);
+      if (action === 'open') return 'ref' + ++opens;
+      return action === 'editText' ? { ...meta, replacements: 1 } : meta;
+    },
+    releaseCachedFile: async id => { calls.push('release ' + id); },
+    saveFile: async input => {
+      if (input.action === 'reference') calls.push('export ' + input.fileId);
+      return { saved: true };
+    },
+  });
+  const fs = modules['host:fs'];
+  expect(await fs.write({ name: 'note.txt', content: 'aaa' })).toEqual(meta);
+  const save = () => modules['host:file-export'].save({ action: 'reference', fileId });
+  await save();
+  expect(await fs.edit({ fileId, oldString: 'aaa', newString: 'bbb' })).toEqual({ ...meta, replacements: 1 });
+  await save();
+  expect(calls).toEqual([
+    'host:fs.write', 'writeText', 'host:file-export.save', 'host:file-storage.get', 'open', 'export ref1',
+    'host:fs.edit', 'editText', 'release ref1', 'host:file-export.save', 'host:file-storage.get', 'open', 'export ref2',
+  ]);
+});
+
+test('workspace operations do not reach native storage if undeclared', async () => {
+  const modules = createTestHostModules({
+    authorizeCapability: async () => { throw new Error('Denied'); },
+    storedFile: async () => { throw new Error('Unexpected storage call'); },
+  });
+  await expect(modules['host:fs'].write({ name: 'a', content: '' })).rejects.toThrow('Denied');
+});
+
+test('failed edits preserve the preview and successful edits invalidate references opened during the write', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const meta = { fileId, name: 'a.txt', size: 1, type: 'text/plain' };
+  const released: string[] = [];
+  const opened: string[] = [];
+  let writing = false;
+  let version = 'original';
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const host = createTestHostModules({
+    storedFile: async (_, input) => {
+      const { action } = input as { action: string };
+      if (action === 'open') return version;
+      if (action === 'get') return meta;
+      if (!writing) throw new Error('Text not found');
+      started();
+      await gate;
+      version = 'updated';
+      return { ...meta, replacements: 1 };
+    },
+    openFilePreview: async alias => { opened.push(alias); },
+    releaseCachedFile: async alias => { released.push(alias); },
+  });
+  const preview = () => host['host:file-import'].openPreview({ fileId, reference: true });
+  const edit = () => host['host:fs'].edit({ fileId, oldString: 'a', newString: 'b' });
+  await host['host:file-storage'].get({ fileId });
+  await preview();
+  await expect(edit()).rejects.toThrow('Text not found');
+  const failedReleases = released.slice();
+  writing = true;
+  const result = edit();
+  await ready;
+  await preview();
+  resume();
+  await result;
+  await preview();
+  expect(opened).toEqual(['original', 'original', 'updated']);
+  expect(failedReleases).toEqual([]);
+  expect(released).toEqual(['original']);
+});
+
+test('a committed write still succeeds if cleanup needs a retry', async () => {
+  const fileId = '10203040-1020-4030-b010-102030405060';
+  const meta = { fileId, name: 'a.txt', size: 1, type: 'text/plain' };
+  const warnings: string[] = [];
+  const modules = createTestHostModules({
+    report: (_, code) => { warnings.push(code); return 'incident'; },
+    storedFile: async (_, request) => {
+      const { action } = request as { action: string };
+      if (action === 'open') return 'preview';
+      if (action === 'get') return meta;
+      return { ...meta, cleanupWarning: 'Old copy still pending' };
+    },
+    openFilePreview: async () => {},
+    releaseCachedFile: async () => { throw new Error('Release failed'); },
+  });
+  await modules['host:file-storage'].get({ fileId });
+  await modules['host:file-import'].openPreview({ fileId, reference: true });
+  expect(await modules['host:fs'].write({ fileId, content: 'b' })).toEqual(meta);
+  expect(warnings).toEqual(['workspace_storage_cleanup', 'workspace_preview_cleanup']);
 });

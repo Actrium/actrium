@@ -270,10 +270,154 @@ async fn drive_to_sendable(h: &mut SendHarness) {
     let cell = h.handle.secure_cell_for(snapshot.pc_generation);
     use crate::transport::SecureChannelState::{Handshaking, New};
     assert!(cell.set_state_validated(New, Handshaking));
-    assert!(cell.publish_verified(
-        Handshaking,
-        crate::transport::secure_channel::test_context(snapshot.pc_generation)
-    ));
+    let mut context = crate::transport::secure_channel::test_context(snapshot.pc_generation);
+    context.transport_kind = "webrtc".into();
+    assert!(cell.publish_verified(Handshaking, context));
+}
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pinned_send_rejects_wrong_context_generation_and_deadline() {
+    let mut h = spawn_send_harness(1);
+    drive_to_sendable(&mut h).await;
+    let generation = h.handle.snapshot().pc_generation;
+    let context = h
+        .handle
+        .secure_cell_for(generation)
+        .verified_peer()
+        .unwrap();
+    let deadline = unix_millis() + 60_000;
+    let payload = bytes::Bytes::from_static(b"pinned");
+    let pin = crate::transport::RpcPin {
+        channel: context.clone(),
+        not_after_ms: deadline,
+    };
+
+    let sent = h
+        .handle
+        .send_pinned_with_progress(
+            LaneKind::RpcReliable,
+            generation,
+            payload.clone(),
+            false,
+            &pin,
+        )
+        .await;
+    assert!(sent.result.is_ok());
+
+    let mut wrong = (*context).clone();
+    wrong.transcript_digest[0] ^= 1;
+    for (candidate, candidate_generation, candidate_deadline, error) in [
+        (&wrong, generation, deadline, RtcSendError::PinnedRejected),
+        (
+            context.as_ref(),
+            generation + 1,
+            deadline,
+            RtcSendError::PinnedRejected,
+        ),
+        (context.as_ref(), generation, 1, RtcSendError::PinnedExpired),
+    ] {
+        let candidate_pin = crate::transport::RpcPin {
+            channel: Arc::new((*candidate).clone()),
+            not_after_ms: candidate_deadline,
+        };
+        let attempt = h
+            .handle
+            .send_pinned_with_progress(
+                LaneKind::RpcReliable,
+                candidate_generation,
+                payload.clone(),
+                false,
+                &candidate_pin,
+            )
+            .await;
+        assert_eq!(attempt.result, Err(error));
+        assert_eq!(
+            attempt.progress,
+            crate::transport::DeliveryProgress::NotAttempted
+        );
+        assert!(attempt.proven_pre_send);
+    }
+    assert_eq!(channel_of(&h, "RPC_RELIABLE").sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pinned_send_waiting_for_lane_stops_at_deadline() {
+    let (mut h, _open_gate) = spawn_send_harness_waiting_for_latency_first_open(216);
+    drive_to_sendable(&mut h).await;
+    let generation = h.handle.snapshot().pc_generation;
+    let context = h
+        .handle
+        .secure_cell_for(generation)
+        .verified_peer()
+        .unwrap();
+    let pin = crate::transport::RpcPin {
+        channel: context,
+        not_after_ms: unix_millis() + 500,
+    };
+    let attempt = timeout(
+        WAIT,
+        h.handle.send_pinned_with_progress(
+            LaneKind::StreamLatencyFirst,
+            generation,
+            bytes::Bytes::from_static(b"must-not-send"),
+            true,
+            &pin,
+        ),
+    )
+    .await
+    .expect("expired pin must wake a pending lane wait");
+    assert_eq!(attempt.result, Err(RtcSendError::PinnedExpired));
+    assert_eq!(
+        attempt.progress,
+        crate::transport::DeliveryProgress::NotAttempted
+    );
+    assert!(attempt.proven_pre_send);
+    if let Some(channel) = h.channels.lock().unwrap().get("STREAM_LATENCY_FIRST") {
+        assert!(channel.try_sent.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pinned_send_stops_after_channel_revocation_between_fragments() {
+    let mut h = spawn_send_harness(1);
+    drive_to_sendable(&mut h).await;
+    let generation = h.handle.snapshot().pc_generation;
+    let secure = h.handle.secure_cell_for(generation);
+    let context = secure.verified_peer().unwrap();
+    let pin = crate::transport::RpcPin {
+        channel: context,
+        not_after_ms: unix_millis() + 60_000,
+    };
+    let channel = channel_of(&h, "RPC_RELIABLE");
+    *channel.after_send.lock().unwrap() = Some(Arc::new(move || {
+        secure.drive_terminal(crate::transport::SecureChannelState::Closed);
+    }));
+    let attempt = h
+        .handle
+        .send_pinned_with_progress(
+            LaneKind::RpcReliable,
+            generation,
+            bytes::Bytes::from(vec![0; crate::transport::DC_MAX_PAYLOAD_SIZE + 1]),
+            false,
+            &pin,
+        )
+        .await;
+    assert_eq!(attempt.result, Err(RtcSendError::PinnedRejectedUncertain));
+    assert_eq!(
+        attempt.progress,
+        crate::transport::DeliveryProgress::Unknown
+    );
+    assert!(!attempt.proven_pre_send);
+    assert_eq!(channel.sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

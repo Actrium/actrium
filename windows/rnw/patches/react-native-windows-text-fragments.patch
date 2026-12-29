@@ -1,0 +1,122 @@
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/platform/react/renderer/textlayoutmanager/WindowsTextLayoutManager.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/platform/react/renderer/textlayoutmanager/WindowsTextLayoutManager.cpp
+@@ -264,7 +264,7 @@ void WindowsTextLayoutManager::GetTextLayout(
+       attachments.push_back(attachment);
+       position += 1;
+     } else {
+-      unsigned int length = static_cast<UINT32>(fragment.string.length());
++      unsigned int length = GetFragmentLength(fragment);
+       DWRITE_TEXT_RANGE range = {position, length};
+       TextAttributes attributes = fragment.textAttributes;
+       DWRITE_FONT_STYLE fragmentStyle = DWRITE_FONT_STYLE_NORMAL;
+@@ -461,19 +461,35 @@ Microsoft::ReactNative::TextTransform ConvertTextTransform(std::optional<TextTra
+   return Microsoft::ReactNative::TextTransform::Undefined;
+ }
+
++static winrt::hstring GetFragmentText(const AttributedString::Fragment &fragment) {
++  if (fragment.isAttachment()) {
++    return L"\uFFFC";
++  }
++  return Microsoft::ReactNative::TransformableText::TransformText(
++      winrt::hstring{Microsoft::Common::Unicode::Utf8ToUtf16(fragment.string)},
++      ConvertTextTransform(fragment.textAttributes.textTransform));
++}
++
++uint32_t WindowsTextLayoutManager::GetFragmentLength(const AttributedString::Fragment &fragment) {
++  // DirectWrite indexes the final UTF-16 text. Avoid allocating strings on every pointer move.
++  if (fragment.textAttributes.textTransform) {
++    return GetFragmentText(fragment).size();
++  }
++  if (fragment.string.empty()) {
++    return 0;
++  }
++  const int length = ::MultiByteToWideChar(
++      CP_UTF8, 0, fragment.string.data(), static_cast<int>(fragment.string.size()), nullptr, 0);
++  winrt::check_bool(length);
++  return static_cast<uint32_t>(length);
++}
++
+ winrt::hstring WindowsTextLayoutManager::GetTransformedText(const AttributedStringBox &attributedStringBox) {
+   winrt::hstring result{};
+   const auto &attributedString = attributedStringBox.getValue();
+
+   for (const auto &fragment : attributedString.getFragments()) {
+-    if (fragment.isAttachment()) {
+-      result = result + L"\uFFFC"; // Unicode Object Replacement Character, will be replaced with an inline object
+-    } else {
+-      result = result +
+-          Microsoft::ReactNative::TransformableText::TransformText(
+-                   winrt::hstring{Microsoft::Common::Unicode::Utf8ToUtf16(fragment.string)},
+-                   ConvertTextTransform(fragment.textAttributes.textTransform));
+-    }
++    result = result + GetFragmentText(fragment);
+   }
+   return result;
+ }
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/platform/react/renderer/textlayoutmanager/WindowsTextLayoutManager.h
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/platform/react/renderer/textlayoutmanager/WindowsTextLayoutManager.h
+@@ -56,6 +56,8 @@ class WindowsTextLayoutManager : public TextLayoutManager {
+       TextMeasurement::Attachments &attachments,
+       float minimumFontScale) noexcept;
+
++  static uint32_t GetFragmentLength(const AttributedString::Fragment &fragment);
++
+   static winrt::hstring GetTransformedText(const AttributedStringBox &attributedStringBox);
+
+  private:
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextDrawing.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/TextDrawing.cpp
+@@ -8,6 +8,7 @@
+
+ #include <AutoDraw.h>
+ #include <Utils/ValueUtils.h>
++#include <react/renderer/textlayoutmanager/WindowsTextLayoutManager.h>
+ #include <unicode.h>
+ #include <windows.ui.composition.interop.h>
+ #include <winrt/Microsoft.ReactNative.Composition.h>
+@@ -65,8 +66,8 @@ void RenderText(
+   // Create color effects for individual text fragments.
+   unsigned int position = 0;
+   unsigned int length = 0;
+-  for (auto fragment : attributedString.getFragments()) {
+-    length = static_cast<UINT32>(fragment.string.length());
++  for (const auto &fragment : attributedString.getFragments()) {
++    length = facebook::react::WindowsTextLayoutManager::GetFragmentLength(fragment);
+     DWRITE_TEXT_RANGE range = {position, length};
+     if (fragment.textAttributes.foregroundColor &&
+             (fragment.textAttributes.foregroundColor != textAttributes.foregroundColor) ||
+--- a/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
++++ b/node_modules/react-native-windows/Microsoft.ReactNative/Fabric/Composition/ParagraphComponentView.cpp
+@@ -197,12 +197,13 @@ facebook::react::SharedViewEventEmitter ParagraphComponentView::eventEmitterAtPo
+     if (isInside) {
+       uint32_t textPosition = metrics.textPosition;
+
+-      for (auto fragment : m_attributedStringBox.getValue().getFragments()) {
+-        if (textPosition < fragment.string.length()) {
++      for (const auto &fragment : m_attributedStringBox.getValue().getFragments()) {
++        const auto length = facebook::react::WindowsTextLayoutManager::GetFragmentLength(fragment);
++        if (textPosition < length) {
+           return std::static_pointer_cast<const facebook::react::ViewEventEmitter>(
+               fragment.parentShadowView.eventEmitter);
+         }
+-        textPosition -= static_cast<uint32_t>(fragment.string.length());
++        textPosition -= length;
+       }
+     }
+   }
+@@ -254,11 +255,12 @@ bool ParagraphComponentView::IsTextSelectableAtPoint(facebook::react::Point pt)
+       uint32_t textPosition = metrics.textPosition;
+
+       // Finds which fragment contains this text position
+-      for (auto fragment : m_attributedStringBox.getValue().getFragments()) {
+-        if (textPosition < fragment.string.length()) {
++      for (const auto &fragment : m_attributedStringBox.getValue().getFragments()) {
++        const auto length = facebook::react::WindowsTextLayoutManager::GetFragmentLength(fragment);
++        if (textPosition < length) {
+           return true;
+         }
+-        textPosition -= static_cast<uint32_t>(fragment.string.length());
++        textPosition -= length;
+       }
+     }
+   }

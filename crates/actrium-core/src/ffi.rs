@@ -54,8 +54,9 @@ impl From<ActrPackageManifest> for ActrPackageManifestInfo {
             .and_then(|keel| keel.capabilities.clone());
 
         Self {
-            name: extension
-                .and_then(|value| value.title.clone())
+            name: manifest
+                .display_name()
+                .map(str::to_owned)
                 .unwrap_or_else(|| manifest.actr.name.clone()),
             version: manifest.actr.version.clone(),
             description: extension.and_then(|value| value.description.clone()),
@@ -855,6 +856,7 @@ pub struct RealmPackageInfo {
     pub href: String,
     pub sha256: String,
     pub actr_type: String,
+    pub display_name: Option<String>,
     pub dependencies: Vec<RealmDependencyInfo>,
     pub local_path: Option<LocalRealmFront>,
 }
@@ -864,6 +866,7 @@ pub struct RealmVerifierInfo {
     pub url: String,
     pub public_key: String,
     pub policy_digest: String,
+    pub allow_unbound_streams: bool,
 }
 
 /// A verified App Profile: the package selection and endpoints that feed
@@ -1303,6 +1306,7 @@ fn app_profile_info(profile: &AppProfile) -> Result<AppProfileInfo, CoreError> {
                 href: package.href.clone(),
                 sha256: package.sha256.clone(),
                 actr_type: package.r#type.clone(),
+                display_name: package.display_name.clone(),
                 dependencies: package
                     .dependencies
                     .iter()
@@ -1329,6 +1333,7 @@ fn app_profile_info(profile: &AppProfile) -> Result<AppProfileInfo, CoreError> {
             url: verifier.url.clone(),
             public_key: verifier.public_key.clone(),
             policy_digest: verifier.policy_digest.clone(),
+            allow_unbound_streams: !profile.has_measured_rpc(),
         }),
     })
 }
@@ -1829,6 +1834,7 @@ fn verify_realm_front(
                         href: package.href,
                         sha256: package.sha256,
                         r#type: package.actr_type,
+                        display_name: package.display_name,
                         dependencies: package
                             .dependencies
                             .into_iter()
@@ -6424,5 +6430,45 @@ mod tests {
                 .contains("notes.frontend -> ui: The RPC definitions do not match."),
             "{error}"
         );
+    }
+
+    #[test]
+    fn app_profile_info_propagates_allow_unbound_streams_from_measured_rpc() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use serde_json::json;
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/actr/test-vectors/app-profile.json"
+        ))
+        .unwrap();
+        let mut keys = json!({
+            "sequence": 1,
+            "keys": [{"id": "realm-test", "algorithm": "Ed25519", "status": "active", "public_key": STANDARD.encode(public)}]
+        });
+        actr_protocol::app_profile::sign_document(&mut keys, "realm-test", &key);
+        let accept = |measured_rpc: bool| {
+            let mut document = vectors["profiles"]["active"]["document"].clone();
+            document["verifier"] = json!({
+                "url": "https://demo.example/verifier/v1",
+                "public_key": "11".repeat(32),
+                "policy_digest": "22".repeat(32),
+            });
+            if measured_rpc {
+                let primary = document["primary_package"].as_str().unwrap().to_owned();
+                document["packages"][primary]["measured_rpc"] = json!(true);
+            }
+            actr_protocol::app_profile::sign_document(&mut document, "realm-test", &key);
+            accept_app_profile(
+                document.to_string(),
+                document["app"]["name"].as_str().unwrap().into(),
+                keys.to_string(),
+            )
+            .unwrap()
+        };
+
+        assert!(accept(false).verifier.unwrap().allow_unbound_streams);
+        assert!(!accept(true).verifier.unwrap().allow_unbound_streams);
     }
 }

@@ -37,10 +37,16 @@ public struct GuestMenuCall: Codable, Sendable {
             case menu = "Menu"
         }
 
+        public enum Theme: String, Codable, Sendable {
+            case light
+            case dark
+        }
+
         public let component: Component
         public let anchor: Anchor
         public let items: [Item]
         public let selectedValue: String?
+        public let theme: Theme?
     }
 
     public let id: UUID

@@ -129,6 +129,7 @@ pub(crate) struct RtcPeerState {
     /// This remains true after the physical PC reports Connected so the
     /// attempt deadline still covers the readiness DataChannel.
     pub(crate) initial_connection_inflight: bool,
+    pub(crate) auth_rejected: bool,
 
     /// Next PC generation to assign (monotonic, never reused). Generations
     /// start at 1; `None`/0 means "no session".
@@ -400,6 +401,7 @@ impl RtcPeerState {
             negotiation_epoch: 0,
             transport_epoch: 0,
             initial_connection_inflight: false,
+            auth_rejected: false,
             next_pc_generation: next_pc_generation.max(1),
             operation_id: 0,
             pending_operations: HashMap::new(),
@@ -532,6 +534,7 @@ impl RtcPeerState {
     pub(crate) fn begin_transport_attempt(&mut self) {
         self.transport_epoch = self.transport_epoch.wrapping_add(1).max(1);
         self.initial_connection_inflight = true;
+        self.auth_rejected = false;
         self.ever_connected = false;
         self.unavailable_reason = None;
         self.parked_signaling_generation = None;
@@ -612,6 +615,7 @@ impl RtcPeerState {
             sendable: self.sendable(),
             network_path: self.network_path,
             unavailable_reason: self.unavailable_reason,
+            auth_rejected: self.auth_rejected,
             signaling_dropped: self.signaling_dropped,
             mailbox_overflows: self.mailbox_overflows,
         }
