@@ -46,8 +46,8 @@ export const enDiscoveryCopy = {
   egressCapabilities: {
     'net.https': 'Can send your data to external websites or online services',
     'net.http': 'Can send your data to external destinations without encryption',
-    'fs.data.read-write': 'Can save persistent files that remain after you close this app',
-    'wasi.data.read-write': 'Can save persistent files that remain after you close this app',
+    'fs.data.read-write': 'Can read and modify persistent files on the device or server across restarts',
+    'wasi.data.read-write': 'Can read and modify persistent files in a granted folder across restarts',
     'host:file-storage.save': 'Can save persistent files that remain after you close this app',
     'host:local-storage.setItem': 'Can save your data locally on this device',
     'host:local-storage.replaceItems': 'Can save or overwrite your data locally on this device',

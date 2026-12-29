@@ -42,8 +42,8 @@
   "egressCapabilities": {
     "net.https": "可将你的数据发送到外部网站或在线服务",
     "net.http": "可在未加密的情况下将你的数据发送到外部目标",
-    "fs.data.read-write": "可保存关闭应用后仍会保留的文件",
-    "wasi.data.read-write": "可保存关闭应用后仍会保留的文件",
+    "fs.data.read-write": "可在运行该服务的设备或服务器上读写持久化文件，重启后仍会保留",
+    "wasi.data.read-write": "可读写授权文件夹中的持久化文件，重启后仍会保留",
     "host:file-storage.save": "可保存关闭应用后仍会保留的文件",
     "host:local-storage.setItem": "可将你的数据保存在本机设备上",
     "host:local-storage.replaceItems": "可在本机设备上保存或覆盖你的数据",
