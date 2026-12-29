@@ -9,24 +9,41 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS fresh_vm_reports(
-        pool_id TEXT PRIMARY KEY REFERENCES pools(id),
-        certificate_hash TEXT NOT NULL,
-        ready_binding TEXT
-    );
-    CREATE TABLE IF NOT EXISTS released_fresh_services(
+        "CREATE TABLE IF NOT EXISTS released_fresh_services(
         service_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL REFERENCES pools(id),
         binding TEXT NOT NULL, generation INTEGER NOT NULL
     );",
     )?;
+    // Upgrade existing pools without inheriting a stale ready observation.
+    let tx = db.unchecked_transaction()?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('pools') WHERE name='fresh_asp')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(
+            "ALTER TABLE pools ADD COLUMN fresh_asp INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE pools ADD COLUMN ready_boot BLOB;
+             UPDATE pools SET fresh_asp=1 WHERE id IN
+                (SELECT pool_id FROM fresh_test_boots UNION SELECT pool_id FROM released_fresh_services);",
+        )?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='fresh_vm_reports')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "UPDATE pools SET fresh_asp=1 WHERE id IN (SELECT pool_id FROM fresh_vm_reports);
+                 DROP TABLE fresh_vm_reports;",
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
 pub(super) fn managed(db: &Connection, pool: Uuid) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fresh_vm_reports WHERE pool_id=?1)
-          OR EXISTS(SELECT 1 FROM fresh_test_boots WHERE pool_id=?1)
-          OR EXISTS(SELECT 1 FROM released_fresh_services WHERE pool_id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM pools WHERE id=?1 AND fresh_asp=1)",
         [pool.to_string()],
         |r| r.get(0),
     )?)
@@ -183,49 +200,51 @@ impl super::Store {
 
 pub(super) fn withdraw(db: &Connection, pool: Uuid) -> Result<()> {
     db.execute(
-        "UPDATE fresh_vm_reports SET ready_binding=NULL WHERE pool_id=?1",
+        "UPDATE pools SET ready_boot=NULL WHERE id=?1",
         [pool.to_string()],
     )?;
     Ok(())
 }
 
-pub(super) fn observe(
+/// A busy heartbeat can still describe a live Broker. Only the mTLS peer
+/// for the appraised Service and boot can publish that observation.
+pub(super) fn observed_boot(
     tx: &Transaction<'_>,
     pool: Uuid,
-    certificate: &str,
     spki: Option<[u8; 32]>,
     request: &Poll,
-) -> Result<()> {
+) -> Result<Option<[u8; 32]>> {
     if !request.fresh_asp_deployment_v1 {
-        return withdraw(tx, pool);
+        return Ok(None);
     }
     ensure!(
         request.capacity.backend == Backend::Vm,
         "direct enrollment requires a VM"
     );
-    let binding = if let Some(observed) = request.ready_boot {
-        direct_deployment::fresh_test_pool(tx, pool)?.filter(|b| {
+    let Some(observed) = request.ready_boot else {
+        return Ok(None);
+    };
+    Ok(direct_deployment::fresh_test_pool(tx, pool)?
+        .filter(|b| {
             b.service_id == observed.service_id
                 && b.host_identity_sha256 == observed.host_identity_sha256
                 && Some(b.agent_spki_sha256) == spki
         })
-    } else {
-        None
-    };
-    tx.execute("INSERT INTO fresh_vm_reports(pool_id,certificate_hash,ready_binding) VALUES(?1,?2,?3)
-        ON CONFLICT(pool_id) DO UPDATE SET certificate_hash=excluded.certificate_hash,ready_binding=excluded.ready_binding",
-        params![pool.to_string(), certificate, binding.as_ref().map(serde_json::to_string).transpose()?])?;
-    Ok(())
+        .map(|b| b.host_identity_sha256))
 }
 
 pub(super) fn ready(db: &Connection, pool: Uuid, service: Option<Uuid>) -> Result<bool> {
-    let (matched,last_seen):(bool,u64)=db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fresh_vm_reports r JOIN fresh_test_boots b ON b.pool_id=r.pool_id
-            WHERE r.pool_id=p.id AND r.certificate_hash=p.certificate_hash AND r.ready_binding=b.binding
-            AND (?2 IS NULL OR json_extract(b.binding,'$.service_id')=?2)), p.last_seen
-         FROM pools p WHERE p.id=?1",
-        params![pool.to_string(),service.map(|id|id.to_string())],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    Ok(matched && recent(last_seen))
+    let seen: Option<u64> = db
+        .query_row(
+            "SELECT p.last_seen FROM pools p JOIN fresh_test_boots b ON b.pool_id=p.id
+         JOIN pool_agent_keys k ON k.pool_id=p.id AND k.certificate_hash=p.certificate_hash
+         WHERE p.id=?1 AND p.ready_boot=b.boot_identity
+           AND (?2 IS NULL OR json_extract(b.binding,'$.service_id')=?2)",
+            params![pool.to_string(), service.map(|id| id.to_string())],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(seen.is_some_and(recent))
 }
 
 pub(super) fn require_start(tx: &Transaction<'_>, pool: Uuid, svc: &Service) -> Result<()> {

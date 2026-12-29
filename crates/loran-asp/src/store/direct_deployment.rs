@@ -260,6 +260,10 @@ fn register_boot(tx: &rusqlite::Transaction<'_>, binding: &FreshBootBinding) -> 
         "only a newly enrolled pool may use direct Test approval"
     );
     tx.execute(
+        "UPDATE pools SET fresh_asp=1,ready_boot=NULL WHERE id=?1",
+        [binding.pool_id.to_string()],
+    )?;
+    tx.execute(
         "INSERT INTO fresh_test_boots(pool_id,boot_identity,binding)
          VALUES(?1,?2,?3)",
         params![
@@ -620,7 +624,7 @@ mod tests {
         let archive = [7; 32];
         let publisher = SigningKey::from_bytes(&[15; 32]).verifying_key().to_bytes();
         let service = store.placement_tx(|tx| {
-            tx.execute("INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+            tx.execute("INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()])?;
             let package = Package {
                 name: "Service".into(), profile: "actr.container/1".into(), front: None, publisher_id: None,
@@ -933,6 +937,52 @@ mod tests {
     }
 
     #[test]
+    fn readiness_tracks_authenticated_boot_even_during_busy_heartbeats() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        let boot = &approval.boot;
+        let mut poll = Poll {
+            capacity: store.pools()?.remove(0).capacity,
+            reports: vec![],
+            observations: vec![],
+            busy: true,
+            managed_service_invite_v1: true,
+            fresh_asp_deployment_v1: true,
+            ready_boot: Some(asp_protocol::ReadyBoot {
+                service_id: boot.service_id,
+                host_identity_sha256: boot.host_identity_sha256,
+            }),
+        };
+        let observe = |cert, key, report: &Poll| {
+            store.record_poll(boot.pool_id, cert, Some(key), report)?;
+            Ok::<_, anyhow::Error>(store.pools()?[0].ready_for_tasks)
+        };
+        assert!(observe("certificate", boot.agent_spki_sha256, &poll)?);
+        assert!(!observe("certificate", [99; 32], &poll)?);
+        assert!(observe("certificate", boot.agent_spki_sha256, &poll)?);
+        let ready = poll.ready_boot.take();
+        assert!(!observe("certificate", boot.agent_spki_sha256, &poll)?);
+        poll.ready_boot = ready;
+        assert!(observe("certificate", boot.agent_spki_sha256, &poll)?);
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pool_certificate_renewals VALUES(?1,'csr','new','enrollment')",
+                [boot.pool_id.to_string()],
+            )?;
+            Ok(())
+        })?;
+        poll.ready_boot = None;
+        assert!(!observe("new", boot.agent_spki_sha256, &poll)?);
+        poll.ready_boot = ready;
+        assert!(observe("certificate", boot.agent_spki_sha256, &poll).is_err());
+        assert!(!store.pools()?[0].ready_for_tasks);
+        assert!(observe("new", boot.agent_spki_sha256, &poll)?);
+        poll.fresh_asp_deployment_v1 = false;
+        assert!(!observe("new", boot.agent_spki_sha256, &poll)?);
+        assert!(store.pools()?[0].fresh_asp);
+        Ok(())
+    }
+
+    #[test]
     fn reboot_does_not_queue_a_start_while_the_broker_is_down() -> Result<()> {
         let (_dir, store, approval) = fixture()?;
         let service = approval.boot.service_id;
@@ -973,6 +1023,11 @@ mod tests {
             let op = store.action(service, action, "race")?;
             let mut next = approval.clone();
             next.boot.host_identity_sha256 = [74; 32];
+            // A stale generation must roll back cancellation and readiness together.
+            assert!(store.record_approval(&next, None).is_err());
+            assert_eq!(store.service(service)?.state, "pending");
+            assert_eq!(store.operation(op.id)?.phase, op.phase);
+            assert!(store.pools()?[0].ready_for_tasks);
             next.release.generation += 1;
             next.deployment.generation += 1;
             next.deployment.release = next.release.digest()?;
@@ -1292,7 +1347,7 @@ mod tests {
         };
         store.placement_tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())

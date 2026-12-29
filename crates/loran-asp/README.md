@@ -214,8 +214,9 @@ Workloads. macOS Native and Actor Container profiles are not advertised.
 ## Measured VM storage and boot authorization
 
 A Fresh VM heartbeat reports the Service and boot digest only while its
-Broker is available. ASP stores this observation against the registered
-client and approved binding. A new boot must report readiness again.
+Broker is available. The pool retains only the matching boot digest after
+checking the mTLS identity and approved Service. Busy heartbeats can still
+report readiness. A new boot or certificate requires a fresh observation.
 An online pool can still be waiting for its Broker. Existing Service
 starts and restarts return a conflict until the matching boot is ready.
 Initial preparation and independent approval remain available. An

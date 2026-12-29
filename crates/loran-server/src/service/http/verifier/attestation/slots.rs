@@ -352,7 +352,7 @@ mod tests {
             "id":owner.operation_id,"service_id":owner.service_id,"revision":owner.revision,
             "action":"start","phase":"running","detail":"","needs_realm":false,"claimed":true
         });
-        sqlx::query("INSERT INTO pools VALUES (?,'test','certificate',1,?,?)")
+        sqlx::query("INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?,'test','certificate',1,?,?)")
             .bind(owner.pool_id.to_string())
             .bind(capacity.to_string())
             .bind(i64::try_from(now_ms() / 1000)?)

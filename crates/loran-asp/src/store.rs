@@ -461,7 +461,7 @@ impl Store {
             let (enrollment, certificate_hash) = issue(id)?;
             ensure!(enrollment.pool_id == id, "issued certificate for another pool");
             if recovery_pool.is_some() {
-                tx.execute("UPDATE pools SET certificate_hash=?2 WHERE id=?1",
+                tx.execute("UPDATE pools SET certificate_hash=?2,ready_boot=NULL WHERE id=?1",
                     params![id.to_string(), certificate_hash])?;
                 tx.execute("DELETE FROM pool_certificate_renewals WHERE pool_id=?1", [id.to_string()])?;
             } else {
@@ -538,8 +538,9 @@ impl Store {
 
     pub fn pools(&self) -> Result<Vec<Pool>> {
         self.tx(|tx| {
-            let mut query = tx
-                .prepare("SELECT id,name,enabled,capacity,last_seen FROM pools ORDER BY name,id")?;
+            let mut query = tx.prepare(
+                "SELECT id,name,enabled,capacity,last_seen,fresh_asp FROM pools ORDER BY name,id",
+            )?;
             let rows = query.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -547,12 +548,12 @@ impl Store {
                     row.get::<_, bool>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, u64>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, name, enabled, capacity, last_seen) = row?;
+                let (id, name, enabled, capacity, last_seen, fresh_asp) = row?;
                 let id = id.parse()?;
-                let fresh_asp = fresh_vm::managed(tx, id)?;
                 let ready_for_tasks =
                     enabled && recent(last_seen) && (!fresh_asp || fresh_vm::ready(tx, id, None)?);
                 Ok(Pool {
@@ -1596,7 +1597,7 @@ impl Store {
             let id = pool.to_string();
             // Keep the current certificate usable until the Agent polls with its persisted replacement.
             if tx.execute(
-                "UPDATE pools SET certificate_hash=?2 WHERE id=?1 AND EXISTS
+                "UPDATE pools SET certificate_hash=?2,ready_boot=NULL WHERE id=?1 AND EXISTS
                      (SELECT 1 FROM pool_certificate_renewals WHERE pool_id=?1 AND certificate_hash=?2)",
                 params![id, certificate],
             )? == 1 {
@@ -1625,11 +1626,13 @@ impl Store {
                     params![id, certificate, spki_sha256.as_slice()],
                 )?;
             }
+            let ready = fresh_vm::observed_boot(tx, pool, spki_sha256, request)?;
             tx.execute(
-                "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
-                params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
+                "UPDATE pools SET capacity=?2,last_seen=?3,fresh_asp=fresh_asp OR ?4,ready_boot=?5
+                 WHERE id=?1",
+                params![id, serde_json::to_string(&request.capacity)?, now(),
+                    request.fresh_asp_deployment_v1, ready.as_ref().map(|hash| hash.as_slice())],
             )?;
-            fresh_vm::observe(tx, pool, certificate, spki_sha256, request)?;
             // Older Agents may include a scan taken while the start was still
             // pending. Apply the first successful start after that scan.
             for observation in &request.observations {
@@ -3031,7 +3034,7 @@ mod tests {
         };
         writer.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Fixture','certificate',0,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Fixture','certificate',0,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -3063,7 +3066,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Limited pool','certificate',0,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Limited pool','certificate',0,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -3383,7 +3386,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -3444,7 +3447,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','test-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','test-certificate',1,?2,?3)",
                 params![
                     pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -3486,7 +3489,7 @@ mod tests {
         };
         let services = store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             let mut ids = [Uuid::nil(); 2];
@@ -4402,7 +4405,7 @@ mod tests {
         let target_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     target_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4454,7 +4457,7 @@ mod tests {
         let second_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     second_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4557,7 +4560,7 @@ mod tests {
         let dependency_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     dependency_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4729,7 +4732,7 @@ mod tests {
         let other_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     other_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -5501,7 +5504,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test VM','test-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test VM','test-certificate',1,?2,?3)",
                 params![
                     input.pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -5567,7 +5570,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Single-Slot VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Single-Slot VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -5635,7 +5638,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -5813,7 +5816,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             tx.execute(

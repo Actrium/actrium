@@ -489,7 +489,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'P','cert',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'P','cert',1,?2,?3)",
                 params![
                     pool.to_string(),
                     serde_json::to_string(&cap)?,
