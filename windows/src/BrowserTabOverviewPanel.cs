@@ -311,7 +311,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             }
 
             var clipState = graphics.Save();
-            graphics.SetClip(bodyPath);
+            graphics.SetClip(bodyPath, CombineMode.Intersect);
             DrawSnapshot(graphics, card, cellBounds);
             graphics.Restore(clipState);
 
@@ -404,7 +404,8 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis
             | TextFormatFlags.NoPrefix
-            | TextFormatFlags.SingleLine);
+            | TextFormatFlags.SingleLine
+            | TextFormatFlags.PreserveGraphicsClipping);
     }
 
     /// <summary>Circular "xmark.circle.fill" close affordance, centered in its slot.</summary>
