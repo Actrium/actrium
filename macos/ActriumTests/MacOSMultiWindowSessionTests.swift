@@ -437,6 +437,28 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertFalse(appDelegate.focusedViewModel === hidden.viewModel)
     }
 
+    func testNewTabShortcutOpensWindowFromAuxiliaryWindowWhenNoBrowserWindowExists() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 300, y: 200, width: 480, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let event = try commandKeyEvent("t", window: settingsWindow)
+        XCTAssertTrue(appDelegate.activeWindowControllers.isEmpty)
+        XCTAssertTrue(
+            appDelegate.handleNewTabShortcutIfEligible(event, keyWindow: settingsWindow, modalWindow: nil)
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        XCTAssertEqual(appDelegate.activeWindowControllers.count, 1)
+    }
+
     func testNewTabCommandOpensWindowWhenOnlyAuxiliaryWindowIsKey() throws {
         let (store, dir) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }

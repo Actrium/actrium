@@ -460,16 +460,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
 
         if let eventWindow = event.window {
-            guard let controller = windowControllers.first(where: { $0.window === eventWindow }),
-                  controller.window?.attachedSheet == nil else {
-                return false
+            guard let controller = windowControllers.first(where: { $0.window === eventWindow }) else {
+                // An auxiliary window (Settings, DevTools) is key. With no browser
+                // window left, ⌘T still opens one instead of waiting for the menu.
+                guard windowControllers.isEmpty, eventWindow.attachedSheet == nil else { return false }
+                return handleNewTabCommand(keyWindow: eventWindow) != nil
             }
+            guard controller.window?.attachedSheet == nil else { return false }
             focusedViewModel = controller.viewModel
             _ = controller.viewModel.addNewTab()
             return true
         }
 
-        if windowControllers.isEmpty, keyWindow == nil {
+        if windowControllers.isEmpty {
             return handleNewTabCommand(keyWindow: keyWindow) != nil
         }
 
