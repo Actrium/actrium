@@ -3704,7 +3704,7 @@ internal sealed partial class MainForm : Form
         var canOpenInDefaultBrowser = BrowserPageActionPolicy.TryGetExternalAddress(activeTab.Address, out _);
         var canBookmarkPage = BrowserBookmarkStore.TryNormalizeBookmarkAddress(activeTab.Address, out _);
         var isActivePageBookmarked = canBookmarkPage && IsAddressBookmarked(activeTab.Address);
-        var appTitle = activeTab.ActrContent is null ? null : activeTab.DisplayTitle;
+        var appTitle = activeTab.ActrContent is null ? null : activeTab.Title;
         toolbar.SetAddress(activeTab.Id, activeTab.Address, appTitle, activeTab.PendingRealmAddress);
         toolbar.SetNavigationState(
             canGoBack,
