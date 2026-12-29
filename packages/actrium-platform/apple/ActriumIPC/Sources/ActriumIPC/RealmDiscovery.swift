@@ -4,6 +4,7 @@ public struct RealmDiscoveryRequest: Codable, Sendable {
     public static let topologyEvent = "com.actrium.realmDiscovery.topologyChanged"
     public static let requestEvent = "com.actrium.realmDiscovery.request"
     public static let responseEvent = "com.actrium.realmDiscovery.response"
+    public static let assuranceEvent = "com.actrium.realmDiscovery.assurance"
     public static let refreshEvent = "com.actrium.realmDiscovery.refresh"
     public static let timeout: TimeInterval = 30
     public static let graphTimeout: TimeInterval = 60
@@ -225,14 +226,18 @@ public struct RealmDiscoveryAssuranceReview: Codable, Sendable {
     public let application: RealmDiscoveryApplicationHealth?
     public let rows: [RealmDiscoveryActrHealth]
 
+    public let instances: [RealmDiscoveryInstances]?
+
     public init(
         source: RealmDiscoveryAssuranceScope, reviewId: UUID,
-        application: RealmDiscoveryApplicationHealth?, rows: [RealmDiscoveryActrHealth]
+        application: RealmDiscoveryApplicationHealth?, rows: [RealmDiscoveryActrHealth],
+        instances: [RealmDiscoveryInstances]? = nil
     ) {
         self.source = source
         self.reviewId = reviewId
         self.application = application
         self.rows = rows
+        self.instances = instances
     }
 }
 

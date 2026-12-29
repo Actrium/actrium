@@ -16,6 +16,70 @@ struct RealmAssuranceTests {
         return try RealmAssurance(json: json, front: "front", service: "service", dependencies: ids, complete: complete)
     }
 
+    @Test(.timeLimit(.minutes(1))) func discoveryUsesOneTabQueryPerRoundEvenWhenTheBadgeStaysRed() async throws {
+        let until = UInt64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let updates = AsyncStream<TabSecurityState>.makeStream()
+        var badges = updates.stream.makeAsyncIterator()
+        var deadlines: [UInt64] = []
+        let monitor = RealmAssuranceMonitor(query: {
+            let expiry = deadlines.isEmpty ? until : until + 60_000
+            let review = try result("UNCONTROLLED", "UNKNOWN", until: expiry)
+            deadlines.append(try #require(review.rows.first?.validUntilMs))
+            return review
+        }, badge: { updates.continuation.yield($0) })
+        defer { monitor.stop() }
+        await monitor.refreshForDiscovery()
+        #expect(await badges.next() == .danger)
+        #expect(deadlines == [until])
+        monitor.resume()
+        monitor.refresh()
+        #expect(await badges.next() == .danger)
+        #expect(deadlines == [until, until + 60_000])
+    }
+
+    @Test func sharedRoundsIncludeAllFrontsAndOnlyCountActiveBoundInstances() throws {
+        let graph = RealmDiscoverySnapshot(
+            realm: "app", frontPackage: "f", primaryPackage: "s",
+            packages: [
+                .init(reference: "f", actrType: "front@1", dependencies: []),
+                .init(reference: "s", actrType: "service@1", dependencies: []),
+                .init(reference: "w", actrType: "search@1", dependencies: []),
+                .init(reference: "i", actrType: "inactive@1", dependencies: []),
+            ],
+            connection: .init(frontId: "front", serviceId: "service", kind: .rpc),
+            instances: [
+                .init(actrType: "front@1", actrIds: ["front", "other"]),
+                .init(actrType: "service@1", actrIds: ["service"]),
+                .init(actrType: "search@1", actrIds: ["a"]),
+                .init(actrType: "inactive@1", actrIds: ["idle"]),
+            ],
+            activeEdges: [["front", "service"], ["service", "search"]]
+        )
+        let missing = RealmDiscoveryInstances(actrType: "search@1", actrIds: [])
+        let partial = RealmAssurance.lookups(discovery: graph, active: [missing])
+        #expect(!partial.flatMap(\.actrIds).contains("a"))
+        #expect(RealmAssurance.lookups(discovery: nil, active: [missing]) == [missing])
+        func verdict(_ expiry: UInt64, other: String = "PRECHECK_CONTROLLED", missing: Bool = false, search: String = "UNCONTROLLED") throws -> RealmAssurance {
+            let json = """
+            {"application":{"status":"UNKNOWN"},"rows":[
+              {"actrId":"front","status":"CONTROLLED","stateDigestHex":"f","validUntilMs":300,"findings":[]},
+              {"actrId":"service","status":"CONTROLLED","stateDigestHex":"s","validUntilMs":300,"findings":[]},
+              {"actrId":"other","status":"\(other)","stateDigestHex":"o","validUntilMs":300,"findings":[]},
+              {"actrId":"a","status":"\(search)","stateDigestHex":"a","validUntilMs":\(expiry),"findings":[]},
+              {"actrId":"idle","status":"UNCONTROLLED","stateDigestHex":"i","validUntilMs":300,"findings":[]}
+            ]}
+            """
+            return try RealmAssurance(json: json, discovery: graph, instances: missing ? partial : graph.instances)
+        }
+        let renewed = try verdict(200)
+        #expect(renewed.rows.count == 5)
+        #expect(try verdict(200, search: "CONTROLLED").state(at: 101) == .fair)
+        #expect(renewed.state(at: 101) == .danger)
+        #expect(renewed.state(at: 200) == .unknown)
+        #expect(try verdict(200, missing: true).state(at: 0) == .unknown)
+        #expect(try verdict(200, other: "UNCONTROLLED", missing: true).state(at: 0) == .danger)
+    }
+
     @Test func badgeFollowsActiveDependencies() throws {
         let edges = [["front", "service"], ["service", "search"], ["search", "service"], ["idle", "other"]]
         #expect(RealmAssurance.reachable("front@1", edges) == ["front", "service", "search"])

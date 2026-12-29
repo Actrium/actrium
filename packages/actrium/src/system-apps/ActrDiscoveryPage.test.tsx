@@ -563,6 +563,56 @@ function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]):
   };
 }
 
+test('a shared red renewal replaces the signed deadline without polling or rediscovering', async () => {
+  jest.useFakeTimers();
+  downstream = ['search'];
+  let current!: AssuranceScope;
+  await show(async scope => {
+    current = scope;
+    return graphReview(scope, [['search', 'UNCONTROLLED']]);
+  });
+  await press('First app');
+  expect(appColor()).toBe(red);
+  await tap('node-search');
+  await act(async () => { jest.advanceTimersByTime(4_000); });
+  const renewed = { ...graphReview(current, [['search', 'UNCONTROLLED']]), reviewId: 'second' };
+  await act(async () => progress({ assurance: renewed }));
+  await act(async () => { jest.advanceTimersByTime(2_000); });
+  expect(node('search')).toBe(red);
+  expect(appColor()).toBe(red);
+  expect(texts()).toContain('Actr details');
+  await act(async () => { jest.advanceTimersByTime(3_000); });
+  expect(node('search')).toBe(yellow);
+  expect(appColor()).toBe(yellow);
+  expect(texts()).not.toContain('Actr details');
+  expect(queryCount).toBe(1);
+});
+
+test('only the current graph accepts shared results and active binding changes', async () => {
+  downstream = ['search'];
+  let current!: AssuranceScope;
+  await show(async scope => {
+    current = scope;
+    return graphReview(scope, [['search', 'PRECHECK_CONTROLLED']]);
+  });
+  await press('First app');
+  const old = current;
+  await press('Refresh');
+  await act(async () => progress({ assurance: graphReview(old, [['search', 'UNCONTROLLED']]) }));
+  expect(appColor()).toBe(light);
+  const update = graphReview(current, [['other', 'UNCONTROLLED']]);
+  update.instances = [
+    { actrType: 'Front', actrIds: [], limitReached: false },
+    { actrType: 'Echo', actrIds: [], limitReached: false },
+    { actrType: 'Worker', actrIds: ['other'], limitReached: false },
+  ];
+  await act(async () => progress({ assurance: update }));
+  expect(button('node-search')).toBeUndefined();
+  expect(node('other')).toBe(red);
+  expect(appColor()).toBe(red);
+  expect(queryCount).toBe(2);
+});
+
 test('a bound downstream instance survives off → on → off without promoting missing evidence', async () => {
   downstream = ['bound-worker'];
   let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
