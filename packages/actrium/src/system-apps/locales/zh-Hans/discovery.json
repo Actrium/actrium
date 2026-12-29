@@ -12,13 +12,12 @@
     "UNCONTROLLED": "存在超出“数据仅留在应用内”限制的权限或运行条件。"
   },
   "reasons": {
-    "NATIVE_RUNTIME": "直接在设备上运行，未启用隔离隐私限制。",
+    "NATIVE_RUNTIME": "直接运行在设备或服务器上，缺少可验证的隐私隔离。",
     "UNKNOWN_PROFILE": "运行在无法识别的环境中，无法完成验证。",
     "UNKNOWN_HOST_CAPABILITY_CATALOG": "无法验证此设备或服务器提供的权限范围。",
     "UNKNOWN_HOST_COMPONENT": "使用了无法识别的设备功能，无法完成验证。",
     "UNIMPLEMENTED_HOST_CAPABILITY": "请求了一项不受支持的设备权限",
     "POSSIBLE_EGRESS": "可将你的数据发送或保存到此应用之外",
-    "UI_OUTPUT": "在你的屏幕上显示内容。",
     "UNCLASSIFIED_CAPABILITY": "请求了一项无法识别的权限，无法验证其隐私影响",
     "UNVERIFIED_PACKAGE_ARTIFACT": "无法核实该组件是否为官方签名的原版软件。",
     "UNVERIFIED_HOST_EVIDENCE": "未发现可将你的数据发送或保存到此应用之外的权限，但运行它的设备或服务器尚未经过独立验证。",

@@ -950,7 +950,7 @@ test('native conclusions are yellow, while all verified nodes give a dark green 
   expect(node(service)).toBe(yellow);
   expect(appColor()).toBe(yellow);
   await tap('node-' + service);
-  expect(texts()).toContain('Runs directly on the device without isolated privacy restrictions.');
+  expect(texts()).toContain('Runs directly on the device or server without verifiable privacy isolation.');
   await press('Close');
   native = false;
   await press('Refresh');

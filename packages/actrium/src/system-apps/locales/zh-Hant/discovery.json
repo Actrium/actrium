@@ -12,13 +12,12 @@
     "UNCONTROLLED": "存在超出「資料僅留在應用程式內」限制的權限或執行條件。"
   },
   "reasons": {
-    "NATIVE_RUNTIME": "直接在裝置上執行，未啟用隔離隱私限制。",
+    "NATIVE_RUNTIME": "直接執行在裝置或伺服器上，缺少可驗證的隱私隔離。",
     "UNKNOWN_PROFILE": "執行於無法識別的環境中，無法完成驗證。",
     "UNKNOWN_HOST_CAPABILITY_CATALOG": "無法驗證此裝置或伺服器提供的權限範圍。",
     "UNKNOWN_HOST_COMPONENT": "使用了無法識別的裝置功能，無法完成驗證。",
     "UNIMPLEMENTED_HOST_CAPABILITY": "請求了一項不受支援的裝置權限",
     "POSSIBLE_EGRESS": "可將你的資料傳送或儲存到此應用程式之外",
-    "UI_OUTPUT": "在你的螢幕上顯示內容。",
     "UNCLASSIFIED_CAPABILITY": "請求了一項無法識別的權限，無法驗證其隱私影響",
     "UNVERIFIED_PACKAGE_ARTIFACT": "無法核實此元件是否為官方簽署的原版軟體。",
     "UNVERIFIED_HOST_EVIDENCE": "未發現可將你的資料傳送或儲存到此應用程式之外的權限，但執行它的裝置或伺服器尚未經過獨立驗證。",
