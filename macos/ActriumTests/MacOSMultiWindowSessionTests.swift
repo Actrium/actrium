@@ -334,6 +334,126 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertEqual(initialController.viewModel.tabs.count, 2)
     }
 
+    private func commandKeyEvent(
+        _ characters: String,
+        flags: NSEvent.ModifierFlags = .command,
+        window: NSWindow?
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: 17
+            )
+        )
+    }
+
+    func testShortcutMonitorConsumesEligibleNewTabEventAndIsInstalledOnce() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        appDelegate.restoreLaunchWindowsOrCreateDefault(
+            visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1080)], showWindows: false
+        )
+        defer {
+            appDelegate.removeShortcutFallbackMonitor()
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        let controller = try XCTUnwrap(appDelegate.activeWindowControllers.first)
+
+        XCTAssertFalse(appDelegate.hasShortcutEventMonitor)
+        appDelegate.installShortcutFallbackMonitor()
+        appDelegate.installShortcutFallbackMonitor()
+        XCTAssertTrue(appDelegate.hasShortcutEventMonitor)
+
+        // The monitor body consumes an eligible Command-T (returns nil) and adds one tab,
+        // and passes unrelated events through untouched.
+        let cmdT = try commandKeyEvent("t", window: controller.window)
+        XCTAssertNil(appDelegate.handleShortcutEvent(cmdT))
+        XCTAssertEqual(controller.viewModel.tabs.count, 2)
+        let cmdR = try commandKeyEvent("r", window: controller.window)
+        XCTAssertTrue(appDelegate.handleShortcutEvent(cmdR) === cmdR)
+        XCTAssertEqual(controller.viewModel.tabs.count, 2)
+
+        appDelegate.removeShortcutFallbackMonitor()
+        XCTAssertFalse(appDelegate.hasShortcutEventMonitor)
+    }
+
+    func testNewTabShortcutIgnoresCapsLockAndFunctionFlags() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        appDelegate.restoreLaunchWindowsOrCreateDefault(
+            visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1080)], showWindows: false
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        let controller = try XCTUnwrap(appDelegate.activeWindowControllers.first)
+
+        let capsLockT = try commandKeyEvent("t", flags: [.command, .capsLock], window: controller.window)
+        XCTAssertTrue(appDelegate.handleNewTabShortcutIfEligible(capsLockT, keyWindow: nil, modalWindow: nil))
+        let functionT = try commandKeyEvent("t", flags: [.command, .function], window: controller.window)
+        XCTAssertTrue(appDelegate.handleNewTabShortcutIfEligible(functionT, keyWindow: nil, modalWindow: nil))
+        XCTAssertEqual(controller.viewModel.tabs.count, 3)
+
+        // A real extra modifier still does not match.
+        let optionT = try commandKeyEvent("t", flags: [.command, .option], window: controller.window)
+        XCTAssertFalse(appDelegate.handleNewTabShortcutIfEligible(optionT, keyWindow: nil, modalWindow: nil))
+        XCTAssertEqual(controller.viewModel.tabs.count, 3)
+    }
+
+    func testHiddenWindowDoesNotStealFocusFromVisibleWindow() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        appDelegate.restoreLaunchWindowsOrCreateDefault(
+            visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1080)], showWindows: false
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        let first = try XCTUnwrap(appDelegate.activeWindowControllers.first)
+        XCTAssertTrue(appDelegate.focusedViewModel === first.viewModel)
+
+        let hidden = try XCTUnwrap(
+            appDelegate.openURLInNewWindow(try XCTUnwrap(URL(string: "https://example.com")), show: false)
+        )
+        XCTAssertFalse(hidden.viewModel === first.viewModel)
+        XCTAssertFalse(appDelegate.focusedViewModel === hidden.viewModel)
+    }
+
+    func testNewTabCommandOpensWindowWhenOnlyAuxiliaryWindowIsKey() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 300, y: 200, width: 480, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let createdVM = try XCTUnwrap(
+            appDelegate.handleNewTabCommand(showWindowIfCreated: false, keyWindow: settingsWindow)
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        XCTAssertEqual(appDelegate.activeWindowControllers.count, 1)
+        XCTAssertTrue(createdVM === appDelegate.activeWindowControllers[0].viewModel)
+    }
+
     func testNewTabCommandOpensWindowWhenAllBrowserWindowsAreClosed() throws {
         let (store, dir) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }

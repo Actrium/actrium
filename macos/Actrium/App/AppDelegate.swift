@@ -114,10 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             persistWindowSession()
             isTerminating = true
         }
-        if let shortcutEventMonitor {
-            NSEvent.removeMonitor(shortcutEventMonitor)
-            self.shortcutEventMonitor = nil
-        }
+        removeShortcutFallbackMonitor()
         RendererProcessPool.shared.shutdown()
         VaultManager.shared.lock()
     }
@@ -410,15 +407,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func installShortcutFallbackMonitor() {
+    func installShortcutFallbackMonitor() {
         guard shortcutEventMonitor == nil else { return }
         shortcutEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            if self.handleNewTabShortcutIfEligible(event) {
-                return nil
-            }
-            return event
+            self?.handleShortcutEvent(event) ?? event
         }
+    }
+
+    /// Whether the local key-down fallback monitor is installed.
+    var hasShortcutEventMonitor: Bool { shortcutEventMonitor != nil }
+
+    /// Removes the fallback monitor (also used when the app terminates).
+    func removeShortcutFallbackMonitor() {
+        if let shortcutEventMonitor {
+            NSEvent.removeMonitor(shortcutEventMonitor)
+            self.shortcutEventMonitor = nil
+        }
+    }
+
+    /// Body of the local monitor: returns `nil` to consume the event, or the
+    /// event itself to let normal routing continue.
+    func handleShortcutEvent(_ event: NSEvent) -> NSEvent? {
+        handleNewTabShortcutIfEligible(event) ? nil : event
     }
 
     /// Handles Command-T when macOS delivers the keystroke to `NSApp.sendEvent`
@@ -428,7 +438,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         keyWindow: NSWindow? = NSApp.keyWindow,
         modalWindow: NSWindow? = NSApp.modalWindow
     ) -> Bool {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        // Caps Lock, fn and numeric-pad flags are incidental to the shortcut.
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .function, .numericPad])
+        guard modifiers == .command,
               event.charactersIgnoringModifiers?.lowercased() == "t",
               modalWindow == nil else {
             return false
@@ -471,8 +485,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             _ = fallback.addNewTab()
             return fallback
         }
-        if windowControllers.isEmpty, keyWindow == nil {
+        // No browser window exists (a Settings or DevTools window may still be key).
+        if windowControllers.isEmpty {
             let controller = createWindow(show: showWindowIfCreated, suppressLaunchRestore: true)
+            // The command explicitly asked for this window, shown or not.
+            if let controller { focusedViewModel = controller.viewModel }
             controller?.viewModel.requestAddressBarFocus()
             return controller?.viewModel
         }
@@ -534,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         guard let snapshot = windowSessionStore.load() else {
             // No multi-window snapshot yet — fall back to legacy single-window restore.
-            createWindow(show: showWindows)
+            claimFocusIfHidden(createWindow(show: showWindows), showWindows: showWindows)
             return
         }
 
@@ -542,7 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // User manually closed all windows before quitting: open one fresh window.
         guard !snapshot.windows.isEmpty else {
-            createWindow(show: showWindows)
+            claimFocusIfHidden(createWindow(show: showWindows), showWindows: showWindows)
             return
         }
 
@@ -583,6 +600,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
+    /// The launch-restore path may deliberately create windows without showing
+    /// them (tests, headless launch). It owns focus explicitly in that case.
+    private func claimFocusIfHidden(_ controller: MainWindowController?, showWindows: Bool) {
+        guard !showWindows, let controller else { return }
+        focusedViewModel = controller.viewModel
+        DevToolsManager.shared.activeBrowserViewModel = controller.viewModel
+    }
+
     @discardableResult
     private func createWindow(
         groupTransfer: TabGroupWindowTransfer? = nil,
@@ -620,10 +645,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if show {
             windowController.showWindow()
         }
-        focusedViewModel = viewModel
+        // A window created without being shown can never be key, so it must not
+        // become the target of focus-driven commands (New Tab, Close Tab, ...).
         if show {
-            refreshFocusedViewModel()
+            focusedViewModel = viewModel
         }
+        refreshFocusedViewModel()
 
         // Restart restore (15-B B7): rebuild the persisted session into the
         // first window; actr:// instance addresses rebind with the same ActrId.
