@@ -217,17 +217,21 @@ struct ActriumApp: App {
     @ObservedObject private var devTools = DevToolsManager.shared
     @Environment(\.openWindow) private var openWindow
 
+    private var activeAppDelegate: AppDelegate {
+        AppDelegate.shared ?? appDelegate
+    }
+
     // Access focused viewModel via AppDelegate
     private var focusedViewModel: BrowserViewModel? {
-        appDelegate.focusedViewModel
+        activeAppDelegate.focusedViewModel
     }
 
     private var historyVM: HistoryViewModel {
-        appDelegate.historyVM
+        activeAppDelegate.historyVM
     }
 
     private var bookmarkVM: BookmarkViewModel {
-        appDelegate.bookmarkVM
+        activeAppDelegate.bookmarkVM
     }
 
     /// Start of the resolution from the command line parameter URL
@@ -421,7 +425,7 @@ struct ActriumApp: App {
                 Button("New Tab") {
                     // The tab strip animates insertion. A global transaction also
                     // animates the renderer and address editor, stalling ⌘T.
-                    _ = focusedViewModel?.addNewTab()
+                    _ = activeAppDelegate.handleNewTabCommand()
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
@@ -495,7 +499,7 @@ struct ActriumApp: App {
     }
 
     private func openNewWindow() {
-        appDelegate.createNewWindow()
+        activeAppDelegate.createNewWindow()
     }
 
     private func switchToTab(at index: Int) {

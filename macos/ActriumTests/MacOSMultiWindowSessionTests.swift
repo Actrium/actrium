@@ -245,6 +245,136 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertEqual(relaunch.activeWindowControllers.count, 1)
         XCTAssertEqual(relaunch.activeWindowControllers[0].viewModel.tabs.count, 1)
         XCTAssertEqual(relaunch.activeWindowControllers[0].viewModel.tabs[0].systemTabType, .startPage)
+        XCTAssertTrue(relaunch.focusedViewModel === relaunch.activeWindowControllers[0].viewModel)
+    }
+
+    func testNewTabShortcutWorksImmediatelyOnFreshLaunchAndIgnoresAuxiliaryWindows() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let screenFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        appDelegate.restoreLaunchWindowsOrCreateDefault(visibleFrames: [screenFrame], showWindows: false)
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        let initialController = try XCTUnwrap(appDelegate.activeWindowControllers.first)
+        let browserWindow = try XCTUnwrap(initialController.window)
+        XCTAssertTrue(appDelegate.focusedViewModel === initialController.viewModel)
+        XCTAssertEqual(initialController.viewModel.tabs.count, 1)
+
+        // Even if focusedViewModel was momentarily cleared during launch activation
+        // before WindowServer delivered didBecomeKeyNotification, Command-T on the
+        // browser window still creates a new tab immediately without opening File menu.
+        appDelegate.focusedViewModel = nil
+        let browserCmdT = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: browserWindow.windowNumber,
+                context: nil,
+                characters: "t",
+                charactersIgnoringModifiers: "t",
+                isARepeat: false,
+                keyCode: 17
+            )
+        )
+        XCTAssertTrue(
+            appDelegate.handleNewTabShortcutIfEligible(browserCmdT, keyWindow: nil, modalWindow: nil)
+        )
+        XCTAssertEqual(initialController.viewModel.tabs.count, 2)
+        XCTAssertTrue(appDelegate.focusedViewModel === initialController.viewModel)
+
+        // Command-Shift-T or Command-T inside a non-browser window (e.g. Settings) must not be hijacked.
+        let browserCmdShiftT = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .shift],
+                timestamp: 0,
+                windowNumber: browserWindow.windowNumber,
+                context: nil,
+                characters: "T",
+                charactersIgnoringModifiers: "T",
+                isARepeat: false,
+                keyCode: 17
+            )
+        )
+        XCTAssertFalse(
+            appDelegate.handleNewTabShortcutIfEligible(browserCmdShiftT, keyWindow: nil, modalWindow: nil)
+        )
+        XCTAssertEqual(initialController.viewModel.tabs.count, 2)
+
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 300, y: 200, width: 480, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let settingsCmdT = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: settingsWindow.windowNumber,
+                context: nil,
+                characters: "t",
+                charactersIgnoringModifiers: "t",
+                isARepeat: false,
+                keyCode: 17
+            )
+        )
+        XCTAssertFalse(
+            appDelegate.handleNewTabShortcutIfEligible(settingsCmdT, keyWindow: settingsWindow, modalWindow: nil)
+        )
+        XCTAssertEqual(initialController.viewModel.tabs.count, 2)
+    }
+
+    func testNewTabCommandOpensWindowWhenAllBrowserWindowsAreClosed() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        XCTAssertTrue(appDelegate.activeWindowControllers.isEmpty)
+        XCTAssertNil(appDelegate.focusedViewModel)
+
+        let createdVM = try XCTUnwrap(
+            appDelegate.handleNewTabCommand(showWindowIfCreated: false, keyWindow: nil)
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+
+        XCTAssertEqual(appDelegate.activeWindowControllers.count, 1)
+        XCTAssertTrue(appDelegate.focusedViewModel === createdVM)
+        XCTAssertEqual(createdVM.tabs.count, 1)
+        XCTAssertEqual(createdVM.tabs[0].systemTabType, .startPage)
+        XCTAssertTrue(createdVM.shouldAutoFocusAddressBar)
+    }
+
+    func testPrimeMainMenuSubmenusNotifiesMenuDelegates() {
+        final class RecordingMenuDelegate: NSObject, NSMenuDelegate {
+            var updateCount = 0
+            func menuNeedsUpdate(_ menu: NSMenu) {
+                updateCount += 1
+            }
+        }
+
+        let mainMenu = NSMenu(title: "Main")
+        let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        let fileSubmenu = NSMenu(title: "File")
+        let delegate = RecordingMenuDelegate()
+        fileSubmenu.delegate = delegate
+        fileItem.submenu = fileSubmenu
+        mainMenu.addItem(fileItem)
+
+        let appDelegate = AppDelegate()
+        appDelegate.primeMainMenuSubmenus(in: mainMenu)
+        XCTAssertEqual(delegate.updateCount, 1)
     }
 
     func testOffScreenFrameIsClampedToAvailableScreen() throws {
