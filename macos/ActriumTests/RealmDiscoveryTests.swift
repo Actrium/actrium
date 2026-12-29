@@ -234,6 +234,42 @@ struct RealmDiscoveryTests {
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
     }
 
+    @Test func nextTabRoundRecoversOnlyFailedAndEmptyLookupsWithoutReconnecting() async throws {
+        let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")])
+        let realm = profile.realmName
+        let attempts = OSAllocatedUnfairLock(initialState: [String: Int]())
+        let serials: [String: UInt64] = ["front": 1, "service": 2, "worker": 3, "cache": 4, "nested": 5, "blocked": 6]
+        let connection = RealmServiceBinding.DiscoveryConnection(
+            front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
+            kind: .rpc, prepareService: { _ in }, lookup: { type in
+                let attempt = attempts.withLock { counts in
+                    counts[type.name, default: 0] += 1
+                    return counts[type.name]
+                }
+                if attempt == 1 {
+                    if type.name == "worker" { return [] }
+                    if type.name == "cache" { throw URLError(.timedOut) }
+                }
+                return [ActrId(realm: realm, serialNumber: try #require(serials[type.name]))]
+            }, validate: {}
+        )
+        let first = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _, _ in }) { connection }
+        #expect(first.snapshot.instances.first { $0.actrType == "example.test/worker@1.0.0" }?.actrIds == [])
+        #expect(first.snapshot.instances.first { $0.actrType == "example.test/cache@1.0.0" }?.errorMessage != nil)
+
+        let recovered = try await RealmServiceBinding.refreshMissingInstances(in: first, connection: connection)
+        #expect(recovered.snapshot.instances.allSatisfy { $0.errorMessage == nil && !$0.actrIds.isEmpty })
+        let result = try await RealmAssurance.query(recovered) { _, _, ids in
+            #expect(ids == ["3.\(realm)", "4.\(realm)", "5.\(realm)", "6.\(realm)"])
+            return (#"{"application":{"status":"UNKNOWN"},"rows":[]}"#, nil)
+        }
+        let next = try await RealmServiceBinding.refreshMissingInstances(
+            in: try #require(result.discovery), connection: connection
+        )
+        #expect(next.snapshot == recovered.snapshot)
+        #expect(attempts.withLock { $0 } == ["front": 1, "service": 1, "worker": 2, "cache": 2, "nested": 1, "blocked": 1])
+    }
+
     @Test func topologyIncludesIndirectInstancesWithOrWithoutVerifier() async throws {
         let realm = "demo@example.test"
         let verifier = RealmVerifierInfo(

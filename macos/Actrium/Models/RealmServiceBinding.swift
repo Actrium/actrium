@@ -1731,7 +1731,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         badgePeer = (id, subscription)
     }
 
-    /// Discover once per connection or topology change. A tick never retargets the Service.
+    /// Keep successful lookups for this topology. A tick never retargets the Service.
     func tabAssurance(reusing previous: DiscoveryResult?) async throws -> RealmAssurance {
         guard !stopped, let startup, let runtime = publishedRuntimeID.withLock({ $0 }) else {
             throw RealmDiscoveryConnectionChanged()
@@ -1741,7 +1741,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         try await watchBadgePeer(connection)
         let discovery: DiscoveryResult
         if let previous {
-            discovery = previous
+            discovery = try await Self.refreshMissingInstances(in: previous, connection: discoveryConnection(connection))
         } else {
             let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
             discovery = try await Self.discoverySnapshot(in: profile, activeEdges: edges, publish: { _, _ in }) {
@@ -1822,7 +1822,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         )
         try await publish(.connected(peers), connection.validate)
         let instances = try await discoverInstances(
-            packages, realm: profile.realmName, publish: publish, connection: connection
+            Set(packages.map(\.actrType)), realm: profile.realmName, publish: publish, connection: connection
         )
         try connection.validate()
         let snapshot = RealmDiscoverySnapshot(
@@ -1832,12 +1832,33 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
     }
 
+    static func refreshMissingInstances(
+        in previous: DiscoveryResult, connection: DiscoveryConnection
+    ) async throws -> DiscoveryResult {
+        let graph = previous.snapshot
+        let missing = graph.instances.filter { $0.errorMessage != nil || $0.actrIds.isEmpty }
+        guard !missing.isEmpty else { return previous }
+
+        try previous.validate()
+        let updates = try await discoverInstances(
+            Set(missing.map(\.actrType)), realm: graph.realm, publish: { _, _ in }, connection: connection
+        )
+        let byType = Dictionary(uniqueKeysWithValues: updates.map { ($0.actrType, $0) })
+        let snapshot = RealmDiscoverySnapshot(
+            realm: graph.realm, frontPackage: graph.frontPackage, primaryPackage: graph.primaryPackage,
+            packages: graph.packages, connection: graph.connection,
+            instances: graph.instances.map { byType[$0.actrType] ?? $0 },
+            discoveryId: graph.discoveryId, app: graph.app, activeEdges: graph.activeEdges
+        )
+        return DiscoveryResult(peerSubscription: previous.peerSubscription, snapshot: snapshot, validate: previous.validate)
+    }
+
     private static func discoverInstances(
-        _ packages: [RealmDiscoveryPackage], realm: String, publish: @escaping DiscoveryPublisher,
+        _ types: Set<String>, realm: String, publish: @escaping DiscoveryPublisher,
         connection: DiscoveryConnection
     ) async throws -> [RealmDiscoveryInstances] {
         try await withThrowingTaskGroup(of: RealmDiscoveryInstances.self) { group in
-            for actrType in Set(packages.map(\.actrType)) {
+            for actrType in types {
                 group.addTask {
                     do {
                         let parts = try ActriumCore.parseActrType(raw: actrType)
