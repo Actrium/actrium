@@ -381,13 +381,15 @@ def test_release_train_has_valid_publish_steps() -> None:
     for stage in (
         "publish-rust",
         "publish-python",
-        "publish-swift",
-        "publish-kotlin",
         "publish-web",
         "publish-typescript-workload",
         "publish-typescript",
     ):
         assert f"- name: Run {stage} stage" in workflow
+
+    for manual_stage in ("publish-swift", "publish-kotlin"):
+        assert manual_stage not in workflow
+    assert "PACKAGE_SYNC_GITHUB_TOKEN" not in workflow
 
 
 def test_release_train_verifies_ci_gate_triggered() -> None:
@@ -602,9 +604,7 @@ def test_release_train_forwards_release_context() -> None:
     stage_jobs = (
         ("create-tag", "publish-rust"),
         ("publish-rust", "publish-python"),
-        ("publish-python", "publish-swift"),
-        ("publish-swift", "publish-kotlin"),
-        ("publish-kotlin", "publish-web"),
+        ("publish-python", "publish-web"),
         ("publish-web", "build-typescript-native"),
         ("publish-typescript-workload", "publish-typescript"),
         ("publish-typescript", "collect-report"),
