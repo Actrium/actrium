@@ -20,6 +20,8 @@ final class RendererLocalStorage {
         let methods: Set<GuestLocalStorageCall.Operation>
     }
 
+    static let referenceWrite = "host:file-reference.write"
+    var canWriteReference: ((UUID, Int) -> Bool)?
     weak var fileImport: RendererFileImport?
     private var documents: [UUID: Document] = [:]
     private let databaseAccess: GuestStorageDatabase
@@ -113,10 +115,13 @@ final class RendererLocalStorage {
               document.methods.contains(call.operation) else {
             return GuestLocalStorageReply(id: call.id, error: "Local storage access was denied.")
         }
-        let now = DispatchTime.now()
-        let deadline = min(call.deadlineUptimeNanoseconds, (now + .seconds(GuestLocalStorageCall.timeoutSeconds)).uptimeNanoseconds)
-        guard now.uptimeNanoseconds < deadline else { return .expiredBeforeStart(id: call.id) }
+        let reference = call.referenceMutation
+        let deadline = min(call.deadlineUptimeNanoseconds, GuestLocalStorageCall.deadline(forReference: reference != nil))
+        guard DispatchTime.now().uptimeNanoseconds < deadline else { return .expiredBeforeStart(id: call.id) }
         do {
+            if let reference {
+                return try await editReference(reference, callID: call.id, document: document, tab: tabId, deadline: deadline)
+            }
             if call.operation == .fileGet, let input = call.value,
                let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String],
                request["action"] == "open", let id = request["fileId"] {
@@ -153,6 +158,32 @@ final class RendererLocalStorage {
         } catch {
             AppLogger.database.error("Guest local storage database failure (code \((error as NSError).code)).")
             return GuestLocalStorageReply(id: call.id, error: "The local storage database operation failed.")
+        }
+    }
+
+    private func editReference(
+        _ request: [String: Any], callID: UUID, document: Document, tab: UUID, deadline: UInt64
+    ) async throws -> GuestLocalStorageReply {
+        guard let fileImport, let raw = request["fileId"] as? String, let id = UUID(uuidString: raw) else {
+            return GuestLocalStorageReply(id: callID, error: "Invalid file reference.")
+        }
+        let data = try JSONSerialization.data(withJSONObject: request, options: .withoutEscapingSlashes)
+        let change = String(decoding: data, as: UTF8.self)
+        do {
+            let value = try await fileImport.editReference(id, tabId: tab, reloadKey: document.reloadKey, request: change, deadline: deadline) {
+                self.documents[tab]?.id == document.id
+                    && self.canWriteReference?(tab, document.reloadKey) == true
+            }
+            return GuestLocalStorageReply(id: callID, value: value)
+        } catch is RendererReferenceEdit.Expired {
+            return GuestLocalStorageReply(id: callID, error: "The original file edit timed out before saving.", errorCode: .timeout)
+        } catch let error as GuestFileError {
+            throw error
+        } catch let error as LocalizedError {
+            return GuestLocalStorageReply(id: callID, error: error.localizedDescription)
+        } catch {
+            // Foundation errors can include the user's absolute path.
+            return GuestLocalStorageReply(id: callID, error: "Could not save the selected original file.")
         }
     }
 

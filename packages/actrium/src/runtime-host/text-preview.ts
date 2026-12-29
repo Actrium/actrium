@@ -6,6 +6,7 @@ export type TextPreview = {
   kind: 'text' | 'markdown' | 'json';
   // Native code leaves the bytes on disk when they exceed the preview budget.
   text: string | null;
+  pages?: { count: number; load: (index: number) => Promise<string> };
 };
 
 export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ saved: boolean }> } & (
@@ -15,16 +16,40 @@ export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ s
   | (TextPreview & { openExternal: () => Promise<void> })
 );
 
-export function textPreview(value: unknown): TextPreview {
+// macOS checks the 16 MiB byte limit before reading. One page can include
+// three extra bytes to keep a UTF-8 scalar intact at the start of the page.
+function readTextPage(value: unknown, macOS: boolean) {
+  const maxLength = macOS ? 1024 * 1024 + 3 : 65536;
   if (!value || typeof value !== 'object' || !('name' in value) || typeof value.name !== 'string' ||
-      !('text' in value) || (value.text !== null && (typeof value.text !== 'string' || value.text.length > 65536))) {
+      !('text' in value) || (value.text !== null &&
+        (typeof value.text !== 'string' || value.text.length > maxLength))) {
     throw new Error('Invalid native text preview.');
   }
-  const { name, text } = value;
+  const count = 'pageCount' in value ? value.pageCount : 1;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 16 ||
+      (count > 1 && (!macOS || value.text === null))) {
+    throw new Error('Invalid text preview page count.');
+  }
+  return { name: value.name, text: value.text, count };
+}
+
+export function textPreview(value: unknown, loadPage?: (index: number) => Promise<unknown>): TextPreview {
+  const { name, text, count } = readTextPage(value, Boolean(loadPage));
   const ext = /\.(txt|md|markdown|json)$/i.exec(name)?.[1]?.toLowerCase();
   if (!ext) throw new Error('Unsupported native text preview.');
-  const kind = ext === 'txt' ? 'text' : ext === 'json' ? 'json' : 'markdown';
-  return { name, kind, text: text === null ? null : text.replace(/^\uFEFF/, '') };
+  const first = text === null ? null : text.replace(/^\uFEFF/, '');
+  if (count === 1 || !loadPage) {
+    const kind = ext === 'txt' ? 'text' : ext === 'json' ? 'json' : 'markdown';
+    return { name, kind, text: first };
+  }
+  // A page can start inside a JSON value or Markdown block. Show the source.
+  const load = async (index: number) => {
+    if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error('Invalid page index.');
+    const page = readTextPage(await loadPage(index), true);
+    if (page.name !== name || page.count !== count || page.text === null) throw new Error('Text preview changed.');
+    return index === 0 ? page.text.replace(/^\uFEFF/, '') : page.text;
+  };
+  return { name, kind: 'text', text: first, pages: { count, load } };
 }
 
 type Part = { kind: 'key' | 'string' | 'number' | 'literal' | 'punctuation'; text: string };

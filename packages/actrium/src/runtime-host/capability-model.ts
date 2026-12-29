@@ -21,6 +21,8 @@ export type OsPermission = 'camera' | 'microphone' | 'location' | 'notifications
 
 export type CapabilityDefinition = {
   platforms?: readonly HostPlatform[];
+  /** Additional permission for an existing RPC, without an importable method. */
+  grantOnly?: boolean;
   audience: CapabilityAudience;
   requiresGrant: CapabilityGrant;
   /** OS permission this capability needs, or undefined for non-OS capabilities. */
@@ -258,6 +260,10 @@ const policies = {
   'host:file-import.thumbnail': {
     audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-reference.write': {
+    platforms: ['macos'], grantOnly: true, audience: 'third_party', requiresGrant: 'user',
+    requiresBroker: true, requiresSandbox: true, implemented: true,
   },
   'host:fs.edit': {
     platforms: ['macos'], audience: 'third_party', requiresGrant: 'none',

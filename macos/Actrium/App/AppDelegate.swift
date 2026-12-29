@@ -174,6 +174,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 isDeclared: RendererFileImport.isDeclared
             )
         }
+        RendererProcessPool.shared.canWriteReference = { [weak self] tabId, reloadKey in
+            guard let self, let tab = self.documentController(tabId: tabId, reloadKey: reloadKey)?.viewModel.currentTab,
+                  tab.permissions.contains(RendererLocalStorage.referenceWrite) || tab.permissions.contains("host:file-reference"),
+                  self.guestFileWindow(tabId: tabId, reloadKey: reloadKey, capability: GuestFileImportCall.capability,
+                                       isDeclared: RendererFileImport.isDeclared) != nil else { return false }
+            return CapabilityPermissionStore.shared.hasGrant(
+                tabId: tabId, appId: tab.appId, capability: RendererLocalStorage.referenceWrite
+            )
+        }
         RendererProcessPool.shared.filePreviewWindow = { [weak self] tabId, reloadKey in
             guard let controller = self?.documentController(tabId: tabId, reloadKey: reloadKey),
                   controller.viewModel.currentTabId == tabId,
@@ -288,6 +297,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             value: "You can allow this for the current session or always.",
             comment: "Message for capability permission prompt"
         )
+        if capability == RendererLocalStorage.referenceWrite {
+            alert.informativeText = NSLocalizedString(
+                "permission.referenceWrite.message",
+                value: "This application can change the original files you select. These changes are saved outside Actrium.",
+                comment: "Warning before granting access to edit original files"
+            )
+        }
         alert.addButton(withTitle: NSLocalizedString(
             "permission.button.allowSession",
             value: "Allow This Session",

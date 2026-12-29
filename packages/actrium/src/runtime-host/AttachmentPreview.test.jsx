@@ -226,3 +226,27 @@ test('a Markdown preview pauses its own scroll view during a handle drag', async
   await act(async () => report(source, false));
   expect(renderer.root.findByType('scroll').props.scrollEnabled).not.toBe(false);
 });
+
+test('large text pages load on demand and copy only the visible page', async () => {
+  const load = mock(async index => 'page ' + index);
+  const { press, copy } = await render({ text: 'page 0', pages: { count: 16, load } });
+  expect(load).not.toHaveBeenCalled();
+  expect(renderer.root.findByProps({ testID: 'preview-page' }).props.children).toBe('1 / 16');
+  await press('preview-next');
+  expect(load).toHaveBeenCalledWith(1);
+  expect(renderer.root.findByProps({ selectable: true }).props.children).toBe('page 1');
+  await press('preview-copy');
+  expect(copy).toHaveBeenCalledWith('page 1');
+  await press('preview-previous');
+  expect(renderer.root.findByProps({ testID: 'preview-page' }).props.children).toBe('1 / 16');
+});
+
+test('a failed page read keeps the current text and lets the user retry', async () => {
+  const load = mock(async () => { throw Error('unavailable'); });
+  const { press } = await render({ text: 'first', pages: { count: 2, load } });
+  await press('preview-next');
+  expect(renderer.root.findByProps({ selectable: true }).props.children).toBe('first');
+  expect(renderer.root.findByProps({ accessibilityLiveRegion: 'polite' }).props.children).toContain('page');
+  await press('preview-next');
+  expect(load).toHaveBeenCalledTimes(2);
+});

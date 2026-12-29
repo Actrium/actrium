@@ -2,7 +2,7 @@ import React from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import type { NativePreview } from './native-preview';
 import { SelectionScrollContext, useSelectionScroll } from './selection-scroll';
-import { Action, type PreviewControls } from './PreviewControls';
+import { Action, PageNavigation, type PreviewControls } from './PreviewControls';
 import { PDFPreview } from './PDFPreview';
 import { CachedImagePreview } from './CachedImagePreview';
 import { formatJson, type AttachmentPreview as Preview } from './text-preview';
@@ -44,7 +44,7 @@ function DocumentBody({ preview, Markdown, dark }: Pick<DocumentProps, 'preview'
   </Text>;
 
   if (text === null) return <View style={{ alignItems: 'center' }}>
-    <Text style={{ color: colors.punctuation }}>This file exceeds the 64 KiB text preview limit.</Text>
+    <Text style={{ color: colors.punctuation }}>This file is too large to preview here. Choose “Open in…” to view it in another app.</Text>
   </View>;
   if (!text) return <Text style={{ color: colors.punctuation }}>Empty file</Text>;
   if (kind !== 'markdown' || !Markdown || literal) return original;
@@ -72,6 +72,52 @@ function ExportAction({ save, color, message }: {
   return <Action id="preview-export" label="Export" color={color} disabled={saving} onPress={onPress} />;
 }
 
+function useTextPages(preview: Preview, report: (message: string) => void) {
+  const pages = 'text' in preview ? preview.pages : undefined;
+  const [page, setPage] = React.useState<{ index: number; text: string }>();
+  const [loading, setLoading] = React.useState(false);
+  const pending = React.useRef<object | null>(null);
+  React.useEffect(() => {
+    setPage(undefined);
+    setLoading(false);
+    return () => { pending.current = null; };
+  }, [pages]);
+
+  async function jump(index: number) {
+    if (!pages || pending.current) return;
+    const request = {};
+    pending.current = request;
+    setLoading(true);
+    report('');
+    try {
+      const text = await pages.load(index);
+      if (pending.current === request) setPage({ index, text });
+    } catch {
+      if (pending.current === request) report('Could not load this page. Try again or reopen the file.');
+    } finally {
+      if (pending.current === request) {
+        pending.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  return {
+    visible: page && 'text' in preview ? { ...preview, text: page.text } : preview,
+    navigation: pages && { index: page?.index ?? 0, count: pages.count, jump },
+    loading,
+  };
+}
+
+function copySource(text: string, copy: Props['copy'], report: (message: string) => void) {
+  try {
+    copy(text);
+    report('Copied');
+  } catch {
+    report('Could not copy the text.');
+  }
+}
+
 export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
   const dark = useColorScheme() === 'dark';
   const colors = dark ? night : light;
@@ -83,16 +129,8 @@ export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
     accent: colors.key, foreground: colors.punctuation, border: colors.line,
     fail,
   };
-  const text = 'text' in preview ? preview.text : null;
-  function copySource() {
-    if (text === null) return;
-    try {
-      copy(text);
-      setMessage('Copied');
-    } catch {
-      setMessage('Could not copy the text.');
-    }
-  }
+  const { visible, navigation, loading } = useTextPages(preview, setMessage);
+  const text = 'text' in visible ? visible.text : null;
   async function openExternal() {
     if (!('openExternal' in preview) || opening) return;
     setOpening(true);
@@ -112,14 +150,19 @@ export function AttachmentPreview({ preview, Markdown, copy, close }: Props) {
       paddingRight: 7, minHeight: 52, borderBottomColor: colors.line, borderBottomWidth: 1 }}>
       <Text testID="preview-title" numberOfLines={1} ellipsizeMode="middle"
         style={{ flex: 1, color: colors.punctuation, fontWeight: '600', fontSize: 16 }}>{preview.name}</Text>
-      {text ? <Action id="preview-copy" label="Copy" title="Copy source" color={colors.key} onPress={copySource} /> : null}
+      {text ? <Action id="preview-copy" label={navigation ? 'Copy page' : 'Copy'} title={navigation ? 'Copy current page' : 'Copy source'}
+        color={colors.key} onPress={() => copySource(text, copy, setMessage)} /> : null}
       {'openExternal' in preview && <Action id="preview-open-external" label="Open in…" disabled={opening}
         onPress={openExternal} color={colors.key} />}
       {preview.exportFile && <ExportAction save={preview.exportFile} color={colors.key} message={setMessage} />}
       <Action id="preview-close" label="Close" color={colors.key} onPress={close} />
     </View>
     {message ? <Text accessibilityLiveRegion="polite" style={{ color: colors.punctuation, margin: 12 }}>{message}</Text> : null}
-    <PreviewBody preview={preview} Markdown={Markdown} controls={controls} failed={failed} dark={dark} />
+    <PreviewBody key={navigation?.index} preview={visible} Markdown={Markdown} controls={controls} failed={failed} dark={dark} />
+    {navigation && <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderTopWidth: 1, borderColor: colors.line }}>
+      <PageNavigation navigation={navigation} controls={controls} loading={loading} />
+      {loading && <ActivityIndicator color={colors.key} />}
+    </View>}
   </View>;
 }
 

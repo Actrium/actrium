@@ -180,7 +180,10 @@ function parseExport(value: unknown): FileExportSaveInput {
 
 type StoredFile = { fileId: string; name: string; size: number; type: string };
 type TextWrite = ({ name: string } | { fileId: string }) & { content: string };
-type TextEdit = { fileId: string; oldString: string; newString: string; replaceAll?: boolean };
+type TextEdit = { fileId: string; newString: string } & (
+  | { oldString: string; replaceAll?: boolean }
+  | { insertAt: 'start' | 'end' | number }
+);
 type EditedFile = StoredFile & { replacements: number };
 
 export function encodeStoredFileRequest(key: string, request: object): string {
@@ -215,8 +218,18 @@ function parseTextWrite(value: unknown): TextWrite {
 
 function parseTextEdit(value: unknown): TextEdit {
   const input = asObject(value, 'fs.edit');
+  const fileId = parseCachedFileId(input.fileId).toLowerCase();
+  const { insertAt } = input;
+  if (insertAt !== undefined) {
+    if (input.oldString !== undefined || input.replaceAll !== undefined ||
+        (insertAt !== 'start' && insertAt !== 'end' &&
+          !(typeof insertAt === 'number' && Number.isSafeInteger(insertAt) && insertAt > 0))) {
+      throw new Error('Specify start, end or a positive line number for insertion.');
+    }
+    return { fileId, insertAt, newString: requireString(input.newString, 'newString') };
+  }
   return {
-    fileId: parseCachedFileId(input.fileId).toLowerCase(),
+    fileId,
     oldString: requireString(input.oldString, 'oldString'),
     newString: requireString(input.newString, 'newString', true),
     replaceAll: optionalBoolean(input.replaceAll, 'replaceAll') ?? false,

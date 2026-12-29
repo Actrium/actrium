@@ -32,6 +32,33 @@ type Result<T> = std::result::Result<T, Error>;
 
 const CHUNK: usize = 256 * 1024;
 
+#[cfg(target_os = "macos")]
+mod text;
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum InsertAt {
+    Start,
+    End,
+    #[serde(untagged)]
+    After(std::num::NonZeroUsize),
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+enum EditTarget {
+    Match {
+        old_string: String,
+        #[serde(default)]
+        replace_all: bool,
+    },
+    Insert {
+        insert_at: InsertAt,
+    },
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "action",
@@ -48,10 +75,9 @@ enum Request {
     #[cfg(target_os = "macos")]
     EditText {
         file_id: Uuid,
-        old_string: String,
         new_string: String,
-        #[serde(default)]
-        replace_all: bool,
+        #[serde(flatten)]
+        target: EditTarget,
     },
     Write {
         transfer: u64,
@@ -251,18 +277,13 @@ impl Files<'_> {
         match op {
             #[cfg(target_os = "macos")]
             Request::WriteText {
-                file_id,
-                name,
+                file_id: None,
+                name: Some(name),
                 content,
-            } => return self.write_text(file_id, name, content),
+            } => return self.create_text(name, content),
             #[cfg(target_os = "macos")]
-            Request::EditText {
-                file_id,
-                old_string,
-                new_string,
-                replace_all,
-            } => {
-                return self.edit_text(file_id, &old_string, &new_string, replace_all);
+            change @ (Request::WriteText { .. } | Request::EditText { .. }) => {
+                return self.replace_text(change);
             }
             Request::Write {
                 transfer,
@@ -470,92 +491,156 @@ fn discard(path: &Path) -> Result<()> {
     }
 }
 
+// This entry point is separate from file_operation. Both paths are supplied
+// by the native picker broker, never decoded from a Guest request.
 #[cfg(target_os = "macos")]
-impl Files<'_> {
-    fn check_text_size(size: u64) -> Result<()> {
-        if size > 16 * 1024 * 1024 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Text editing is limited to 16 MiB for both input and output",
-            )
-            .into());
-        }
-        Ok(())
+pub fn stage_reference_text(
+    source_path: String,
+    output_path: String,
+    request: String,
+    remaining_millis: u64,
+) -> Result<u64> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let deadline = std::time::Instant::now()
+        .checked_add(Duration::from_millis(remaining_millis))
+        .ok_or(Error::Invalid)?;
+    let policy = text::Policy::Reference(deadline);
+    policy.check_deadline()?;
+    if request.len() > 360_000 {
+        return Err(Error::Invalid);
     }
-
-    fn read_text(&self, id: Uuid) -> Result<(Metadata, String)> {
-        let (meta, path) = self.resolve(id)?;
-        Self::check_text_size(meta.size)?;
-        let text = fs::read_to_string(path)?;
-        if text.contains('\0') {
-            return Err(Error::Invalid);
-        }
-        Ok((meta, text))
+    let change: Request = serde_json::from_str(&request).map_err(|_| Error::Invalid)?;
+    change.target_id()?;
+    let mut source = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source_path)?;
+    let info = source.metadata()?;
+    if !info.is_file() {
+        return Err(Error::Invalid);
     }
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output_path)?;
+    let mut out = text::Output::new(output, policy);
+    let count = change.transform(&mut source, info.len(), &mut out)?;
+    out.finish()?;
+    Ok(count.unwrap_or_default() as u64)
+}
 
-    fn write_text(&self, id: Option<Uuid>, name: Option<String>, text: String) -> Result<Value> {
-        if text.contains('\0') {
-            return Err(Error::Invalid);
-        }
-        match (id, name) {
-            (Some(id), None) => {
-                let (meta, _) = self.read_text(id)?;
-                self.replace_text(meta, &text)
+#[cfg(not(target_os = "macos"))]
+pub fn stage_reference_text(_: String, _: String, _: String, _: u64) -> Result<u64> {
+    Err(Error::Invalid)
+}
+
+#[cfg(target_os = "macos")]
+impl Request {
+    fn target_id(&self) -> Result<Uuid> {
+        match self {
+            Self::WriteText {
+                file_id: Some(id),
+                name: None,
+                ..
             }
-            (None, Some(name)) => {
-                let meta = Metadata::new(name, text.len() as u64, "text/plain".into())?;
-                let dir = self.tmp.join(format!("{TEXT_STAGE}{}", meta.file_id));
-                if !text.is_empty() {
-                    self.write(&dir, 0, text.as_bytes())?;
-                }
-                self.finish(&dir, meta)
-            }
+            | Self::EditText { file_id: id, .. } => Ok(*id),
             _ => Err(Error::Invalid),
         }
     }
 
-    fn edit_text(&self, id: Uuid, old: &str, new: &str, all: bool) -> Result<Value> {
-        if old.is_empty() || old == new || new.contains('\0') {
+    fn transform(
+        self,
+        source: &mut File,
+        size: u64,
+        out: &mut text::Output,
+    ) -> Result<Option<usize>> {
+        match self {
+            Self::WriteText { content, .. } if !content.contains('\0') => {
+                out.rewrite(source, size, &content)?;
+                Ok(None)
+            }
+            Self::EditText {
+                target, new_string, ..
+            } if !new_string.contains('\0') => match target {
+                EditTarget::Insert { insert_at } if !new_string.is_empty() => {
+                    out.insert(source, size, insert_at, &new_string)?;
+                    Ok(Some(1))
+                }
+                EditTarget::Match {
+                    old_string,
+                    replace_all,
+                } if !old_string.is_empty() && old_string != new_string => out
+                    .replace(source, size, &old_string, &new_string, replace_all)
+                    .map(Some),
+                _ => Err(Error::Invalid),
+            },
+            _ => Err(Error::Invalid),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Files<'_> {
+    fn create_text(&self, name: String, text: String) -> Result<Value> {
+        if text.contains('\0') {
             return Err(Error::Invalid);
         }
-        let (meta, text) = self.read_text(id)?;
-        let count = text.matches(old).count();
-        if count == 0 || (!all && count != 1) {
-            let reason = if count == 0 {
-                "Text not found"
-            } else {
-                "Multiple matches"
-            };
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason).into());
+        let meta = Metadata::new(name, text.len() as u64, "text/plain".into())?;
+        let dir = self.tmp.join(format!("{TEXT_STAGE}{}", meta.file_id));
+        if !text.is_empty() {
+            self.write(&dir, 0, text.as_bytes())?;
         }
-        let size = meta.size - (count * old.len()) as u64 + count as u64 * new.len() as u64;
-        Self::check_text_size(size)?;
-        let mut result = self.replace_text(meta, &text.replace(old, new))?;
-        result["replacements"] = count.into();
-        Ok(result)
+        self.finish(&dir, meta)
     }
 
-    fn replace_text(&self, mut meta: Metadata, text: &str) -> Result<Value> {
+    fn replace_text(&self, change: Request) -> Result<Value> {
+        let id = change.target_id()?;
         use rustix::fs::{CWD, RenameFlags, renameat_with};
-        let size = text.len() as u64;
-        // Both reclaiming stale transfers and replacing the text can change usage.
-        self.invalidate_usage()?;
-        if size > MAX_FILE || self.used(true)? - meta.size > MAX_ORIGIN - size {
+        let (mut meta, path) = self.resolve(id)?;
+        if meta.size > MAX_FILE {
             return Err(Error::QuotaExceeded);
         }
-        meta.size = size;
-        let target = self.files.join(meta.file_id.to_string());
-        let dir = self.tmp.join(format!("{TEXT_STAGE}{}", meta.file_id));
+        let mut source = File::open(path)?;
+        // Reclaim stale transfers before creating a new stage under the origin lock.
+        self.invalidate_usage()?;
+        let other = self
+            .used(true)?
+            .checked_sub(meta.size)
+            .ok_or(Error::Invalid)?;
+        let limit = MAX_FILE.min(MAX_ORIGIN.checked_sub(other).ok_or(Error::QuotaExceeded)?);
+        let target = self.files.join(id.to_string());
+        let dir = self.tmp.join(format!("{TEXT_STAGE}{id}"));
         fs::create_dir(&dir)?;
-        File::create_new(dir.join("part"))?.write_all(text.as_bytes())?;
-        let mut result = Self::stage(&dir, &meta)?;
-        // Swap metadata and contents together. Interrupted cleanup is reclaimed by used().
-        renameat_with(CWD, &dir, CWD, target, RenameFlags::EXCHANGE).map_err(io::Error::from)?;
-        // A failure here must not prompt the caller to replay an already committed edit.
-        if let Err(error) = discard(&dir) {
-            result["cleanupWarning"] = error.to_string().into();
+        let commit = || -> Result<Value> {
+            let mut out = text::Output::new(
+                File::create_new(dir.join("part"))?,
+                text::Policy::Stored(limit),
+            );
+            let replacements = change.transform(&mut source, meta.size, &mut out)?;
+            meta.size = out.finish()?;
+            let mut result = Self::stage(&dir, &meta)?;
+            if let Some(count) = replacements {
+                result["replacements"] = count.into();
+            }
+            renameat_with(CWD, &dir, CWD, target, RenameFlags::EXCHANGE)
+                .map_err(io::Error::from)?;
+            Ok(result)
+        };
+        let mut result = commit();
+        // Before exchange the stage holds partial output, afterwards it holds the old copy.
+        if let Err(cleanup) = discard(&dir) {
+            match &mut result {
+                Ok(value) => value["cleanupWarning"] = cleanup.to_string().into(),
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "Text edit failed ({error}) and cleanup failed: {cleanup}"
+                    ))
+                    .into());
+                }
+            }
         }
-        Ok(result)
+        result
     }
 }
 
@@ -673,9 +758,7 @@ mod tests {
         let editor = open();
         let files = writer.files("one").unwrap();
         leave_quota(&files, 5);
-        let text = files
-            .write_text(None, Some("note".into()), "a".into())
-            .unwrap();
+        let text = files.create_text("note".into(), "a".into()).unwrap();
         let id = serde_json::from_value(text["fileId"].clone()).unwrap();
         let active = files.tmp.join("upload");
         files.write(&active, 0, b"x").unwrap();
@@ -684,7 +767,14 @@ mod tests {
         editor
             .files("one")
             .unwrap()
-            .edit_text(id, "a", "abcd", false)
+            .replace_text(Request::EditText {
+                file_id: id,
+                new_string: "abcd".into(),
+                target: EditTarget::Match {
+                    old_string: "a".into(),
+                    replace_all: false,
+                },
+            })
             .unwrap();
         let files = writer.files("one").unwrap();
         assert!(matches!(
@@ -701,13 +791,17 @@ mod tests {
         let db = GuestLocalStorage::new(dir.path().join("db").display().to_string());
         let files = db.files("one").unwrap();
         leave_quota(&files, 5);
-        let text = files
-            .write_text(None, Some("note".into()), "abcd".into())
-            .unwrap();
+        let text = files.create_text("note".into(), "abcd".into()).unwrap();
         let id = serde_json::from_value(text["fileId"].clone()).unwrap();
         let active = files.tmp.join("upload");
         files.write(&active, 0, b"x").unwrap();
-        files.write_text(Some(id), None, "a".into()).unwrap();
+        files
+            .replace_text(Request::WriteText {
+                file_id: Some(id),
+                name: None,
+                content: "a".into(),
+            })
+            .unwrap();
         files.write(&active, 1, b"xyz").unwrap();
         assert_eq!(fs::read(active.join("part")).unwrap(), b"xxyz");
     }

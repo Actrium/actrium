@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 
 nonisolated final class RendererLocalFile: Sendable {
     enum Failure: LocalizedError {
-        case unavailable, changed, invalidOffset, tooManyOpenFiles
+        case unavailable, changed, invalidOffset, tooManyOpenFiles, savedButUnavailable
 
         var errorDescription: String? {
             switch self {
+            case .savedButUnavailable: "The original was saved but could not be reopened. Select it again."
             case .unavailable: "The selected file is unavailable."
             case .changed: "The selected file changed. Select it again."
             case .invalidOffset: "Invalid selected file read offset."
@@ -24,10 +25,11 @@ nonisolated final class RendererLocalFile: Sendable {
     private let modificationSeconds: Int
     private let modificationNanoseconds: Int
 
-    let stored: Bool
+    enum Source: Sendable { case pickedFile, photo, storedCopy }
+    let source: Source
 
-    init(url: URL, type: UTType? = nil, stored: Bool = false) throws {
-        self.stored = stored
+    init(url: URL, type: UTType? = nil, source: Source = .pickedFile, id: UUID = UUID()) throws {
+        self.source = source
         let scoped = url.startAccessingSecurityScopedResource()
         var opened = false
         defer { if scoped && !opened { url.stopAccessingSecurityScopedResource() } }
@@ -45,7 +47,7 @@ nonisolated final class RendererLocalFile: Sendable {
         modificationSeconds = info.st_mtimespec.tv_sec
         modificationNanoseconds = info.st_mtimespec.tv_nsec
         let mime = (type ?? UTType(filenameExtension: url.pathExtension))?.preferredMIMEType ?? ""
-        reference = .init(fileId: UUID(), name: url.lastPathComponent, size: Int(info.st_size), type: mime)
+        reference = .init(fileId: id, name: url.lastPathComponent, size: Int(info.st_size), type: mime)
         opened = true
     }
 
@@ -67,6 +69,30 @@ nonisolated final class RendererLocalFile: Sendable {
         }
         try checkUnchanged()
         return data
+    }
+
+    var textPageCount: Int {
+        let stride = GuestFileAccessCall.textPageBytes
+        return max(1, (reference.size + stride - 1) / stride)
+    }
+
+    // Boundaries move back together when a UTF-8 scalar spans two pages.
+    // Reading at most three preceding bytes keeps random page access cheap.
+    func textPreviewPage(_ index: Int) throws -> Data {
+        guard reference.size <= GuestFileAccessCall.textPreviewBytes,
+              (0..<textPageCount).contains(index) else { throw Failure.invalidOffset }
+        let stride = GuestFileAccessCall.textPageBytes
+        let start = index * stride
+        let end = min(start + stride, reference.size)
+        let base = max(0, start - 3)
+        let data = try read(offset: base, count: end - base + 1)
+        func boundary(_ offset: Int) -> Int {
+            var pos = offset - base
+            if offset == reference.size { return pos }
+            while pos > max(0, offset - base - 3), data[pos] & 0xc0 == 0x80 { pos -= 1 }
+            return pos
+        }
+        return data.subdata(in: boundary(start)..<boundary(end))
     }
 
     func documentURL() throws -> URL {

@@ -194,6 +194,9 @@ final class RendererProcessPool: ObservableObject {
     var filePreviewWindow: ((UUID, Int) throws -> NSWindow)? {
         didSet { fileImport.previewWindow = filePreviewWindow }
     }
+    var canWriteReference: ((UUID, Int) -> Bool)? {
+        didSet { localStorage.canWriteReference = canWriteReference }
+    }
     var fileImportWindow: ((UUID, Int) -> NSWindow?)?
     var fileExportWindow: ((UUID, Int) -> NSWindow?)?
     var fingerprintWorkerMap: [String: String] = [:]
@@ -1125,7 +1128,7 @@ final class RendererProcessPool: ObservableObject {
                 guard self.worker(for: tabId) === worker else { return nil }
                 if let id = call.fileId, call.action == "reference" {
                     guard let file = try? self.fileImport.file(id, tabId: tabId, reloadKey: reloadKey),
-                          file.stored || self.fileImportWindow?(tabId, reloadKey) != nil else { return nil }
+                          file.source == .storedCopy || self.fileImportWindow?(tabId, reloadKey) != nil else { return nil }
                 }
                 return self.fileExportWindow?(tabId, reloadKey)
             }

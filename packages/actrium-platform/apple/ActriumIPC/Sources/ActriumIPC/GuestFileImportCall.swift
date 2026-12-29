@@ -93,6 +93,8 @@ public struct GuestFileAccessCall: Codable, Sendable {
     public static let timeoutSeconds = 30
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
+    public static let textPreviewBytes = 16 * 1024 * 1024
+    public static let textPageBytes = 1024 * 1024
 
     public enum Operation: String, Codable, Sendable { case read, image, thumbnail, preview, pdfPage, previewLayout, external, release }
 
@@ -146,6 +148,7 @@ public struct GuestFileAccessReply: Codable, Sendable {
     public let error: String?
 
     public let previewName: String?
+    public let textPageCount: Int?
     public let page: Page?
 
     public struct Page: Codable, Sendable {
@@ -160,7 +163,9 @@ public struct GuestFileAccessReply: Codable, Sendable {
         }
     }
 
-    public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil, page: Page? = nil) {
+    public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil,
+                textPageCount: Int? = nil, page: Page? = nil) {
+        self.textPageCount = textPageCount
         self.page = page
         self.id = id
         self.previewName = previewName
