@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
 import { assuranceStatuses, type AssuranceStatus, type Health } from './discovery-assurance';
+import { discoveryCopy } from './discovery-copy';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
   type DiscoveredPackage, type DiscoveryConnection, type Inspection, type Summary,
@@ -15,8 +16,10 @@ export const appearance = {
 } satisfies Record<AssuranceStatus, { color: string; fill: string; label: string }>;
 
 export function Indicator({ health, id }: { health?: Health; id: string }) {
-  const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
-  return <View testID={id} accessibilityLabel={tone.label}
+  const status = health?.status ?? 'UNKNOWN';
+  const tone = appearance[status] ?? appearance.UNKNOWN;
+  const label = discoveryCopy().statuses[status] ?? discoveryCopy().statuses.UNKNOWN;
+  return <View testID={id} accessibilityLabel={label}
     style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone.color }} />;
 }
 
@@ -55,6 +58,7 @@ function Edges({ paths, zoom, inspect }: Pick<ReturnType<typeof topologyLayout>,
 }
 
 export function DiscoveryTopology({ packages, connection, summary, inspect }: Props) {
+  const copy = discoveryCopy();
   const { activeIds } = summary;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [manual, setManual] = useState<number>();
@@ -102,12 +106,14 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                     {nodes.map((instance, index) => {
                       const id = instance?.id;
                       const health = id ? summary.instanceHealth.get(id) : undefined;
-                      const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
+                      const status = health?.status ?? 'UNKNOWN';
+                      const tone = appearance[status] ?? appearance.UNKNOWN;
+                      const statusLabel = copy.statuses[status] ?? copy.statuses.UNKNOWN;
                       const title = !id && item.shared ? (displayName || item.reference) : many ? name + ' · ' + (index + 1) : name;
                       const key = id ?? 'missing-' + item.reference;
                       return (
                         <Pressable key={key} testID={'node-' + key} accessibilityRole="button"
-                          accessibilityLabel={[title, item.role, id, tone.label, !item.active && 'Inactive'].filter(Boolean).join(', ')}
+                          accessibilityLabel={[title, item.role, id, statusLabel, !item.active && copy.ui.inactive].filter(Boolean).join(', ')}
                           onPress={() => inspect({ kind: 'Node', reference: item.reference, id })}
                           style={[styles.card, !item.active && styles.inactive, { width: cardWidth * zoom, height: cardHeight * zoom,
                             borderStyle: id ? 'solid' : 'dashed', borderColor: tone.color, backgroundColor: tone.fill }]}>
@@ -123,15 +129,15 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
           </ScrollView>
           {summary.shared.map(group => (
             <View key={JSON.stringify(group.references)} style={styles.candidates}>
-              <Text style={styles.caption}>Shared candidates · {group.references.join(', ')}</Text>
+              <Text style={styles.caption}>{copy.ui.sharedCandidates} · {group.references.join(', ')}</Text>
               <View style={styles.legend}>
                 {group.ids.map((id, index) => {
                   const health = summary.instanceHealth.get(id);
                   return (
-                    <Pressable key={id} accessibilityRole="button" accessibilityLabel={'Shared candidate ' + id}
+                    <Pressable key={id} accessibilityRole="button" accessibilityLabel={copy.ui.sharedCandidate + ' ' + id}
                       testID={'node-' + id} style={styles.row} onPress={() => inspect({ kind: 'Candidate', id })}>
                       <Indicator id={'status-' + id} health={health} />
-                      <Text style={styles.caption}>{activeIds.has(id) ? 'Candidate' : 'Inactive · Candidate'} {index + 1}</Text>
+                      <Text style={styles.caption}>{activeIds.has(id) ? copy.ui.candidate : `${copy.ui.inactive} · ${copy.ui.candidate}`} {index + 1}</Text>
                     </Pressable>
                   );
                 })}
@@ -145,7 +151,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
           {assuranceStatuses.map(status => (
             <View key={status} style={styles.row}>
               <Indicator health={{ status }} id={'key-' + status} />
-              <Text style={styles.caption}>{appearance[status].label}</Text>
+              <Text style={styles.caption}>{copy.statuses[status]}</Text>
             </View>
           ))}
         </View>
@@ -153,7 +159,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
           <Pressable accessibilityRole="button" accessibilityLabel="Zoom out"
             onPress={() => setManual(Math.max(0.6, zoom - 0.2))}><Text style={styles.control}>−</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Fit topology"
-            onPress={() => setManual(undefined)}><Text style={styles.control}>Fit</Text></Pressable>
+            onPress={() => setManual(undefined)}><Text style={styles.control}>{copy.ui.fit}</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Zoom in"
             onPress={() => setManual(Math.min(1.8, zoom + 0.2))}><Text style={styles.control}>+</Text></Pressable>
         </View>

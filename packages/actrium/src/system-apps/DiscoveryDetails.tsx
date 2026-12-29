@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  assuranceError, assuranceReasons, assuranceSummaries, describeFinding,
+  assuranceError, describeFinding, reasonText,
   type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Finding, type Health, type NodeHealth,
 } from './discovery-assurance';
+import { discoveryCopy, type DiscoveryCopy } from './discovery-copy';
 import type { DiscoveredPackage, DiscoverySnapshot, Inspection, Summary } from './discovery-graph';
 import { appearance, Indicator } from './DiscoveryTopology';
 
@@ -65,34 +66,34 @@ function applicationIdentitySubtitle(snapshot: DiscoverySnapshot, title: string)
   return formatted !== title ? formatted : undefined;
 }
 
-function headerMeta(props: Props): { eyebrow: string; heading: string; subtitle?: string } {
+function headerMeta(props: Props, copy: DiscoveryCopy): { eyebrow: string; heading: string; subtitle?: string } {
   const { selection, snapshot, packages, title } = props;
   if (selection.kind === 'Overview') {
     return {
-      eyebrow: 'Application details',
+      eyebrow: copy.ui.applicationDetails,
       heading: title,
       subtitle: applicationIdentitySubtitle(snapshot, title),
     };
   }
   if (selection.kind === 'Links') {
-    return { eyebrow: 'Connection details', heading: 'Multiple connections' };
+    return { eyebrow: copy.ui.connectionDetails, heading: copy.ui.multipleConnections };
   }
   if (selection.kind === 'Link') {
     const source = packages.find(item => item.reference === selection.source);
     const target = packages.find(item => item.reference === selection.target);
     return {
-      eyebrow: 'Connection details',
+      eyebrow: copy.ui.connectionDetails,
       heading: `${source ? packageDisplayName(source) : selection.source} → ${target ? packageDisplayName(target) : selection.target}`,
     };
   }
   if (selection.kind === 'Candidate') {
-    return { eyebrow: 'Actr details', heading: 'Shared candidate' };
+    return { eyebrow: copy.ui.actrDetails, heading: copy.ui.sharedCandidate };
   }
   const item = packages.find(pkg => pkg.reference === selection.reference);
-  if (!item) return { eyebrow: 'Actr details', heading: selection.reference };
+  if (!item) return { eyebrow: copy.ui.actrDetails, heading: selection.reference };
   const baseHeading = packageDisplayName(item);
   return {
-    eyebrow: 'Actr details',
+    eyebrow: copy.ui.actrDetails,
     heading: nodeTitle(item, selection.id),
     subtitle: item.actrType !== baseHeading ? item.actrType : undefined,
   };
@@ -107,34 +108,45 @@ function Field({ label, value }: { label: string; value?: string | null }) {
   ) : null;
 }
 
+// Signed proof details stay in Raw JSON. The verdict summarizes the guarantees.
+const proofDetails = new Set([
+  'EGRESS_CLOSED',
+  'CONFIDENTIAL_OCI_EGRESS_CLOSED',
+  'CONFIDENTIAL_RUNTIME_VERIFIED',
+  'CONFIDENTIAL_RUNTIME_SCOPE',
+]);
+
 function Verdict({
-  health, code, findings, indicatorId = 'detail-status',
+  health, code, findings, indicatorId = 'detail-status', copy,
 }: {
   health: Health;
   code?: string;
   findings?: Finding[];
   indicatorId?: string;
+  copy: DiscoveryCopy;
 }) {
   const statusInfo = appearance[health.status] ?? appearance.UNKNOWN;
+  const statusLabel = copy.statuses[health.status] ?? copy.statuses.UNKNOWN;
   const reasonCode = code ?? health.unavailableCode;
-  const singleReasonFinding = !reasonCode && findings?.length === 1 && !findings[0].capabilityId
-    ? (assuranceReasons[findings[0].code] ?? findings[0].code)
+  const reasons = findings?.filter(finding => !proofDetails.has(finding.code)) ?? [];
+  const singleReasonFinding = !reasonCode && reasons.length === 1 && !reasons[0].capabilityId
+    ? reasonText(reasons[0].code, copy)
     : undefined;
   const summary = reasonCode
-    ? (assuranceReasons[reasonCode] ?? reasonCode)
-    : singleReasonFinding ?? assuranceSummaries[health.status];
-  const visibleFindings = singleReasonFinding ? [] : (findings ?? []);
+    ? reasonText(reasonCode, copy)
+    : singleReasonFinding ?? copy.summaries[health.status];
+  const visibleFindings = singleReasonFinding ? [] : reasons;
   return (
     <View style={[styles.verdictCard, { borderLeftColor: statusInfo.color }]}>
       <View style={styles.row}>
         <Indicator id={indicatorId} health={health} />
-        <Text style={styles.verdictTitle}>{statusInfo.label}</Text>
+        <Text style={styles.verdictTitle}>{statusLabel}</Text>
       </View>
       {summary && <Text selectable style={styles.text}>{summary}</Text>}
       {visibleFindings.length > 0 && (
         <View style={styles.findingList}>
           {visibleFindings.map((finding, index) => {
-            const { description, capabilityId } = describeFinding(finding);
+            const { description, capabilityId } = describeFinding(finding, copy);
             return (
               <View key={index} style={styles.findingItem}>
                 <Text selectable style={styles.text}>
@@ -238,8 +250,8 @@ function buildRawPayload(props: Props, evidence?: AssuranceEvidence) {
   return snapshot;
 }
 
-function RawJsonSection(props: Props) {
-  const { row, scope, reviewId, bridge, selection } = props;
+function RawJsonSection(props: Props & { copy: DiscoveryCopy }) {
+  const { row, scope, reviewId, bridge, selection, copy } = props;
   const [raw, setRaw] = useState(false);
   const [taggedEvidence, setTaggedEvidence] = useState<{ key: string; value: AssuranceEvidence }>();
   const [error, setError] = useState<string>();
@@ -310,12 +322,12 @@ function RawJsonSection(props: Props) {
   return (
     <>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: raw }} onPress={toggleRaw}>
-        <Text style={styles.action}>{raw ? 'Hide JSON' : 'Raw JSON'}</Text>
+        <Text style={styles.action}>{raw ? copy.ui.hideJson : copy.ui.rawJson}</Text>
       </Pressable>
       {raw && (
         <>
-          {loading && <Text style={styles.mutedNote}>Checking access…</Text>}
-          {error && <Text accessibilityRole="alert" style={styles.text}>{assuranceReasons[error] ?? error}</Text>}
+          {loading && <Text style={styles.mutedNote}>{copy.ui.checkingAccess}</Text>}
+          {error && <Text accessibilityRole="alert" style={styles.text}>{reasonText(error, copy)}</Text>}
           <Text selectable style={styles.codeBlock}>
             {JSON.stringify(buildRawPayload(props, currentEvidence), null, 2)}
           </Text>
@@ -325,20 +337,21 @@ function RawJsonSection(props: Props) {
   );
 }
 
-function PrimaryContents(props: Props) {
-  const { snapshot, selection, summary, reason, packages, row, inspect } = props;
+function PrimaryContents(props: Props & { copy: DiscoveryCopy }) {
+  const { snapshot, selection, summary, reason, packages, row, inspect, copy } = props;
   const { connection } = snapshot;
+  const missingStates: Record<string, string> = copy.missingStates;
   if (selection.kind === 'Overview') {
     const primaryReason = reason && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined;
     return <>
-      <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
+      <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} copy={copy} />
       {summary.currentConclusions > 0 && primaryReason && (
-        <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
+        <Field label={copy.ui.verifier} value={reasonText(primaryReason, copy)} />
       )}
     </>;
   }
   if (selection.kind === 'Links') return <>
-    <Text style={styles.label}>Choose a connection</Text>
+    <Text style={styles.label}>{copy.ui.chooseConnection}</Text>
     {selection.links.map(link => (
       <Pressable key={JSON.stringify(link)} accessibilityRole="button" onPress={() => inspect(link)}>
         <Text style={styles.action}>{link.source} → {link.target}</Text>
@@ -350,23 +363,23 @@ function PrimaryContents(props: Props) {
     const aliases = source?.dependencies.filter(dep => dep.targetPackage === selection.target).map(dep => dep.alias);
     const connected = selection.source === snapshot.frontPackage && selection.target === snapshot.primaryPackage;
     return <>
-      <Field label="Packages" value={selection.source + ' → ' + selection.target} />
-      <Field label="Topology" value={source?.active && (source.activeTargets?.has(selection.target) ?? true) ? 'Active' : 'Inactive'} />
-      <Field label="Declared dependencies" value={aliases?.join(', ')} />
+      <Field label={copy.ui.packages} value={selection.source + ' → ' + selection.target} />
+      <Field label={copy.ui.topology} value={source?.active && (source.activeTargets?.has(selection.target) ?? true) ? copy.ui.active : copy.ui.inactive} />
+      <Field label={copy.ui.declaredDependencies} value={aliases?.join(', ')} />
       {connected && connection ? <>
-        <Field label="Authenticated channel" value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
-        <Field label="From" value={connection.frontId} />
-        <Field label="To" value={connection.serviceId} />
-      </> : <Text style={styles.text}>Declared by the Application Profile. No live connection has been confirmed.</Text>}
+        <Field label={copy.ui.authenticatedChannel} value={connection.kind === 'rpc' ? 'RPC' : 'Attach'} />
+        <Field label={copy.ui.from} value={connection.frontId} />
+        <Field label={copy.ui.to} value={connection.serviceId} />
+      </> : <Text style={styles.text}>{copy.ui.unconnectedLink}</Text>}
     </>;
   }
   if (selection.kind === 'Candidate') {
     const shared = summary.shared.find(group => group.ids.includes(selection.id));
     if (!shared) return null;
     return <>
-      <Verdict health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} />
-      <Field label="Possible packages" value={shared.references.join(', ')} />
-      <Text style={styles.mutedNote}>The package reference for this candidate is unconfirmed.</Text>
+      <Verdict health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} copy={copy} />
+      <Field label={copy.ui.possiblePackages} value={shared.references.join(', ')} />
+      <Text style={styles.mutedNote}>{copy.ui.unconfirmedCandidate}</Text>
     </>;
   }
 
@@ -374,38 +387,40 @@ function PrimaryContents(props: Props) {
   if (!item) return null;
   const { instance, missing } = nodeDiscoveryState(props, item);
   const health = instance && summary.instanceHealth.get(instance.id);
+  const missingSummary = Object.hasOwn(missingStates, missing) ? missingStates[missing] : missing;
   return <>
-    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missing} />}
+    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missingSummary} copy={copy} />}
     {health && <Verdict health={health} code={health.unavailableCode ??
       (!row && health.status === 'UNKNOWN' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)}
-      findings={row?.findings} />}
+      findings={row?.findings} copy={copy} />}
     {item.shared?.ids.map(id => (
       <Pressable key={id} accessibilityRole="button" onPress={() => inspect({ kind: 'Candidate', id })}>
-        <Text style={styles.action}>Shared candidate · {id}</Text>
+        <Text style={styles.action}>{copy.ui.sharedCandidate} · {id}</Text>
       </Pressable>
     ))}
-    <Field label="Lookup" value={item.lookup?.limitReached ? 'Instance lookup limit reached' :
+    <Field label={copy.ui.lookup} value={item.lookup?.limitReached ? copy.ui.lookupLimitReached :
       item.instances.length ? item.lookup?.errorMessage : undefined} />
   </>;
 }
 
 export function DiscoveryDetails(props: Props) {
-  const meta = headerMeta(props);
+  const copy = discoveryCopy();
+  const meta = headerMeta(props, copy);
   return (
     <View style={styles.drawer}>
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <Text style={styles.eyebrow}>{meta.eyebrow}</Text>
           <Pressable accessibilityRole="button" onPress={() => props.inspect()}>
-            <Text style={styles.closeAction}>Close</Text>
+            <Text style={styles.closeAction}>{copy.ui.close}</Text>
           </Pressable>
         </View>
         <Text accessibilityRole="header" style={styles.title}>{meta.heading}</Text>
         {meta.subtitle && <Text style={styles.subtitle}>{meta.subtitle}</Text>}
       </View>
       <ScrollView contentContainerStyle={styles.content}>
-        <PrimaryContents {...props} />
-        {props.selection.kind !== 'Links' && <RawJsonSection {...props} />}
+        <PrimaryContents {...props} copy={copy} />
+        {props.selection.kind !== 'Links' && <RawJsonSection {...props} copy={copy} />}
       </ScrollView>
     </View>
   );

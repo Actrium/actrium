@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { discoveryCopy, enDiscoveryCopy, type DiscoveryCopy } from './discovery-copy';
 
 export type AssuranceScope = {
   tabId: string;
@@ -42,74 +43,29 @@ export type AssuranceBridge = {
   }): Promise<{ reviewId: string; evidence: AssuranceEvidence }>;
 };
 
-export const assuranceSummaries: Record<AssuranceStatus, string> = {
-  CONTROLLED: 'No data egress permissions were identified under the current policy.',
-  PRECHECK_CONTROLLED: 'Declared permissions passed precheck; host runtime was not independently verified.',
-  UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
-  UNCONTROLLED: 'Does not meet the current privacy policy.',
-};
+export const assuranceSummaries: Record<AssuranceStatus, string> = enDiscoveryCopy.summaries;
 
-export const assuranceReasons: Record<string, string> = {
-  NATIVE_RUNTIME: 'Runs as native code outside a verifiable sandbox.',
-  CONFIDENTIAL_RUNTIME_VERIFIED: 'Current confidential runtime admission verified.',
-  CONFIDENTIAL_RUNTIME_SCOPE: 'Deployment and GPU lease commitment',
-  UNKNOWN_PROFILE: 'Uses an unrecognized runtime profile.',
-  UNKNOWN_HOST_CAPABILITY_CATALOG: 'Host permission catalog could not be verified.',
-  UNKNOWN_HOST_COMPONENT: 'Uses an interface component not recognized by the verifier.',
-  UNIMPLEMENTED_HOST_CAPABILITY: 'Requests an unsupported host permission',
-  POSSIBLE_EGRESS: 'Can send or store data outside verified app boundaries',
-  UI_OUTPUT: 'Displays user interface on your screen.',
-  UNCLASSIFIED_CAPABILITY: 'Requests a permission with unknown privacy impact',
-  UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package archive was not available to the verifier.',
-  UNVERIFIED_HOST_EVIDENCE: 'Declared permissions passed precheck; host runtime was not independently verified.',
-  EVIDENCE_UNAVAILABLE: 'This component has not reported its verification status yet.',
-  EVIDENCE_INVALID: 'Runtime verification report could not be validated.',
-  ASSURANCE_PENDING: 'Verification in progress…',
-  ASSURANCE_EXPIRED: 'Verification check expired. Refresh to check again.',
-  ASSURANCE_INVALID: 'Verification signature could not be validated.',
-  ASSURANCE_QUERY_LIMIT: 'Too many instances to verify in a single check.',
-  PACKAGE_UNCONFIRMED: 'Could not confirm that this instance runs the declared package.',
-  MEMBERS_UNCONFIRMED: 'Application membership is not confirmed remotely.',
-  MEMBER_ASSURANCE_UNAVAILABLE: 'One or more components lack a current verification check.',
-  VERIFIER_NOT_CONFIGURED: 'No verifier is configured to check permissions for this application.',
-  VERIFIER_UNAVAILABLE: 'Verification service is currently unavailable.',
-  VERIFIER_TRUST_INVALID: 'Verification service configuration or connection could not be trusted.',
-  POLICY_UNSUPPORTED: 'Application verification policy changed or is unavailable.',
-  STATE_CHANGED: 'Component state changed. Refresh the graph.',
-  discovery_service_changed: 'The service connection changed. Refresh the graph.',
-  PERMISSION_DENIED: 'You do not have permission to view detailed runtime evidence.',
-  UNAUTHENTICATED: 'This tab could not be authenticated with the verifier.',
-};
+export const assuranceReasons: Record<string, string> = enDiscoveryCopy.reasons;
 
-const egressCapabilityDescriptions: Record<string, string> = {
-  'net.https': 'Can connect to external websites or APIs over HTTPS',
-  'net.http': 'Can make unencrypted HTTP requests to external networks',
-  'fs.data.read-write': 'Can save persistent files to storage',
-  'wasi.data.read-write': 'Can save persistent files to storage',
-  'host:local-storage.setItem': 'Can store data locally on this device',
-  'host:local-storage.replaceItems': 'Can store or replace local data on this device',
-  'host:clipboard.writeText': 'Can copy content to your system clipboard',
-  'host:file-export.save': 'Can export or save files to your device',
-  'host:file-import.openPreview': 'Can open imported files in an external preview',
-  'host:speech.recognize': 'Can send audio to speech recognition services',
-  'host:tts.speak': 'Can send text to speech synthesis services',
-  'host:tab.setTitle': 'Can update the tab title',
-  'host:oci.guest-log': 'Can write container logs on the host',
-  'host:wasm.guest-log': 'Can write runtime logs on the host',
-  'host:wasm.legacy-rpc': 'Can send legacy RPC calls without scoped boundary checks',
-  'actr.stream.send': 'Can send data streams outside scoped RPC checks',
-};
+export function reasonText(code: string, copy: DiscoveryCopy = discoveryCopy()): string {
+  const reasons: Record<string, string> = copy.reasons;
+  return Object.hasOwn(reasons, code) ? reasons[code] : code;
+}
 
-export function describeFinding({ code, capabilityId }: Finding): { description: string; capabilityId?: string } {
+export function describeFinding(
+  { code, capabilityId }: Finding,
+  copy: DiscoveryCopy = discoveryCopy(),
+): { description: string; capabilityId?: string } {
+  const capabilities: Record<string, string> = copy.egressCapabilities;
   if (code === 'POSSIBLE_EGRESS' && capabilityId) {
-    if (Object.hasOwn(egressCapabilityDescriptions, capabilityId)) {
-      return { description: egressCapabilityDescriptions[capabilityId], capabilityId };
+    if (Object.hasOwn(capabilities, capabilityId)) {
+      return { description: capabilities[capabilityId], capabilityId };
     }
     if (capabilityId.startsWith('net:https://')) {
-      return { description: egressCapabilityDescriptions['net.https'], capabilityId };
+      return { description: capabilities['net.https'], capabilityId };
     }
   }
-  return { description: assuranceReasons[code] ?? code, capabilityId };
+  return { description: reasonText(code, copy), capabilityId };
 }
 
 export function sameScope(a: AssuranceScope, b: AssuranceScope): boolean {

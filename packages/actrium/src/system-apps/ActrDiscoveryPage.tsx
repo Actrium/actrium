@@ -4,6 +4,7 @@ import {
   effectiveHealth, useAssurance,
   type AssuranceBridge, type AssuranceScope,
 } from './discovery-assurance';
+import { discoveryCopy } from './discovery-copy';
 import {
   discoveredPackages, summarizeDiscovery,
   type DiscoveryConnection, type DiscoverySnapshot, type Inspection, type InstanceLookup,
@@ -169,13 +170,14 @@ function useDiscoveryContent({ tabId, source, onSelect, onInitialSource, bridge:
 }
 
 function ApplicationTabList({ tabs, onSelect }: { tabs: ApplicationTab[]; onSelect: (tab: ApplicationTab) => void }) {
+  const copy = discoveryCopy();
   if (tabs.length === 0) {
-    return <Text style={styles.message}>Open an application in a tab to discover its ACTRs.</Text>;
+    return <Text style={styles.message}>{copy.ui.openAppHint}</Text>;
   }
 
   return (
     <View style={styles.tabList}>
-      <Text style={styles.listTitle}>Choose an application tab</Text>
+      <Text style={styles.listTitle}>{copy.ui.chooseApplicationTab}</Text>
       {tabs.map(tab => (
         <Pressable key={tab.tabId} accessibilityRole="button" onPress={() => onSelect(tab)} style={styles.tabRow}>
           <Text style={styles.tabTitle}>{tab.title}</Text>
@@ -221,6 +223,7 @@ function useGraph(props: DiscoveryProps) {
 }
 
 function DiscoveryView(props: DiscoveryProps) {
+  const copy = discoveryCopy();
   const { source, onSelect, bridge } = props;
   const model = useGraph(props);
   const { state, reload, loading, error, snapshot, packages, scope, assurance, summary, graphInvalidated } = model;
@@ -256,11 +259,11 @@ function DiscoveryView(props: DiscoveryProps) {
           </Pressable>
         ) : <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>}
         {source && <Pressable accessibilityRole="button" onPress={() => onSelect(null)} style={styles.refresh}>
-          <Text style={styles.refreshText}>Application Tabs</Text>
+          <Text style={styles.refreshText}>{copy.ui.applicationTabs}</Text>
         </Pressable>}
         <Pressable accessibilityRole="button" disabled={loading} onPress={() => { inspect(); reload(); }}
           style={[styles.refresh, loading && styles.disabled]}>
-          <Text style={styles.refreshText}>{loading ? 'Loading…' : 'Refresh'}</Text>
+          <Text style={styles.refreshText}>{loading ? copy.ui.loading : copy.ui.refresh}</Text>
         </Pressable>
       </View>
       {error && !snapshot && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
