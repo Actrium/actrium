@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private let zoomMenu = ZoomMenu()
     private var cancellables = Set<AnyCancellable>()
+    private var shortcutEventMonitor: Any?
     private var pendingCapabilityPrompts: [UUID: Set<String>] = [:]
 
     /// Restart restore (15-B B7) is a one-shot launch restore: only the first
@@ -83,10 +84,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // Restore multi-window session (or create initial window)
         restoreLaunchWindowsOrCreateDefault()
+        primeMainMenuSubmenus()
 
-        // Ensure focusedViewModel is set after the run loop settles
+        // Ensure focusedViewModel and SwiftUI menu delegates settle on the next run-loop tick
         DispatchQueue.main.async { [weak self] in
             self?.refreshFocusedViewModel()
+            self?.primeMainMenuSubmenus()
         }
     }
 
@@ -95,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        refreshFocusedViewModel()
+        primeMainMenuSubmenus()
         RealmServiceBindings.shared.refreshAssurance()
     }
 
@@ -109,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             persistWindowSession()
             isTerminating = true
         }
+        removeShortcutFallbackMonitor()
         RendererProcessPool.shared.shutdown()
         VaultManager.shared.lock()
     }
@@ -238,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             .store(in: &cancellables)
 
         installWindowFocusObservers()
+        installShortcutFallbackMonitor()
 
         NotificationCenter.default.publisher(
             for: XPCNotificationBridge.capabilityPermissionRequest
@@ -368,7 +375,139 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             focusedViewModel = windowControllers.first { $0.window === keyWindow }?.viewModel
             return
         }
-        focusedViewModel = windowControllers.first { $0.window?.isKeyWindow == true }?.viewModel
+        if let keyController = windowControllers.first(where: { $0.window?.isKeyWindow == true }) {
+            focusedViewModel = keyController.viewModel
+            return
+        }
+        if let actualKeyWindow = NSApp.keyWindow {
+            focusedViewModel = windowControllers.first { $0.window === actualKeyWindow }?.viewModel
+            return
+        }
+        if let mainController = windowControllers.first(where: { $0.window?.isMainWindow == true }) {
+            focusedViewModel = mainController.viewModel
+            return
+        }
+        if let lastFocused = lastFocusedBrowserViewModel,
+           windowControllers.contains(where: { $0.viewModel === lastFocused && $0.window?.isVisible == true }) {
+            focusedViewModel = lastFocused
+            return
+        }
+        focusedViewModel = windowControllers.last(where: { $0.window?.isVisible == true })?.viewModel
+    }
+
+    /// Force SwiftUI's lazy menu delegates to populate and validate top-level
+    /// submenus on launch, since Actrium suppresses its placeholder WindowGroup
+    /// and manages browser windows directly through AppKit.
+    func primeMainMenuSubmenus(in mainMenu: NSMenu? = NSApp.mainMenu) {
+        guard let mainMenu else { return }
+        for topItem in mainMenu.items {
+            guard let submenu = topItem.submenu else { continue }
+            submenu.delegate?.menuNeedsUpdate?(submenu)
+            submenu.update()
+        }
+    }
+
+    func installShortcutFallbackMonitor() {
+        guard shortcutEventMonitor == nil else { return }
+        shortcutEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: .keyDown,
+            handler: shortcutMonitorHandler
+        )
+    }
+
+    /// The exact closure registered with the local monitor. `nil` consumes the
+    /// event; returning the event lets normal routing (and the menu) continue.
+    /// A deallocated delegate must not swallow keystrokes.
+    var shortcutMonitorHandler: (NSEvent) -> NSEvent? {
+        { [weak self] event in
+            guard let self else { return event }
+            return self.handleShortcutEvent(event)
+        }
+    }
+
+    /// Whether the local key-down fallback monitor is installed.
+    var hasShortcutEventMonitor: Bool { shortcutEventMonitor != nil }
+
+    /// Removes the fallback monitor (also used when the app terminates).
+    func removeShortcutFallbackMonitor() {
+        if let shortcutEventMonitor {
+            NSEvent.removeMonitor(shortcutEventMonitor)
+            self.shortcutEventMonitor = nil
+        }
+    }
+
+    /// Body of the local monitor: returns `nil` to consume the event, or the
+    /// event itself to let normal routing continue.
+    func handleShortcutEvent(_ event: NSEvent) -> NSEvent? {
+        handleNewTabShortcutIfEligible(event) ? nil : event
+    }
+
+    /// Handles Command-T when macOS delivers the keystroke to `NSApp.sendEvent`
+    /// before SwiftUI's suppressed-scene menu bar has been opened for the first time.
+    func handleNewTabShortcutIfEligible(
+        _ event: NSEvent,
+        keyWindow: NSWindow? = NSApp.keyWindow,
+        modalWindow: NSWindow? = NSApp.modalWindow
+    ) -> Bool {
+        // Caps Lock, fn and numeric-pad flags are incidental to the shortcut.
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .function, .numericPad])
+        guard modifiers == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "t",
+              modalWindow == nil else {
+            return false
+        }
+
+        if let eventWindow = event.window {
+            guard let controller = windowControllers.first(where: { $0.window === eventWindow }) else {
+                // An auxiliary window (Settings, DevTools) is key. With no browser
+                // window left, ⌘T still opens one instead of waiting for the menu.
+                guard windowControllers.isEmpty, eventWindow.attachedSheet == nil else { return false }
+                return handleNewTabCommand(keyWindow: eventWindow) != nil
+            }
+            guard controller.window?.attachedSheet == nil else { return false }
+            focusedViewModel = controller.viewModel
+            _ = controller.viewModel.addNewTab()
+            return true
+        }
+
+        if windowControllers.isEmpty {
+            return handleNewTabCommand(keyWindow: keyWindow) != nil
+        }
+
+        return false
+    }
+
+    /// Executes the New Tab command (Command-T or File > New Tab), falling back
+    /// to a visible browser window during launch activation or opening a new
+    /// browser window when all browser windows have been closed.
+    @discardableResult
+    func handleNewTabCommand(
+        showWindowIfCreated: Bool = true,
+        keyWindow: NSWindow? = NSApp.keyWindow
+    ) -> BrowserViewModel? {
+        if let vm = focusedViewModel {
+            _ = vm.addNewTab()
+            return vm
+        }
+        if keyWindow == nil,
+           let fallback = (lastFocusedBrowserViewModel.flatMap { last in
+               windowControllers.first { $0.viewModel === last }?.viewModel
+           }) ?? windowControllers.last?.viewModel {
+            focusedViewModel = fallback
+            _ = fallback.addNewTab()
+            return fallback
+        }
+        // No browser window exists (a Settings or DevTools window may still be key).
+        if windowControllers.isEmpty {
+            let controller = createWindow(show: showWindowIfCreated, suppressLaunchRestore: true)
+            // The command explicitly asked for this window, shown or not.
+            if let controller { focusedViewModel = controller.viewModel }
+            controller?.viewModel.requestAddressBarFocus()
+            return controller?.viewModel
+        }
+        return nil
     }
 
     // MARK: - Window Management
@@ -426,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         guard let snapshot = windowSessionStore.load() else {
             // No multi-window snapshot yet — fall back to legacy single-window restore.
-            createWindow(show: showWindows)
+            claimFocusIfHidden(createWindow(show: showWindows), showWindows: showWindows)
             return
         }
 
@@ -434,7 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // User manually closed all windows before quitting: open one fresh window.
         guard !snapshot.windows.isEmpty else {
-            createWindow(show: showWindows)
+            claimFocusIfHidden(createWindow(show: showWindows), showWindows: showWindows)
             return
         }
 
@@ -475,6 +614,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
+    /// The launch-restore path may deliberately create windows without showing
+    /// them (tests, headless launch). It owns focus explicitly in that case.
+    private func claimFocusIfHidden(_ controller: MainWindowController?, showWindows: Bool) {
+        guard !showWindows, let controller else { return }
+        focusedViewModel = controller.viewModel
+        DevToolsManager.shared.activeBrowserViewModel = controller.viewModel
+    }
+
     @discardableResult
     private func createWindow(
         groupTransfer: TabGroupWindowTransfer? = nil,
@@ -511,6 +658,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         registerWindowController(windowController)
         if show {
             windowController.showWindow()
+        }
+        // A window created without being shown can never be key, so it must not
+        // become the target of focus-driven commands (New Tab, Close Tab, ...).
+        if show {
+            focusedViewModel = viewModel
         }
         refreshFocusedViewModel()
 
