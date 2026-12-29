@@ -524,7 +524,9 @@ def test_macos_delivery_requires_stable_signing() -> None:
     workflows = ROOT / ".github/workflows"
     workflow = (workflows / "_actrium-macos-release.yml").read_text(encoding="utf-8")
     snapshot = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
+    recovery = (workflows / "recover-actrium-macos.yml").read_text(encoding="utf-8")
     release = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    assert "runs-on: xcode-27" in workflow
     assert "SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}" in workflow
     assert "if: inputs.publish || inputs.signed_dry_run" in workflow
     assert "if: '!inputs.publish && !inputs.signed_dry_run'" in workflow
@@ -540,7 +542,14 @@ def test_macos_delivery_requires_stable_signing() -> None:
     assert '[[ "$PUBLISH" == false && "$SIGNED_DRY_RUN" == true && -z "$RELEASE_TAG" ]]' in workflow
     assert 'bash macos/scripts/package-dmg.sh --skip-notary' in workflow
     assert '"$SIGNING_TEAM_ID" "$NOTARIZE_DMG"' in workflow
-    for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
+    assert "uses: ./.github/workflows/_actrium-macos-release.yml" in recovery
+    assert "source_sha: ${{ needs.resolve.outputs.release_sha }}" in recovery
+    assert "tag: ${{ inputs.tag }}" in recovery
+    assert "publish: ${{ !inputs.dry_run }}" in recovery
+    assert "signed_dry_run: ${{ inputs.dry_run }}" in recovery
+    assert "replace_assets: false" in recovery
+    assert 'if [[ "$REPLACE_ASSETS" == true ]]; then upload_args+=(--clobber); fi' in workflow
+    for caller in (snapshot, recovery, _job(release, "publish-actrium-macos", "publish-loran")):
         for secret in (
             "MACOS_SIGNING_P12_BASE64",
             "MACOS_SIGNING_P12_PASSWORD",
