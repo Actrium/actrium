@@ -832,7 +832,7 @@ async fn bundled_policy_serves_keel_without_deployed_manifests() {
     refresh_digest(&mut evidence);
     assert_eq!(
         reporter.submit(&evidence).await.claims.unwrap().result,
-        AssuranceResult::Unknown as i32
+        AssuranceResult::PrecheckControlled as i32
     );
 }
 
@@ -1379,7 +1379,7 @@ async fn check_published_service(
     };
     let service_evidence =
         service.evidence(1, &service_archive, &service_host, &rules, &requested, &[]);
-    // An operator-supplied upload key by itself must never earn a passing verdict.
+    // An operator-supplied upload key alone cannot establish package verification.
     assert_unverified_package(&front.submit(&evidence).await);
     let registry = loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone());
     let root = SigningKey::from_bytes(&[42; 32]);
@@ -1445,7 +1445,10 @@ async fn check_published_service(
     if class != Some(CapabilityClass::NoEgress) {
         let claims = verify_actr_assurance(&config, &assurance, &service.id(), now_ms()).unwrap();
         let (result, code) = if class.is_none() {
-            (AssuranceResult::Unknown, "UNCLASSIFIED_CAPABILITY")
+            (
+                AssuranceResult::PrecheckControlled,
+                "UNCLASSIFIED_CAPABILITY",
+            )
         } else {
             (AssuranceResult::Uncontrolled, "POSSIBLE_EGRESS")
         };

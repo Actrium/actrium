@@ -5,7 +5,7 @@ import {
   type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Finding, type Health, type NodeHealth,
 } from './discovery-assurance';
 import type { DiscoveredPackage, DiscoverySnapshot, Inspection, Summary } from './discovery-graph';
-import { appearance, Indicator } from './DiscoveryTopology';
+import { toneFor, Indicator } from './DiscoveryTopology';
 
 type Props = {
   selection: Inspection;
@@ -108,26 +108,27 @@ function Field({ label, value }: { label: string; value?: string | null }) {
 }
 
 function Verdict({
-  health, code, findings, indicatorId = 'detail-status',
+  health, checking, code, findings, indicatorId = 'detail-status',
 }: {
   health: Health;
+  checking: boolean;
   code?: string;
   findings?: Finding[];
   indicatorId?: string;
 }) {
-  const statusInfo = appearance[health.status] ?? appearance.UNKNOWN;
+  const statusInfo = toneFor(health, checking);
   const reasonCode = code ?? health.unavailableCode;
   const singleReasonFinding = !reasonCode && findings?.length === 1 && !findings[0].capabilityId
     ? (assuranceReasons[findings[0].code] ?? findings[0].code)
     : undefined;
   const summary = reasonCode
     ? (assuranceReasons[reasonCode] ?? reasonCode)
-    : singleReasonFinding ?? assuranceSummaries[health.status];
+    : checking ? 'Verification in progress…' : singleReasonFinding ?? assuranceSummaries[health.status];
   const visibleFindings = singleReasonFinding ? [] : (findings ?? []);
   return (
     <View style={[styles.verdictCard, { borderLeftColor: statusInfo.color }]}>
       <View style={styles.row}>
-        <Indicator id={indicatorId} health={health} />
+        <Indicator id={indicatorId} health={health} checking={checking} />
         <Text style={styles.verdictTitle}>{statusInfo.label}</Text>
       </View>
       {summary && <Text selectable style={styles.text}>{summary}</Text>}
@@ -331,7 +332,7 @@ function PrimaryContents(props: Props) {
   if (selection.kind === 'Overview') {
     const primaryReason = reason && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined;
     return <>
-      <Verdict health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
+      <Verdict checking={summary.checking} health={summary.health} code={summary.currentConclusions === 0 ? primaryReason : undefined} />
       {summary.currentConclusions > 0 && primaryReason && (
         <Field label="Verifier" value={assuranceReasons[primaryReason] ?? primaryReason} />
       )}
@@ -364,7 +365,7 @@ function PrimaryContents(props: Props) {
     const shared = summary.shared.find(group => group.ids.includes(selection.id));
     if (!shared) return null;
     return <>
-      <Verdict health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} />
+      <Verdict checking={summary.checking} health={summary.instanceHealth.get(selection.id)!} findings={row?.findings} />
       <Field label="Possible packages" value={shared.references.join(', ')} />
       <Text style={styles.mutedNote}>The package reference for this candidate is unconfirmed.</Text>
     </>;
@@ -375,8 +376,8 @@ function PrimaryContents(props: Props) {
   const { instance, missing } = nodeDiscoveryState(props, item);
   const health = instance && summary.instanceHealth.get(instance.id);
   return <>
-    {!instance && !item.instances.length && <Verdict health={{ status: 'UNKNOWN' }} code={missing} />}
-    {health && <Verdict health={health} code={health.unavailableCode ??
+    {!instance && !item.instances.length && <Verdict checking={summary.checking} health={{ status: 'UNKNOWN' }} code={missing} />}
+    {health && <Verdict checking={summary.checking} health={health} code={health.unavailableCode ??
       (!row && health.status === 'UNKNOWN' && reason !== 'MEMBERS_UNCONFIRMED' ? reason : undefined)}
       findings={row?.findings} />}
     {item.shared?.ids.map(id => (

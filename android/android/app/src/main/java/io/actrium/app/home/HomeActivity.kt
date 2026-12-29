@@ -2334,7 +2334,9 @@ class HomeActivity : AppCompatActivity() {
     ): RealmAssurance? {
         return try {
             val source = discoverySource(tab) ?: return null
-            val dependencies = source.badgeDependencies() ?: return null
+            val members = source.badgePackages() ?: return null
+            val dependencies = members.filter { it.reference != source.primaryPackage }
+            val front = members.first { it.reference == source.frontPackage }
             val endpoint = withContext(Dispatchers.IO) {
                 realmServiceInvoker.discoveryEndpoint(
                     tabId = tab.tabId,
@@ -2358,7 +2360,7 @@ class HomeActivity : AppCompatActivity() {
                 source.packages.count { it.actrType == dependency.actrType } == 1
             } && instances.all { instance ->
                 !instance.limitReached && instance.errorMessage == null &&
-                    instance.actrIds.any { it in dependencyIds }
+                    (instance.actrType == front.actrType || instance.actrIds.any { it in dependencyIds })
             }
             val response = withContext(Dispatchers.IO) {
                 endpoint.applicationAssurance(endpoint.frontId, endpoint.serviceId, dependencyIds.sorted())
@@ -2370,7 +2372,7 @@ class HomeActivity : AppCompatActivity() {
             RealmAssurance.parse(
                 json = json,
                 front = endpoint.frontId,
-                service = endpoint.serviceId,
+                service = endpoint.serviceId.takeIf { members.any { it.reference == source.primaryPackage } },
                 dependencies = dependencyIds,
                 complete = complete,
             )

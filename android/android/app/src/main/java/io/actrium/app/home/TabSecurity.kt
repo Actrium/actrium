@@ -115,7 +115,7 @@ internal class RealmAssurance private constructor(
         fun parse(
             json: String,
             front: String,
-            service: String,
+            service: String?,
             dependencies: Set<String> = emptySet(),
             complete: Boolean = true,
         ): RealmAssurance {
@@ -123,7 +123,7 @@ internal class RealmAssurance private constructor(
             val rowsById = (0 until rows.length())
                 .mapNotNull { rows.optJSONObject(it) }
                 .groupBy { it.optString("actrId") }
-            val ids = dependencies + front + service
+            val ids = dependencies + listOfNotNull(front, service)
             val endpoints = ids.map { id ->
                 val row = rowsById[id]?.firstOrNull()
                 if (row == null || row.optString("stateDigestHex").isEmpty() ||

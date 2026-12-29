@@ -276,6 +276,39 @@ mod tests {
     }
 
     #[test]
+    fn missing_keel_catalog_preserves_known_risks_without_guessing_the_platform() {
+        let policy = bundled_policy().unwrap();
+        let host = parse_host_manifest(include_bytes!("../../verifier/v1/keel-host.json")).unwrap();
+        for (capability, expected) in [
+            ("host:fs.edit", AssuranceResult::PrecheckControlled),
+            ("host:tab.setTitle", AssuranceResult::Uncontrolled),
+            ("host:service.tell", AssuranceResult::Uncontrolled),
+        ] {
+            let evidence = SubmitActrStateEvidenceRequest {
+                workload: Some(WorkloadFacts {
+                    profile: host.workload_profile.clone(),
+                    ..Default::default()
+                }),
+                host: Some(Default::default()),
+                capabilities: Some(CapabilityFacts {
+                    requested_capabilities: expand_capabilities(
+                        &host.catalog,
+                        [capability].into_iter(),
+                        std::iter::empty(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert_eq!(
+                policy.evaluate(&evidence, false, false).0,
+                expected,
+                "{capability}"
+            );
+        }
+    }
+
+    #[test]
     fn bundled_keel_front_defaults_are_no_egress() {
         let policy = bundled_policy().unwrap();
         let relaxed_defaults = [

@@ -100,7 +100,7 @@ export function discoveredPackages(snapshot: DiscoverySnapshot): DiscoveredPacka
 }
 
 export function summarizeDiscovery(
-  packages: DiscoveredPackage[], rows: readonly NodeHealth[], now: number,
+  packages: DiscoveredPackage[], rows: readonly NodeHealth[], now: number, checking = false,
 ) {
   const byId = new Map(rows.map(row => [row.actrId, row]));
   const instances = new Map<string, Health>();
@@ -112,29 +112,21 @@ export function summarizeDiscovery(
   let currentConclusions = 0;
   let coveredPackages = 0;
   const shared = new Set<SharedCandidates>();
-  function record(id: string, requirePackageProof: boolean) {
+  function record(id: string) {
     const known = instances.get(id);
     if (known) return known;
     const row = byId.get(id);
     const current = row?.stateDigestHex && (row.validUntilMs ?? 0) > now;
-    if (current && activeIds.has(id)) currentConclusions += 1;
-    const unconfirmed = requirePackageProof && row?.findings.some(finding =>
-      finding.code === 'UNVERIFIED_PACKAGE_ARTIFACT' || finding.code === 'NATIVE_RUNTIME',
-    );
     const result = effectiveHealth(row, now);
-    const health: Health = current && !unconfirmed ? result : {
-      status: 'UNKNOWN', unavailableCode: result.unavailableCode
-        ?? (current && unconfirmed ? 'PACKAGE_UNCONFIRMED' : undefined),
-    };
+    const health: Health = current ? result : { status: 'UNKNOWN', unavailableCode: result.unavailableCode };
+    if (health.status !== 'UNKNOWN' && activeIds.has(id)) currentConclusions += 1;
     instances.set(id, health);
     return health;
   }
   for (const item of packages) {
     if (item.shared) shared.add(item.shared);
-    for (const { id, connected } of item.instances) {
-      // Authenticated endpoints are bound by the channel. Type-only
-      // candidates need package proof to affect the application verdict.
-      if (record(id, !connected).status === 'UNCONTROLLED' && item.active) uncontrolled.push({ id, packageReference: item.reference });
+    for (const { id } of item.instances) {
+      if (record(id).status === 'UNCONTROLLED' && item.active) uncontrolled.push({ id, packageReference: item.reference });
     }
     if (item.active && item.lookup && !item.lookup.errorMessage && !item.lookup.limitReached && item.instances.length > 0
       && item.instances.every(({ id }) => instances.get(id)?.status !== 'UNKNOWN')) {
@@ -144,7 +136,7 @@ export function summarizeDiscovery(
   // Preserve the per-node conclusion for inspection without crediting any
   // particular reference or treating ambiguous candidates as proven members.
   for (const group of shared) {
-    for (const id of group.ids) record(id, false);
+    for (const id of group.ids) record(id);
   }
   const results = Array.from(activeIds, id => instances.get(id)?.status);
   let status: AssuranceStatus = 'UNKNOWN';
@@ -153,7 +145,7 @@ export function summarizeDiscovery(
     status = results.includes('PRECHECK_CONTROLLED') ? 'PRECHECK_CONTROLLED' : 'CONTROLLED';
   }
   return {
-    activeIds, instanceHealth: instances, shared: [...shared], health: { status },
+    checking, activeIds, instanceHealth: instances, shared: [...shared], health: { status },
     coveredPackages, currentConclusions, totalInstances: activeIds.size, totalPackages: activePackages.length, uncontrolled,
   };
 }

@@ -403,10 +403,10 @@ fn check_package_policy(profile: &str, isolation: &str) {
         AssuranceResult::PrecheckControlled as i32
     );
 
-    // Unverified package + clean declarations => UNKNOWN (never green)
+    // Package availability does not change a clean precheck or prove the runtime.
     for host_verified in [false, true] {
         let (result, findings) = loaded.evaluate(&clean, false, host_verified);
-        assert_eq!(result, AssuranceResult::Unknown);
+        assert_eq!(result, AssuranceResult::PrecheckControlled);
         assert!(
             findings
                 .iter()
@@ -418,7 +418,7 @@ fn check_package_policy(profile: &str, isolation: &str) {
     assert_eq!(result, AssuranceResult::Uncontrolled);
     assert_eq!(findings[0].code, "POSSIBLE_EGRESS");
     let (result, findings) = loaded.evaluate(&make_evidence("actr.stream.send"), true, false);
-    assert_eq!(result, AssuranceResult::Unknown);
+    assert_eq!(result, AssuranceResult::PrecheckControlled);
     assert_eq!(findings[0].code, "UNCLASSIFIED_CAPABILITY");
 
     // Unverified package + red capability => UNCONTROLLED (red still wins)
@@ -450,12 +450,36 @@ fn check_package_policy(profile: &str, isolation: &str) {
             .is_none()
     );
 
-    for digest in [None, Some(vec![0; 32].into())] {
-        legacy.capabilities.as_mut().unwrap().catalog_digest = digest;
-        assert_eq!(
-            loaded.evaluate(&legacy, true, false).0,
-            AssuranceResult::Unknown
-        );
+    for profile in [NATIVE_PROFILE, LINKED_PROFILE] {
+        let mut native = clean.clone();
+        native.workload.as_mut().unwrap().profile = profile.into();
+        let (result, findings) = loaded.evaluate(&native, false, false);
+        assert_eq!(result, AssuranceResult::Uncontrolled);
+        assert_eq!(findings[0].code, "NATIVE_RUNTIME");
+    }
+
+    for kind in [profile, "unrecognized/1"] {
+        for digest in [None, Some(vec![0; 32].into())] {
+            let mut snapshot = make_evidence("unclassified");
+            snapshot.workload.as_mut().unwrap().profile = kind.into();
+            snapshot.capabilities.as_mut().unwrap().catalog_digest = digest;
+            assert_eq!(
+                loaded.evaluate(&snapshot, false, false).0,
+                AssuranceResult::PrecheckControlled
+            );
+            snapshot
+                .capabilities
+                .as_mut()
+                .unwrap()
+                .requested_capabilities
+                .push(RequestedCapability {
+                    capability_id: "net.https".into(),
+                    optional_request: false,
+                });
+            let (result, findings) = loaded.evaluate(&snapshot, false, false);
+            assert_eq!(result, AssuranceResult::Uncontrolled);
+            assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
+        }
     }
     let mut changed = manifest.clone();
     changed.catalog.capabilities.insert("new".into(), true);
@@ -478,7 +502,7 @@ fn obsolete_build_rules_are_rejected_instead_of_silently_relaxed() {
 }
 
 #[test]
-fn keel_components_must_match_the_reported_host_catalog() {
+fn unknown_keel_components_preserve_the_permission_verdict() {
     let manifest = HostManifest {
         workload_profile: KEEL_PROFILE.into(),
         catalog: HostCapabilityCatalog {
@@ -537,7 +561,7 @@ fn keel_components_must_match_the_reported_host_catalog() {
     );
     for components in [&["Svg"][..], &["Text", "Svg"]] {
         let (result, findings) = evaluate(components, "host:service.call");
-        assert_eq!(result, AssuranceResult::Unknown);
+        assert_eq!(result, AssuranceResult::PrecheckControlled);
         assert!(findings.iter().any(|f| f.code == "UNKNOWN_HOST_COMPONENT"));
     }
     let (result, findings) = evaluate(&["Svg"], "host:clipboard.writeText");

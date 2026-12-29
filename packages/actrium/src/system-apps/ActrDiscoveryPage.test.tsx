@@ -312,9 +312,9 @@ test('an independent macOS renderer can discover an application without a Verifi
     application: { status: 'UNKNOWN', unavailableCode: 'VERIFIER_NOT_CONFIGURED' },
   }));
   await press('First app');
-  expect(appColor()).toBe(yellow);
-  expect(node(front)).toBe(yellow);
-  expect(node(service)).toBe(yellow);
+  expect(appColor()).toBeUndefined();
+  expect(node(front)).toBeUndefined();
+  expect(node(service)).toBeUndefined();
   expect(texts()).not.toContain('Remote application check');
   await tap('inspect-app');
   expect(texts()).toContain('No verifier is configured to check permissions for this application.');
@@ -403,7 +403,7 @@ test('expiry retracts color and closes open node details', async () => {
   });
   expect(line('detail-status')).toBeUndefined();
   expect(texts()).not.toContain('Actr details');
-  expect(node(front)).toBe(yellow);
+  expect(node(front)).toBeUndefined();
   await tap('node-' + front);
   expect(texts()).toContain('Verification check expired. Refresh to check again.');
 });
@@ -418,11 +418,11 @@ test('each node expires at its own signed deadline without another request', asy
   });
   await press('First app');
   await act(async () => { jest.advanceTimersByTime(32_000); });
-  expect(node(front)).toBe(yellow);
+  expect(node(front)).toBeUndefined();
   expect(node(service)).toBe(light);
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   await act(async () => { jest.advanceTimersByTime(43_000); });
-  expect(node(service)).toBe(yellow);
+  expect(node(service)).toBeUndefined();
   expect(queryCount).toBe(1);
 });
 
@@ -455,7 +455,7 @@ test('a Service change invalidates colors and details and requests a fresh graph
   expect(queryCount).toBe(2);
   expect(line('detail-status')).toBeUndefined();
   expect(texts()).not.toContain('Actr details');
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   await tap('inspect-app');
   expect(texts()).toContain('The service connection changed. Refresh the graph.');
 });
@@ -537,7 +537,7 @@ test('renders a complete local precheck while the Verifier leaves membership unc
   await press('Application Tabs');
   await press('Second app');
   expect(texts().some(text => text.includes('"coveredPackages": 2'))).toBe(false);
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   await tap('inspect-app');
   expect(texts()).toContain('The service connection changed. Refresh the graph.');
 });
@@ -583,11 +583,11 @@ test('a bound downstream instance survives off → on → off without promoting 
   });
   await press('First app');
   expect(appColor()).toBe(light);
-  expect(node('bound-worker')).toBe(yellow);
+  expect(node('bound-worker')).toBeUndefined();
   enabled = true;
   await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
-  expect(appColor()).toBe(yellow);
-  expect(node('bound-worker')).toBe(yellow);
+  expect(appColor()).toBeUndefined();
+  expect(node('bound-worker')).toBeUndefined();
   await tap('node-bound-worker');
   expect(texts()).not.toContain('Managed deployment binding');
   await press('Raw JSON');
@@ -595,7 +595,7 @@ test('a bound downstream instance survives off → on → off without promoting 
   enabled = false;
   await act(async () => { notify?.({ topologyChanged: 'binding-a' }); });
   expect(appColor()).toBe(light);
-  expect(node('bound-worker')).toBe(yellow);
+  expect(node('bound-worker')).toBeUndefined();
   await tap('inspect-app');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 2')
@@ -679,12 +679,12 @@ test('a missing active binding hides its node and edge and cannot be covered by 
   downstream = [];
   await show(async scope => graphReview(scope, [['search-b', 'PRECHECK_CONTROLLED']]));
   await press('First app');
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   expect(button('node-search-b')).toBeUndefined();
   expect(button('node-missing-c')).toBeUndefined();
   expect(button('edge-b-c')).toBeUndefined();
   await tap('inspect-app');
-  expect(texts().filter(label => label === 'Unknown').length).toBeGreaterThan(1);
+  expect(texts()).toContain('No verdict');
   await press('Raw JSON');
   expect(texts().some(text => text.includes('"coveredPackages": 2') && text.includes('"totalPackages": 3')
     && text.includes('"currentConclusions": 2') && text.includes('"totalInstances": 2'))).toBe(true);
@@ -724,7 +724,7 @@ test('two instances of the same package have distinct IDs and either can color t
   expect(texts().some(text => text.includes('"actrId": "worker-two"'))).toBe(true);
 });
 
-test('a red unpinned candidate, expired claim, or limited lookup cannot count as complete', async () => {
+test('an artifact finding does not suppress red, while expiry and incomplete lookups prevent green', async () => {
   downstream = ['worker-one'];
   const scope = { tabId: 'system', sourceTabId: 'app-tab-a', sourceBindingId: 'binding-a', discoveryId: 'discovery-1' };
   const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
@@ -732,8 +732,8 @@ test('a red unpinned candidate, expired claim, or limited lookup cannot count as
   const result = graphReview(scope, [['worker-one', 'UNCONTROLLED']]);
   const now = Date.now();
   expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('UNCONTROLLED');
-  result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'UNKNOWN' });
-  expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('UNKNOWN');
+  result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'PRECHECK_CONTROLLED' });
+  expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('UNCONTROLLED');
   result.rows[2].findings.length = 0;
   result.rows[2].status = 'PRECHECK_CONTROLLED';
   expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('PRECHECK_CONTROLLED');
@@ -794,16 +794,16 @@ test('a profile without a connection keeps cycles and never authenticates candid
   expect(texts()).toContain('Application details');
 });
 
-test('unconfirmed package membership stays unknown and refresh closes inspection', async () => {
+test('a bound node with an artifact finding keeps its precheck and refresh closes inspection', async () => {
   downstream = ['worker'];
   await show(async scope => {
     const result = graphReview(scope, [['worker', 'PRECHECK_CONTROLLED']]);
-    result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'UNKNOWN' });
+    result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'PRECHECK_CONTROLLED' });
     return result;
   });
   await press('First app');
-  expect(node('worker')).toBe(yellow);
-  expect(appColor()).toBe(yellow);
+  expect(node('worker')).toBe(light);
+  expect(appColor()).toBe(light);
   await tap('edge-a-b');
   await press('Raw JSON');
   await press('Refresh');
@@ -837,7 +837,7 @@ test('discovery progress and lookup failure never imply an RPC error', async () 
   await tap('node-missing-a');
   expect(texts()).toContain('Discovering instances…');
   await act(async () => finish());
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   await tap('node-' + service);
   expect(texts()).toContain('Lookup timed out');
   await press('Raw JSON');
@@ -853,7 +853,7 @@ test('a missing Verifier does not imply that a channel was authenticated', async
     }} />);
   });
   await press('First app');
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   await tap('inspect-app');
   expect(texts()).toContain('No verifier is configured to check permissions for this application.');
   await tap('edge-a-b');
@@ -883,14 +883,30 @@ test('the outer view shows only names, colors and controls, with metadata in the
   expect(appColor()).toBe(light);
 });
 
-test('the legend and accessible names follow the four protocol results', async () => {
+test('yellow appears only while waiting for a verdict and clears on failure', async () => {
+  let finish!: () => void;
+  await show(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    throw new Error('offline');
+  });
+  await press('First app');
+  expect(appColor()).toBe(yellow);
+  expect(node(front)).toBe(yellow);
+  await tap('inspect-app');
+  expect(texts()).toContain('Verifying');
+  await act(async () => finish());
+  expect(appColor()).toBeUndefined();
+  expect(node(front)).toBeUndefined();
+  expect(texts()).toContain('Verification service is currently unavailable.');
+});
+
+test('the legend shows only the three verdicts', async () => {
   await show(async scope => graphReview(scope, []));
   await press('First app');
   const keys = screen!.root.findAllByType('View').filter(view => view.props.testID?.startsWith('key-'));
   expect(keys.map(({ props }) => [props.testID, props.accessibilityLabel, props.style?.backgroundColor])).toEqual([
     ['key-CONTROLLED', 'Controlled', deep],
     ['key-PRECHECK_CONTROLLED', 'Precheck Controlled', light],
-    ['key-UNKNOWN', 'Unknown', yellow],
     ['key-UNCONTROLLED', 'Uncontrolled', red],
   ]);
   for (const key of keys) expect(texts()).toContain(key.props.accessibilityLabel!);
@@ -906,8 +922,8 @@ test('signed unknown findings keep their reason and cannot mask an uncontrolled 
     return result;
   });
   await press('First app');
-  expect(node(front)).toBe(yellow);
-  expect(appColor()).toBe(yellow);
+  expect(node(front)).toBeUndefined();
+  expect(appColor()).toBeUndefined();
   await tap('node-' + front);
   expect(texts()).toContain('Requests a permission with unknown privacy impact');
   expect(texts()).not.toContain('Application membership is not confirmed remotely; status above is summarized from verified components.');
@@ -924,24 +940,24 @@ test('an unsupported bridge status cannot produce a controlled summary', async (
     return result;
   });
   await press('First app');
-  expect(node(front)).toBe(yellow);
-  expect(appColor()).toBe(yellow);
+  expect(node(front)).toBeUndefined();
+  expect(appColor()).toBeUndefined();
   await tap('node-' + front);
   expect(texts()).toContain('Verification signature could not be validated.');
 });
 
-test('native conclusions are yellow, while all verified nodes give a dark green summary', async () => {
+test('native conclusions are red, while all verified nodes give a dark green summary', async () => {
   let native = true;
   await show(async scope => {
     const result = graphReview(scope, []);
     result.rows[0].status = 'CONTROLLED';
-    result.rows[1].status = native ? 'UNKNOWN' : 'CONTROLLED';
-    if (native) result.rows[1].findings.push({ code: 'NATIVE_RUNTIME', result: 'UNKNOWN' });
+    result.rows[1].status = native ? 'UNCONTROLLED' : 'CONTROLLED';
+    if (native) result.rows[1].findings.push({ code: 'NATIVE_RUNTIME', result: 'UNCONTROLLED' });
     return result;
   });
   await press('First app');
-  expect(node(service)).toBe(yellow);
-  expect(appColor()).toBe(yellow);
+  expect(node(service)).toBe(red);
+  expect(appColor()).toBe(red);
   await tap('node-' + service);
   expect(texts()).toContain('Runs as native code outside a verifiable sandbox.');
   await press('Close');
@@ -1043,7 +1059,7 @@ test('two downstream references share a lookup without claiming candidates in pr
     }
   }
   await showSnapshot(snapshot, rows);
-  expect(appColor()).toBe(yellow);
+  expect(appColor()).toBeUndefined();
   expect(screen!.root.findAllByType('Pressable').filter(n => n.props.testID === 'node-worker1')).toHaveLength(1);
   for (const reference of ['c', 'other']) {
     expect(button('node-missing-' + reference)).toBeUndefined();
@@ -1310,7 +1326,7 @@ test('only the current topology, page re-entry and manual refresh query again', 
   await act(async () => visibility('active'));
   expect(queryCount).toBe(5);
   await act(async () => { jest.advanceTimersByTime(60_000); });
-  expect(node(front)).toBe(yellow);
+  expect(node(front)).toBeUndefined();
   expect(queryCount).toBe(5);
 });
 
@@ -1327,7 +1343,7 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
   const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'))!;
   await act(() => { void button.props.onPress!(); });
   await act(async () => { jest.advanceTimersByTime(40_000); });
-  expect(node(front)).toBe(yellow);
+  expect(node(front)).toBeUndefined();
   expect(texts()).not.toContain('Actr details');
   await act(async () => release());
   expect(texts().some(text => text.includes('keel'))).toBe(false);
@@ -1573,8 +1589,8 @@ test('application overview hides package lookup rows and discovery error fields 
   await press('First app');
   await tap('inspect-app');
   expect(texts()).toContain('Application details');
-  expect(texts()).toContain('Unknown');
-  expect(texts()).toContain('Privacy guarantees could not be fully verified yet.');
+  expect(texts()).toContain('No verdict');
+  expect(texts()).toContain('No current verification result is available.');
   for (const hidden of [
     'a · Instances unchecked',
     'b · Instances unchecked',

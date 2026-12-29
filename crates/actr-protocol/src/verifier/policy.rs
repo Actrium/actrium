@@ -1,6 +1,5 @@
 use super::{
     AssuranceResult, Finding, SubmitActrStateEvidenceRequest, decode_digest, hash_json, nonempty,
-    weaker_result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -243,13 +242,29 @@ impl LoadedPolicy {
             .map(|(manifest, _)| &manifest.catalog)
     }
 
-    /// Evaluate claims from a single validated snapshot.
-    ///
-    /// `package_verified` means the reported artifact is a signed package the
-    /// Verifier holds and the evidence agrees with it. `host_verified` means the
-    /// running Host was independently verified. Without both, a clean result is
-    /// never `CONTROLLED`: an unverified package is at most `UNKNOWN`, and an
-    /// unverified Host is at most `PRECHECK_CONTROLLED`.
+    // With no exact catalog, keep known egress checks. A method is only
+    // known to be unimplemented if no applicable Host implements it.
+    fn class_without_catalog(&self, profile: &str, name: &str) -> Option<CapabilityClass> {
+        use CapabilityClass::*;
+        let mut class = None;
+        for (_, policy) in &self.hosts {
+            if supports_precheck(profile) && policy.workload_profile != profile {
+                continue;
+            }
+            match policy.capability_classes.get(name) {
+                Some(PossibleEgress) => return Some(PossibleEgress),
+                Some(NoEgress) => class = Some(NoEgress),
+                Some(UnimplementedHostCapability) if class.is_none() => {
+                    class = Some(UnimplementedHostCapability)
+                }
+                _ => {}
+            }
+        }
+        class
+    }
+
+    /// Evaluate a validated snapshot. Unclassified facts limit the result
+    /// to precheck and never suppress an explicit risk in another permission.
     pub fn evaluate(
         &self,
         evidence: &SubmitActrStateEvidenceRequest,
@@ -257,60 +272,81 @@ impl LoadedPolicy {
         host_verified: bool,
     ) -> (AssuranceResult, Vec<Finding>) {
         use AssuranceResult::{Controlled, PrecheckControlled, Uncontrolled, Unknown};
-        let unknown = |code| (Unknown, vec![finding(code, Unknown, None)]);
         let (Some(workload), Some(capabilities), Some(_)) =
             (&evidence.workload, &evidence.capabilities, &evidence.host)
         else {
-            return unknown("EVIDENCE_INVALID");
+            // Submission rejects malformed evidence before signing.
+            return (Unknown, vec![finding("EVIDENCE_INVALID", Unknown, None)]);
         };
-        match workload.profile.as_str() {
-            NATIVE_PROFILE | LINKED_PROFILE => return unknown("NATIVE_RUNTIME"),
-            profile if supports_precheck(profile) => {}
-            _ => return unknown("UNKNOWN_PROFILE"),
+        let profile = workload.profile.as_str();
+        if matches!(profile, NATIVE_PROFILE | LINKED_PROFILE) {
+            return (
+                Uncontrolled,
+                vec![finding("NATIVE_RUNTIME", Uncontrolled, None)],
+            );
         }
-        let Some(catalog) = &capabilities.catalog_digest else {
-            return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
-        };
-        let Some((manifest, policy)) = self.matching_host(&workload.profile, catalog) else {
-            return unknown("UNKNOWN_HOST_CAPABILITY_CATALOG");
-        };
-        let mut result = Controlled;
+        let host = capabilities
+            .catalog_digest
+            .as_deref()
+            .and_then(|digest| self.matching_host(profile, digest));
         let mut findings = Vec::new();
+        if host.is_none() {
+            let code = if supports_precheck(profile) {
+                "UNKNOWN_HOST_CAPABILITY_CATALOG"
+            } else {
+                "UNKNOWN_PROFILE"
+            };
+            findings.push(finding(code, PrecheckControlled, None));
+        }
         for capability in &capabilities.requested_capabilities {
             let name = &capability.capability_id;
-            let (code, outcome) = match policy.capability_classes.get(name) {
+            let class = match host {
+                Some((_, policy)) => policy.capability_classes.get(name).copied(),
+                None => self.class_without_catalog(profile, name),
+            };
+            let (code, outcome) = match class {
                 Some(CapabilityClass::NoEgress) => continue,
                 Some(CapabilityClass::PossibleEgress) => ("POSSIBLE_EGRESS", Uncontrolled),
                 Some(CapabilityClass::UnimplementedHostCapability) => {
                     ("UNIMPLEMENTED_HOST_CAPABILITY", Uncontrolled)
                 }
-                None => ("UNCLASSIFIED_CAPABILITY", Unknown),
+                None => ("UNCLASSIFIED_CAPABILITY", PrecheckControlled),
             };
-            result = weaker_result(result, outcome);
             findings.push(finding(code, outcome, Some(name.clone())));
         }
-        if workload.profile == KEEL_PROFILE
+        if profile == KEEL_PROFILE
+            && let Some((manifest, _)) = host
             && capabilities
                 .components
                 .iter()
                 .any(|name| manifest.catalog.components.binary_search(name).is_err())
         {
-            result = weaker_result(result, Unknown);
-            findings.push(finding("UNKNOWN_HOST_COMPONENT", Unknown, None));
+            findings.push(finding("UNKNOWN_HOST_COMPONENT", PrecheckControlled, None));
         }
         if !package_verified {
-            result = weaker_result(result, Unknown);
-            findings.push(finding("UNVERIFIED_PACKAGE_ARTIFACT", Unknown, None));
+            findings.push(finding(
+                "UNVERIFIED_PACKAGE_ARTIFACT",
+                PrecheckControlled,
+                None,
+            ));
         }
-        if result == Controlled && !host_verified {
-            result = PrecheckControlled;
+        if findings
+            .iter()
+            .any(|item| item.result == Uncontrolled as i32)
+        {
+            return (Uncontrolled, findings);
+        }
+        if findings.is_empty() {
+            if host_verified {
+                return (Controlled, findings);
+            }
             findings.push(finding(
                 "UNVERIFIED_HOST_EVIDENCE",
                 PrecheckControlled,
                 None,
             ));
         }
-        (result, findings)
+        (PrecheckControlled, findings)
     }
 }
 
