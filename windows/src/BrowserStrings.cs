@@ -49,6 +49,7 @@ internal static class BrowserStrings
 
             // Tab overview surface
             ["overview.newTab"] = "New tab",
+            ["overview.searchPlaceholder"] = "Search Tabs",
 
             // Compact app menu (mnemonics apply inside the opened menu)
             ["menu.newTab"] = "&New Tab",
