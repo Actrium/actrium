@@ -13,6 +13,7 @@ internal sealed class ActrWindowsHost(
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
         ["host:clipboard.writeText"] = "permission.guest.clipboardWrite",
+        ["host:file-reference.write"] = "permission.guest.referenceWrite",
         ["host:file-import.pick"] = "permission.guest.fileImportPick",
         ["host:file-export.save"] = "permission.guest.fileExportSave",
     };
@@ -234,20 +235,50 @@ internal sealed class ActrWindowsHost(
         else RequireGrant("host:file-import.pick");
     }
 
-    private async Task<object?> PreviewDocumentAsync(Guid id, bool external, CancellationToken cancellation)
+#if ACTRIUM_CORE_BINDINGS
+    private void RequireOriginalWrite(CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        RequireActiveGrant("host:file-import.pick");
+        RequireGrant("host:file-reference.write");
+    }
+
+    internal async Task<string> EditReferenceAsync(Guid id, string request, CancellationToken cancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(ActrReferenceEdit.Timeout);
+        var token = deadline.Token;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var result = await OnUiAsync(async () =>
+            {
+                RequireOriginalWrite(token);
+                using var selected = FileReferences.Acquire(id);
+                return await ActrReferenceEdit.SaveAsync(selected, request, started, token, () => RequireOriginalWrite(token));
+            }, token).ConfigureAwait(false);
+            return JsonSerializer.Serialize((string)result!);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new TimeoutException("The original file edit timed out. Check the file before retrying.");
+        }
+    }
+#endif
+
+    private async Task<object?> PreviewDocumentAsync(Guid id, bool external, JsonElement input, CancellationToken cancellation)
     {
         RequirePreview(id);
         using var selected = FileReferences.Acquire(id);
         if (!external && ActrFileReferences.IsTextDocument(selected.Name))
         {
-            selected.CheckUnchanged();
-            var text = selected.Size <= 64 * 1024
-                ? Encoding.UTF8.GetString(await selected.ReadAsync(0, (int)selected.Size, cancellation))
-                : null;
+            var index = input.TryGetProperty("offset", out var offset) ? offset.GetInt32() : 0;
+            var text = await selected.ReadTextPreviewAsync(index, cancellation);
             cancellation.ThrowIfCancellationRequested();
             RequirePreview(id);
-            FileReferences.RequireCurrent(id);
-            return new { name = selected.Name, text };
+            selected.RequireCurrent();
+            if (text is null || selected.PageCount == 1) return new { name = selected.Name, text };
+            return new { name = selected.Name, text, pageCount = selected.PageCount, version = selected.Version };
         }
         using var guard = selected.LockPreviewPath(out var path);
         if (!ActrFileReferences.AllowsExternalPreview(path))
@@ -270,7 +301,7 @@ internal sealed class ActrWindowsHost(
         var document = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
         cancellation.ThrowIfCancellationRequested();
         RequirePreview(id);
-        FileReferences.RequireCurrent(id);
+        selected.RequireCurrent();
         var options = new global::Windows.System.LauncherOptions { TreatAsUntrusted = true };
         if (!await global::Windows.System.Launcher.LaunchFileAsync(document, options))
             throw new IOException("No application could open this document.");
@@ -326,7 +357,7 @@ internal sealed class ActrWindowsHost(
         if (operation == "video")
             return await OnUiAsync(() => PlaceVideo(fileId, input), cancellation);
         if (operation is "preview" or "external")
-            return await OnUiAsync(() => PreviewDocumentAsync(fileId, operation == "external", cancellation), cancellation);
+            return await OnUiAsync(() => PreviewDocumentAsync(fileId, operation == "external", input, cancellation), cancellation);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -343,7 +374,7 @@ internal sealed class ActrWindowsHost(
                     return Task.FromResult<object?>(null);
                 }, deadline.Token);
                 var page = await ActrPdfPage.RenderAsync(file, index, deadline.Token).ConfigureAwait(false);
-                FileReferences.RequireCurrent(fileId);
+                file.RequireCurrent();
                 return new ActrRendererReply(page, file);
             }
             var read = operation == "read"
@@ -351,9 +382,12 @@ internal sealed class ActrWindowsHost(
                 : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);
             var bytes = await read.ConfigureAwait(false);
             deadline.Token.ThrowIfCancellationRequested();
-            FileReferences.RequireCurrent(fileId);
+            file.RequireCurrent();
             // Count the operation while the reply waits for the renderer pipe.
-            return new ActrRendererReply(bytes is null ? null : Convert.ToBase64String(bytes), file);
+            var base64 = bytes is null ? null : Convert.ToBase64String(bytes);
+            if (operation == "read" && file.IsOriginal)
+                return new ActrRendererReply(new { base64, version = file.Version }, file);
+            return new ActrRendererReply(base64, file);
         }
         catch
         {

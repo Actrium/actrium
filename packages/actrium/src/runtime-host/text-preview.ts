@@ -16,10 +16,10 @@ export type AttachmentPreview = { fileId: string; exportFile?: () => Promise<{ s
   | (TextPreview & { openExternal: () => Promise<void> })
 );
 
-// macOS checks the 16 MiB byte limit before reading. One page can include
+// Desktop hosts check the 16 MiB byte limit before reading. One page can include
 // three extra bytes to keep a UTF-8 scalar intact at the start of the page.
-function readTextPage(value: unknown, macOS: boolean) {
-  const maxLength = macOS ? 1024 * 1024 + 3 : 65536;
+function readTextPage(value: unknown, desktop: boolean) {
+  const maxLength = desktop ? 1024 * 1024 + 3 : 65536;
   if (!value || typeof value !== 'object' || !('name' in value) || typeof value.name !== 'string' ||
       !('text' in value) || (value.text !== null &&
         (typeof value.text !== 'string' || value.text.length > maxLength))) {
@@ -30,7 +30,7 @@ function readTextPage(value: unknown, macOS: boolean) {
   if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 16) {
     throw new Error('Invalid text preview page count.');
   }
-  if (count > 1 && (!macOS || value.text === null || typeof version !== 'string' || !version)) {
+  if (count > 1 && (!desktop || value.text === null || typeof version !== 'string' || !version)) {
     throw new Error('Invalid paged text preview.');
   }
   return { name: value.name, text: value.text, count, version };

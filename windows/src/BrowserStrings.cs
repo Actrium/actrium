@@ -129,6 +129,7 @@ internal static class BrowserStrings
             ["permission.kind.windowManagement"] = "window management",
             ["permission.kind.unknown"] = "a browser permission",
             ["permission.guest.clipboardWrite"] = "write to the clipboard",
+            ["permission.guest.referenceWrite"] = "change the original files you select outside Actrium",
             ["permission.guest.fileImportPick"] = "open the file picker",
             ["permission.guest.fileExportSave"] = "save a file",
             ["permission.origin.thisPage"] = "This page",

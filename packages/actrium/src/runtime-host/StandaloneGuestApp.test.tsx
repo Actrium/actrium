@@ -89,8 +89,9 @@ const platformColor = (name: string) => name;
 const createStyles = <T,>(styles: T) => styles;
 let currentColorScheme: 'light' | 'dark' | null = 'light';
 
+const testPlatform = { OS: 'ios', select: selectPlatform };
 mock.module('react-native', () => ({
-  Platform: { OS: 'ios', select: selectPlatform },
+  Platform: testPlatform,
   PlatformColor: platformColor,
   NativeModules: {},
   NativeEventEmitter: MockNativeEventEmitter,
@@ -200,6 +201,7 @@ afterEach(() => {
     act(() => renderer?.unmount());
     renderer = undefined;
   }
+  testPlatform.OS = 'ios';
   engines.length = 0;
   renderedContent = null;
   currentColorScheme = 'light';
@@ -503,4 +505,28 @@ test('a renderer crash reports once and replaces raw details with its reference'
   expect(reports).toHaveLength(1);
   expect(renderer!.root.findByProps({ selectable: true }).props.children).toBe(reports[0]);
   expect(renderer!.root.findAllByProps({ children: 'private render failure' })).toHaveLength(0);
+});
+
+test('Windows loads a file-only V1 Guest when the native document is available', async () => {
+  testPlatform.OS = 'windows';
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { createV1CapabilityManifest, writeV1Bundle } = await import('keel/v1');
+  const { contract } = await import('./contract');
+  const linkage = {
+    guestEntry: 'workload/guest.js',
+    links: [['host:fs', 'write'], ['host:fs', 'edit']] as [string, string][],
+  };
+  const permissions = ['host:fs.write', 'host:fs.edit'];
+  const guest = {
+    ...tab, legacyActrBridge: false, permissions, localStorageDocumentId: 'doc',
+    guestScript: writeV1Bundle(linkage, 'module.exports = {};'),
+    capabilityManifestJSON: JSON.stringify(createV1CapabilityManifest(linkage, contract)),
+    capabilitySnapshotJSON: JSON.stringify({ ...JSON.parse(snapshot), declaredCapabilities: permissions }),
+  };
+  const nativeModules = { GuestLocalStorage: { perform: async () => 'null' } };
+  await act(async () => {
+    renderer = create(<StandaloneGuestApp tab={guest} nativeModules={nativeModules}
+      containerWidth={1024} containerHeight={768} />);
+  });
+  expect(engines[0]?.loadCalls[0]?.platformOS).toBe('windows');
 });

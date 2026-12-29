@@ -41,6 +41,7 @@ internal static class LocalPackageProbe
             await File.ReadAllTextAsync(Path.Combine(launch.ContentRoot, "workload", "guest.js")));
         CoreProbe.Equal(true, File.Exists(Path.Combine(launch.ContentRoot, "contracts", "echo.proto")));
         VerifyStorage(root, launch);
+        VerifyWorkspaceFiles(root, launch);
         await VerifyEncryptedStorageAsync(root, launch);
         VerifyRealmStorage(root, fixtures, launch);
 
@@ -54,6 +55,105 @@ internal static class LocalPackageProbe
         await File.WriteAllTextAsync(launch.ArchivePath, "replaced cache");
         await ThrowsAsync<InvalidDataException>(() => loader.OpenLocalAsync(launch.ArchivePath));
         Console.WriteLine("[ok] local trusted .actr import, fixed launch data, extracted assets and cache revalidation");
+    }
+
+    private static string FileInput(object request) =>
+        JsonSerializer.Serialize(new { key = "", value = JsonSerializer.Serialize(request) });
+
+    private static JsonElement FileCall(ActrTabStorage tab, string operation, object request) =>
+        JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<string>(Perform(tab, operation, FileInput(request)))!);
+
+    private static void VerifyWorkspaceFiles(string root, VerifiedActrLaunch launch)
+    {
+        var profile = Path.Combine(root, "workspace");
+        ActrTabStorage Open(params string[] capabilities) =>
+            ActrTabStorage.Prepare(profile, null, launch with { RequiredCapabilities = capabilities, OptionalCapabilities = [] }, null)
+            ?? throw new InvalidOperationException("Missing workspace storage.");
+        using var writer = Open("host:fs.write");
+        using var editor = Open("host:fs.edit");
+        using var reader = Open("host:file-storage.get");
+        var write = new { action = "writeText", name = "sample.txt", content = "first\r\nsecond" };
+        var fileId = FileCall(writer, "writeText", write).GetProperty("fileId").GetGuid();
+        var append = new { action = "editText", fileId, insertAt = "end", newString = "123123" };
+        CoreProbe.Throws<InvalidOperationException>(() => Perform(reader, "editText", FileInput(append)));
+        CoreProbe.Throws<InvalidOperationException>(() => Perform(writer, "editText", FileInput(append)));
+        CoreProbe.Throws<InvalidOperationException>(() => Perform(editor, "writeText", FileInput(write)));
+        CoreProbe.Throws<InvalidDataException>(() => Perform(writer, "writeText", FileInput(append)));
+        CoreProbe.Throws<InvalidDataException>(() => Perform(reader, "fileGet", FileInput(append)));
+        using var references = new ActrFileReferences();
+        string location = "";
+        reader.RegisterPreview = path => { location = path; return references.RegisterStored(path); };
+        var open = new { action = "open", fileId };
+        CoreProbe.Throws<InvalidOperationException>(() => editor.PerformAsync(JsonSerializer.SerializeToElement(
+            new { documentId = reader.DocumentId, operation = "editText", inputJson = FileInput(append) })).GetAwaiter().GetResult());
+        var original = new { action = "editText", reference = true, fileId, insertAt = "end", newString = "new" };
+        CoreProbe.Throws<InvalidOperationException>(() => Perform(editor, "editText", FileInput(original)));
+        using var granted = Open("host:fs", "host:file-reference.write");
+        VerifyOriginalEdits(root, granted);
+        var previous = FileCall(reader, "fileGet", open).GetGuid();
+        CoreProbe.Equal(fileId, FileCall(editor, "editText", append).GetProperty("fileId").GetGuid());
+        var change = new { action = "editText", fileId, oldString = "second", newString = "\u4fee\u6539" };
+        CoreProbe.Equal(1, FileCall(editor, "editText", change).GetProperty("replacements").GetInt32());
+        var current = FileCall(reader, "fileGet", open).GetGuid();
+        CoreProbe.Equal(false, previous == current);
+        CoreProbe.Equal("first\r\n\u4fee\u6539\r\n123123\r\n", File.ReadAllText(location));
+        using var importer = Open("host:file-storage.save");
+        VerifyLargeAttachment(importer, reader, editor, references);
+        Console.WriteLine("[ok] workspace text permissions, insert, replace and reopen");
+    }
+
+    private static void VerifyOriginalEdits(string root, ActrTabStorage tab)
+    {
+        var path = Path.Combine(root, "original.txt");
+        File.WriteAllText(path, "before");
+        using var files = new ActrFileReferences();
+        var fileId = files.Select([path]).Single().FileId;
+        var authorized = false;
+        tab.EditReference = async (id, command, token) =>
+        {
+            using var lease = files.Acquire(id);
+            var result = await ActrReferenceEdit.SaveAsync(lease, command, System.Diagnostics.Stopwatch.StartNew(), token,
+                () => { if (!authorized) throw new InvalidOperationException("Revoked"); });
+            return JsonSerializer.Serialize(result);
+        };
+        var change = new { action = "editText", reference = true, fileId, oldString = "before", newString = "after" };
+        CoreProbe.Throws<InvalidOperationException>(() => FileCall(tab, "editText", change));
+        CoreProbe.Equal("before", File.ReadAllText(path));
+        authorized = true;
+        var edited = FileCall(tab, "editText", change);
+        CoreProbe.Equal(1, edited.GetProperty("replacements").GetInt32());
+        CoreProbe.Equal("after", File.ReadAllText(path));
+        using var previous = files.Acquire(fileId);
+        CoreProbe.Equal(previous.Version, edited.GetProperty("version").GetGuid());
+        var write = new { action = "writeText", reference = true, fileId, content = "final" };
+        var saved = FileCall(tab, "writeText", write);
+        CoreProbe.Equal(fileId, saved.GetProperty("fileId").GetGuid());
+        CoreProbe.Equal(false, previous.Version == saved.GetProperty("version").GetGuid());
+        CoreProbe.Throws<IOException>(previous.RequireCurrent);
+        CoreProbe.Equal("final", File.ReadAllText(path));
+        CoreProbe.Equal(false, Directory.EnumerateFiles(root, ".actrium-*.tmp").Any());
+        Console.WriteLine("[ok] original file edit, revocation, version refresh and cleanup");
+    }
+
+    private static void VerifyLargeAttachment(ActrTabStorage importer, ActrTabStorage reader,
+        ActrTabStorage editor, ActrFileReferences references)
+    {
+        const int chunk = ActrFileReferences.ReadChunkBytes;
+        const int size = 1024 * 1024;
+        var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(new string('a', chunk - 1) + "\n"));
+        for (var offset = 0; offset < size; offset += chunk)
+            FileCall(importer, "fileSave", new { action = "write", transfer = 1, offset, base64 });
+        var saved = FileCall(importer, "fileSave", new
+        {
+            action = "finish", transfer = 1, offset = size, name = "large.txt", type = "text/plain"
+        });
+        var fileId = saved.GetProperty("fileId").GetGuid();
+        var edit = new { action = "editText", fileId, insertAt = "end", newString = "123123" };
+        CoreProbe.Equal(size + 7, FileCall(editor, "editText", edit).GetProperty("size").GetInt32());
+        var opened = FileCall(reader, "fileGet", new { action = "open", fileId }).GetGuid();
+        using var selected = references.Acquire(opened);
+        var tail = selected.ReadAsync(size, 7, default).GetAwaiter().GetResult();
+        CoreProbe.Equal("123123\n", Encoding.UTF8.GetString(tail));
     }
 
     private static void VerifyStorage(string root, VerifiedActrLaunch launch)
@@ -132,7 +232,7 @@ internal static class LocalPackageProbe
     }
 
     private static string Perform(ActrTabStorage store, string operation, string inputJson) =>
-        store.Perform(JsonSerializer.SerializeToElement(new { documentId = store.DocumentId, operation, inputJson }));
+        store.PerformAsync(JsonSerializer.SerializeToElement(new { documentId = store.DocumentId, operation, inputJson })).GetAwaiter().GetResult();
 
     private static async Task VerifyEncryptedStorageAsync(string root, VerifiedActrLaunch launch)
     {
@@ -177,8 +277,7 @@ internal static class LocalPackageProbe
         CoreProbe.Equal(true, encrypted.AsSpan().SequenceEqual(File.ReadAllBytes(database)));
         Console.WriteLine("[ok] Windows Guest SQLCipher, DPAPI, discarded legacy values and locked database handling");
 
-        static string Run(ActrTabStorage tab, string operation, string inputJson) => tab.Perform(
-            JsonSerializer.SerializeToElement(new { documentId = tab.DocumentId, operation, inputJson }));
+        static string Run(ActrTabStorage tab, string operation, string inputJson) => Perform(tab, operation, inputJson);
 
         static void AssertUnlockFails(string profile, VerifiedActrLaunch package, string args)
         {

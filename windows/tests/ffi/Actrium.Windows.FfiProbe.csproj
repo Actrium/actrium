@@ -20,6 +20,7 @@
     <Compile Include="..\..\src\ActrTabService*.cs" />
     <Compile Include="..\..\src\ActrTabStorage.cs" />
     <Compile Include="..\..\src\ActrFileReferences.cs" />
+    <Compile Include="..\..\src\ActrReferenceEdit.cs" />
     <Compile Include="..\..\src\ActrSelectedFileImage.cs" />
     <Compile Include="..\local-actr\LocalPackageProbe.cs" />
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />

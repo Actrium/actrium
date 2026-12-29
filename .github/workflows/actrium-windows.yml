@@ -116,8 +116,8 @@ jobs:
       - name: Build actrium_core.dll
         run: cargo build --locked --release -p actrium-core --features guest-storage-sqlcipher
 
-      - name: Verify Guest storage encryption
-        run: cargo test --locked -p actrium-core --features guest-storage-sqlcipher --lib --test guest_storage_encryption
+      - name: Verify Guest storage encryption and desktop file edits
+        run: cargo test --locked -p actrium-core --features guest-storage-sqlcipher --lib --test guest_storage_encryption --test workspace_text --test reference_text
 
       # Both csprojs copy windows/native/*.dll into their output;
       # the harness makes real P/Invoke calls into actrium_core, so the DLL
