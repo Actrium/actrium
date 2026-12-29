@@ -571,4 +571,46 @@ final class MacOSMultiWindowSessionTests: XCTestCase {
         XCTAssertFalse(createdWindow.viewModel.ownsSessionPersistence)
         XCTAssertNotEqual(createdWindow.window?.frame.origin, originWindow.window?.frame.origin)
     }
+
+    func testCloseTabShortcutWorksImmediatelyOnFreshLaunchAndIgnoresAuxiliaryWindows() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appDelegate = makeIsolatedAppDelegate(store: store)
+        appDelegate.restoreLaunchWindowsOrCreateDefault(
+            visibleFrames: [NSRect(x: 0, y: 0, width: 1920, height: 1080)], showWindows: false
+        )
+        defer {
+            appDelegate.activeWindowControllers.forEach { $0.viewModel.invalidateRealmNavigationForWindowClose() }
+        }
+        let controller = try XCTUnwrap(appDelegate.activeWindowControllers.first)
+        _ = controller.viewModel.addNewTab()
+        XCTAssertEqual(controller.viewModel.tabs.count, 2)
+
+        // Fresh launch: ⌘W delivered to the browser window is consumed and closes the active tab.
+        let registered = appDelegate.shortcutMonitorHandler
+        let cmdW = try commandKeyEvent("w", window: controller.window)
+        XCTAssertNil(registered(cmdW))
+        XCTAssertEqual(controller.viewModel.tabs.count, 1)
+
+        // Extra modifiers do not match.
+        let optionW = try commandKeyEvent("w", flags: [.command, .option], window: controller.window)
+        XCTAssertTrue(registered(optionW) === optionW)
+        XCTAssertEqual(controller.viewModel.tabs.count, 1)
+
+        // Auxiliary windows (e.g. Settings) must pass ⌘W through to AppKit.
+        let settingsPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let auxW = try commandKeyEvent("w", window: settingsPanel)
+        XCTAssertTrue(registered(auxW) === auxW)
+        XCTAssertEqual(controller.viewModel.tabs.count, 1)
+
+        // Modal dialogs block the browser-window shortcut fallback.
+        XCTAssertFalse(appDelegate.handleCloseTabShortcutIfEligible(cmdW, modalWindow: settingsPanel))
+        XCTAssertEqual(controller.viewModel.tabs.count, 1)
+    }
 }
