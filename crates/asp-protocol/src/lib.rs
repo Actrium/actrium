@@ -284,6 +284,7 @@ pub struct ManagedPool {
     pub enabled: bool,
     pub ready_for_tasks: bool,
     pub fresh_asp: bool,
+    pub assigned_service_id: Option<Uuid>,
     pub budget: Resources,
     pub allocated: Resources,
     pub available: Resources,

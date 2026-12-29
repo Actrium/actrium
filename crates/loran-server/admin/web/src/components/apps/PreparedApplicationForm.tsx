@@ -49,6 +49,7 @@ export function PreparedApplicationForm({
   const selectable = (service: NonNullable<typeof chosen[number]>) => {
     const pool = servicePool(service);
     return Boolean(pool?.online && pool.enabled && pool.profiles.includes(service.profile)
+      && (!pool.assigned_service_id || pool.assigned_service_id === service.id)
       && (pool.backend !== "kubernetes" || pool.storage_class)
       && pool.allocated.cpu_millis <= pool.budget.cpu_millis
       && pool.allocated.memory_bytes <= pool.budget.memory_bytes

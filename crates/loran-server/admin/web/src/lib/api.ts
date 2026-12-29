@@ -299,7 +299,7 @@ export interface PackageProbe {
 export interface AspInventory {
   pool_packages?: { pool_id: string; artifact: PackageProbe["artifact"] }[];
   provider: string;
-  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm" | "macos"; storage_class: string | null; online: boolean; enabled: boolean; fresh_asp?: boolean; ready_for_tasks?: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
+  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm" | "macos"; storage_class: string | null; online: boolean; enabled: boolean; fresh_asp?: boolean; ready_for_tasks?: boolean; assigned_service_id?: string | null; budget: AspResources; allocated: AspResources; available: AspResources }[];
   services: AspManagedService[];
   prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources; pool_id: string | null }[];
   pending_applications: { operation_id: string; app_id: string; retryable: boolean; canceled: boolean; app_active: boolean; creation_failed: boolean; detail: string | null }[];

@@ -102,6 +102,7 @@ pub struct Pool {
     pub online: bool,
     pub ready_for_tasks: bool,
     pub fresh_asp: bool,
+    pub assigned_service_id: Option<Uuid>,
     pub capacity: Capacity,
 }
 
@@ -558,6 +559,11 @@ impl Store {
                     id,
                     ready_for_tasks,
                     fresh_asp,
+                    assigned_service_id: if fresh_asp {
+                        fresh_vm::occupant(tx, id, None)?
+                    } else {
+                        None
+                    },
                     name,
                     enabled,
                     online: recent(last_seen),
@@ -846,6 +852,12 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can change placement"
             );
+            if let Some(old) = service.pool_id
+                && old != pool
+                && direct_deployment::fresh_test_pool(tx, old)?.is_some()
+            {
+                anyhow::bail!("delete the boot-bound Service before changing pools");
+            }
             if Self::check_fixed_placement_change(tx, &service, pool, resources)? {
                 return Ok(service);
             }
@@ -871,6 +883,7 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can be deleted"
             );
+            fresh_vm::release(tx, service.id)?;
             service.mark_deleted();
             service.pool_id = None;
             tx.execute(
@@ -1377,6 +1390,7 @@ impl Store {
                         operation.phase = Phase::Running;
                         operation.detail = "Retiring Realm".into();
                     } else {
+                        fresh_vm::release(tx, service.id)?;
                         service.mark_deleted();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
@@ -1853,6 +1867,7 @@ impl Store {
             if operation.cancel_deployment {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
+                fresh_vm::release(tx, service.id)?;
                 service.mark_deleted();
                 tx.execute(
                     "DELETE FROM fixed_pool_services WHERE service_id=?1",
@@ -2011,6 +2026,7 @@ fn reserve_application_services(
             Store::fixed_pool_services_allow(tx, pool, service.id)?,
             "resource pool is dedicated to another Service"
         );
+        fresh_vm::require_slot(tx, pool, service.id)?;
         if held == 0 {
             if service.state != "available" || service.deployment.is_some() {
                 return Err(PlacementUnavailable(format!(
@@ -2088,6 +2104,7 @@ fn validate_resources(resources: Resources) -> Result<()> {
 }
 
 fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
+    fresh_vm::require_slot(tx, pool, selected.id)?;
     ensure!(
         Store::fixed_pool_services_allow(tx, pool, selected.id)?,
         "resource pool is dedicated to another Service"
@@ -2338,7 +2355,17 @@ fn claim_next_task(
                 authorization.is_none() && !fixed,
                 "fresh pool has legacy authorization"
             );
-            if !enabled || !direct_capable || task.service_id != binding.service_id {
+            if task.service_id != binding.service_id {
+                if !operation.claimed {
+                    failed.push((
+                        service,
+                        operation,
+                        "Confidential VM assigned to another Service".into(),
+                    ));
+                }
+                continue;
+            }
+            if !enabled || !direct_capable {
                 continue;
             }
             if !fresh_vm::ready(tx, pool, Some(task.service_id))? {
@@ -2758,6 +2785,7 @@ fn check_dependencies(
 }
 
 fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> Result<()> {
+    fresh_vm::release(tx, service.id)?;
     tx.execute(
         "DELETE FROM service_credentials WHERE service_id=?1",
         [service.id.to_string()],
@@ -2933,6 +2961,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
                     [service.id.to_string()],
                 )?;
                 operation.detail = "Service resources cleared".into();
+                fresh_vm::release(tx, service.id)?;
                 service.mark_deleted();
             }
             Action::Delete => {

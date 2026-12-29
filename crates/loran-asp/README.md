@@ -222,6 +222,13 @@ Initial preparation and independent approval remain available. An
 unclaimed start from a stopped Service can be canceled during a verified
 boot change. Claimed operations and unreleased GPU leases still block it.
 
+Each Fresh VM accepts one Service, including prepared reservations.
+Stop keeps the assignment. A successful deletion and confirmed GPU drain
+release the slot. The registered Agent can check the release for the exact
+Service using `GET /v1/agent/{id}/services/{service_id}/released` over mTLS.
+Only HTTP 204 confirms release. Keep the pool identity and local disk for
+a subsequent independently approved Service.
+
 The guest mounts its own data filesystem before enrollment. An injected
 `VmControl` can opt into `uses_live_storage` to supply the available bytes
 at enrollment and on each poll, including increases. A missing observation

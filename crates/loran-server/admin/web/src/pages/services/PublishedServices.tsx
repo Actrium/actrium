@@ -95,7 +95,7 @@ export function PublishedServices({
   const selection = JSON.stringify([source, release, selectedType, selectedProfile, selectedKey]);
   const fields = selectedRelease && formProfile?.selection === selection ? formProfile.fields : null;
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
-  const availablePools = (inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && !!selectedProfile && pool.profiles.includes(selectedProfile));
+  const availablePools = (inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && !pool.assigned_service_id && (pool.backend !== "kubernetes" || pool.storage_class) && !!selectedProfile && pool.profiles.includes(selectedProfile));
   const selectedPool = availablePools.find((pool) => pool.id === poolId);
 
   useEffect(() => {
@@ -574,7 +574,7 @@ export function PublishedServices({
             <label className="block">Change resource pool
               <select className={field} value={editPoolId} required disabled={busy} onChange={(event) => setEditPoolId(event.currentTarget.value)}>
                 <option value="">Select an online resource pool</option>
-                {(inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && pool.profiles.includes(selected.profile)).map((pool) => <option key={pool.id} value={pool.id}>{pool.name} · available {formatAspResources(pool.available)}</option>)}
+                {(inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (!pool.assigned_service_id || pool.assigned_service_id === selected.id) && (pool.backend !== "kubernetes" || pool.storage_class) && pool.profiles.includes(selected.profile)).map((pool) => <option key={pool.id} value={pool.id}>{pool.name} · available {formatAspResources(pool.available)}</option>)}
               </select>
             </label>
             <BudgetFields value={editBudget} onChange={setEditBudget} disabled={busy} />

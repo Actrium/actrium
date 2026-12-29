@@ -243,15 +243,16 @@ fn register_boot(tx: &rusqlite::Transaction<'_>, binding: &FreshBootBinding) -> 
         )?,
         "retired boot identity"
     );
+    super::fresh_vm::admit_binding(tx, binding)?;
     let occupied: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pool_authorizations WHERE pool_id=?1)
          OR EXISTS(SELECT 1 FROM fixed_pool_services WHERE pool_id=?1)
-         OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1)
+         OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?1 AND state!='released')
          OR EXISTS(SELECT 1 FROM local_releases lr JOIN services s ON s.id=lr.service_id WHERE json_extract(s.document,'$.pool_id')=?1)
          OR EXISTS(SELECT 1 FROM pool_packages WHERE pool=?1)
          OR EXISTS(SELECT 1 FROM package_probes WHERE pool=?1)
          OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?1 AND json_extract(document,'$.state')='running')
-         OR EXISTS(SELECT 1 FROM operations o JOIN services s ON s.id=o.service_id WHERE json_extract(s.document,'$.pool_id')=?1 AND json_extract(o.document,'$.claimed')=1)",
+         OR EXISTS(SELECT 1 FROM operations o JOIN services s ON s.id=o.service_id WHERE json_extract(s.document,'$.pool_id')=?1 AND json_extract(s.document,'$.state')!='deleted' AND json_extract(o.document,'$.claimed')=1)",
         [binding.pool_id.to_string()], |row| row.get(0),
     )?;
     ensure!(
@@ -307,7 +308,7 @@ fn replace_boot(
         "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)
          OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?2 AND state!='released')
          OR EXISTS(SELECT 1 FROM services WHERE json_extract(document,'$.pool_id')=?2
-                   AND coalesce(json_extract(document,'$.state'),'') NOT IN ('stopped','available'))",
+                   AND coalesce(json_extract(document,'$.state'),'') NOT IN ('stopped','available','deleted'))",
         params![next.as_slice(), pool.to_string()], |row| row.get(0),
     )?;
     ensure!(!blocked, "retired boot or undrained pool");
@@ -880,6 +881,132 @@ mod tests {
             assert_eq!(store.service(service)?.state, "stopped");
             assert!(!store.pools()?[0].ready_for_tasks);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exclusive_placement_survives_stop_and_releases_only_after_confirmed_delete() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        let binding = &approval.boot;
+        let pool = binding.pool_id;
+        let service = binding.service_id;
+        let other=store.placement_tx(|tx| {
+            tx.execute("UPDATE pools SET capacity=json_set(capacity,'$.cpu_millis',32000,'$.memory_bytes',68719476736,'$.storage_bytes',68719476736)",[])?;
+            Ok(insert_service(tx,approval.release.package.clone(),"Other".into())?.id)
+        })?;
+        credentials(&store, service)?;
+        store.record_approval(&approval, None)?;
+        report_ready(&store, binding)?;
+        let place =
+            || store.place_prepared(other, pool, Resources::for_profile("actr.container/1"));
+        assert!(
+            place()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("another Service")
+        );
+        assert!(store.service(other)?.pool_id.is_none());
+        assert_eq!(store.pools()?[0].assigned_service_id, Some(service));
+        let complete = |action, key| -> Result<()> {
+            let op = store.action(service, action, key)?;
+            let task = store
+                .poll_with_grants(
+                    pool,
+                    "certificate",
+                    true,
+                    true,
+                    None,
+                    |_| unreachable!(),
+                    |_| Ok(()),
+                )?
+                .unwrap()
+                .task;
+            assert_eq!(task.operation_id, op.id);
+            store.tx(|tx| {
+                apply_report(
+                    tx,
+                    pool,
+                    &Report {
+                        operation_id: op.id,
+                        service_id: service,
+                        revision: op.revision,
+                        phase: Phase::Succeeded,
+                        actr_id: None,
+                        detail: "done".into(),
+                    },
+                )
+            })
+        };
+        complete(Action::Stop, "stop")?;
+        assert!(place().is_err());
+        assert!(!store.service_released(
+            pool,
+            service,
+            "certificate",
+            binding.agent_spki_sha256
+        )?);
+        complete(Action::Delete, "delete")?;
+        assert!(place().is_err());
+        let retiring = store.pending_retirement()?.pop().unwrap().1;
+        store.tx(|tx|{
+            tx.execute("INSERT INTO accelerator_leases(pool_id,slot,operation_id,instance_id,owner,issued_ms,observed_ms,state)
+                VALUES(?1,0,?2,?3,'{}',1,1,'quarantined')",params![pool.to_string(),retiring.id.to_string(),Uuid::new_v4().to_string()])?;
+            Ok(())
+        })?;
+        assert!(store.retired(retiring.clone()).is_err());
+        assert!(place().is_err());
+        store.tx(|tx| {
+            tx.execute("UPDATE accelerator_leases SET state='released'", [])?;
+            Ok(())
+        })?;
+        store.retired(retiring)?;
+        assert!(store.service_released(pool, service, "certificate", binding.agent_spki_sha256)?);
+        assert!(
+            store
+                .service_released(pool, service, "other", binding.agent_spki_sha256)
+                .is_err()
+        );
+        assert!(store.register_fresh_test_pool(binding).is_err());
+        assert!(
+            store
+                .require_current_direct_test_approval(&approval)
+                .is_err()
+        );
+        assert!(!store.pools()?[0].ready_for_tasks);
+        assert_eq!(place()?.pool_id, Some(pool));
+        let mut next = binding.clone();
+        next.service_id = other;
+        store.register_fresh_test_pool(&next)?;
+        report_ready(&store, binding)?;
+        assert!(!store.pools()?[0].ready_for_tasks);
+        report_ready(&store, &next)?;
+        assert!(store.pools()?[0].ready_for_tasks);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_pool_reserves_one_slot_before_the_first_boot_approval() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        let pool = approval.boot.pool_id;
+        report_ready(&store, &approval.boot)?;
+        store.tx(|tx| {
+            tx.execute("DELETE FROM fresh_test_boots",[])?;
+            tx.execute("UPDATE pools SET capacity=json_set(capacity,'$.cpu_millis',32000,'$.memory_bytes',68719476736,'$.storage_bytes',68719476736)",[])?;
+            Ok(())
+        })?;
+        let b = store.prepare(
+            approval.release.package.clone(),
+            "Other".into(),
+            pool,
+            Resources::for_profile("actr.container/1"),
+            "second",
+            "second-fp",
+        );
+        assert!(b.err().unwrap().to_string().contains("another Service"));
+        let mut other = approval.boot;
+        other.service_id = Uuid::new_v4();
+        assert!(store.register_fresh_test_pool(&other).is_err());
         Ok(())
     }
 
