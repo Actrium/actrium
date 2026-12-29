@@ -77,3 +77,15 @@ test('line insertion requires one valid location and cannot also replace text', 
     expect(() => parse({ ...input, ...extra })).toThrow();
   }
 });
+
+test('original edit and write results preserve the version for subsequent reads', () => {
+  const version = '12345678-1234-1234-1234-123456789def';
+  const file = { fileId, name: 'a.txt', size: 2, type: 'text/plain', version };
+  expect(fs.write.schema!.parseOutput!(file)).toEqual(file);
+  const edited = { ...file, replacements: 1 };
+  expect(fs.edit.schema!.parseOutput!(edited)).toEqual(edited);
+  const read = contract.hostModules['host:file-import'].read.schema!.parseInput!;
+  const input = { fileId, offset: 1, version };
+  expect(read(input)).toEqual(input);
+  expect(() => read({ ...input, version: '' })).toThrow();
+});

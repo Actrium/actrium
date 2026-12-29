@@ -673,9 +673,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       }),
       readFile: async ({ fileId, offset }) => {
         if (disposed || !accessReferencedFile) throw new Error('The selected file reader is unavailable.');
-        const data = await accessReferencedFile('read', fileId, offset);
-        if (typeof data !== 'string') throw new Error('The selected file did not return a read chunk.');
-        return data;
+        return accessReferencedFile('read', fileId, offset);
       },
       fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
       openFilePreview: async (fileId, reference, name) => {

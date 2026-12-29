@@ -47,6 +47,7 @@ final class RendererFileImport {
     }
 
     var previewWindow: ((UUID, Int) throws -> NSWindow)?
+    private let reopen: (URL, UUID) throws -> RendererLocalFile
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private let fileIO: RendererFileIO
@@ -62,10 +63,12 @@ final class RendererFileImport {
     init(
         timeout: TimeInterval = TimeInterval(GuestFileImportCall.timeoutSeconds),
         fileIO: RendererFileIO = RendererFileIO(),
+        reopen: @escaping (URL, UUID) throws -> RendererLocalFile = { try RendererLocalFile(url: $0, id: $1) },
         makePicker: @escaping () -> any FileImportPicking
     ) {
         self.timeout = timeout
         self.fileIO = fileIO
+        self.reopen = reopen
         self.makePicker = makePicker
     }
 
@@ -128,7 +131,12 @@ final class RendererFileImport {
         guard authorized(), try file(id, tabId: tabId, reloadKey: reloadKey) === selected else {
             throw PreviewFailure.revoked
         }
-        let updated = try edit.commit(to: selected)
+        let url = try edit.commit(to: selected)
+        // The old descriptor now points at the replaced file, even if reopening fails.
+        references[tabId]?.files.removeValue(forKey: id)
+        let updated: RendererLocalFile
+        do { updated = try reopen(url, id) }
+        catch { throw RendererLocalFile.Failure.savedButUnavailable }
         references[tabId]?.files[id] = updated
         return try edit.reply(for: updated)
     }
@@ -242,8 +250,11 @@ final class RendererFileImport {
                 case .release, .preview, .pdfPage, .previewLayout, .external: nil
                 }
             }
-            _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-            return .init(id: call.id, data: data)
+            guard try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey) === selected else {
+                throw RendererLocalFile.Failure.changed
+            }
+            let version = call.operation == .read && selected.source == .pickedFile ? selected.version : nil
+            return .init(id: call.id, data: data, version: version)
         } catch {
             return .init(id: call.id, error: error.localizedDescription)
         }
@@ -264,7 +275,7 @@ final class RendererFileImport {
         }
         return .init(id: call.id, data: bytes, previewName: name,
                      textPageCount: selected.textPageCount > 1 ? selected.textPageCount : nil,
-                     textVersion: selected.textVersion)
+                     version: selected.version)
     }
 
     private func authorizedPreviewWindow(_ call: GuestFileAccessCall, tabId: UUID) throws -> NSWindow {

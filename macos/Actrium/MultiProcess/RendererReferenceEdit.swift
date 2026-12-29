@@ -44,18 +44,18 @@ nonisolated final class RendererReferenceEdit: Sendable {
         catch { NSLog("Could not remove the file edit staging directory (code %d).", (error as NSError).code) }
     }
 
-    func commit(to file: RendererLocalFile) throws -> RendererLocalFile {
+    func commit(to file: RendererLocalFile) throws -> URL {
         guard try file.documentURL() == source else { throw RendererLocalFile.Failure.changed }
         guard DispatchTime.now().uptimeNanoseconds < deadline else { throw Expired() }
         _ = try FileManager.default.replaceItemAt(source, withItemAt: output)
-        do { return try RendererLocalFile(url: source, id: file.reference.fileId) }
-        catch { throw RendererLocalFile.Failure.savedButUnavailable }
+        return source
     }
 
     func reply(for file: RendererLocalFile) throws -> String {
         let meta = file.reference
         var result: [String: Any] = [
-            "fileId": meta.fileId.uuidString, "name": meta.name, "size": meta.size, "type": meta.type,
+            "version": file.version.uuidString, "fileId": meta.fileId.uuidString,
+            "name": meta.name, "size": meta.size, "type": meta.type,
         ]
         if replacements > 0 { result["replacements"] = replacements }
         return String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)

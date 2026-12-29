@@ -57,9 +57,12 @@ test('the injected Guest runtime includes the file picker and supports streamed 
     (async function () {
       let preview;
       const pick = KeelGuest.createFilePicker(async function () {
-        return { files: [{ fileId: 'file', name: 'case.txt', size: 2, type: 'text/plain' }] };
+        return { files: [{ fileId: 'file', version: 'saved', name: 'case.txt', size: 2, type: 'text/plain' }] };
       }, {
-        read: async function (input) { return input.offset === 0 ? 'QQ==' : 'Qg=='; },
+        read: async function (input) {
+          if (input.version !== 'saved') throw new Error('Missing version');
+          return input.offset === 0 ? 'QQ==' : 'Qg==';
+        },
         release: async function () {},
         openPreview: async function (input) { preview = input; },
       });
@@ -79,4 +82,23 @@ test('preview delegates only the selected reference and requires a preview adapt
   await file.preview();
   expect(calls).toEqual([{ fileId: 'id', reference: true }]);
   await expect(new File(metadata, access).preview()).rejects.toThrow('unavailable');
+});
+
+test('a saved File sends its version on every read and stops when it changes', async () => {
+  const metadata = { fileId: 'id', name: 'a.txt', size: 2, type: 'text/plain', version: 'v2' };
+  let current = metadata.version;
+  const file = new File(metadata, {
+    read: async ({ version }) => {
+      if (version !== current) throw new Error('File changed');
+      return 'QQ==';
+    },
+    release: async () => {},
+  });
+  expect(await file.text()).toBe('AA');
+  const stream = file.stream();
+  expect((await stream.next()).value).toEqual(Uint8Array.of(65));
+  current = 'v3';
+  await expect(stream.next()).rejects.toThrow('File changed');
+  await expect(file.arrayBuffer()).rejects.toThrow('File changed');
+  await expect(file.text()).rejects.toThrow('File changed');
 });

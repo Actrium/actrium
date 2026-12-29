@@ -126,7 +126,7 @@ export function createHostModules(options: {
   saveFile?: HostModules['host:file-export']['save'];
   openFilePreview?: (fileId: string, reference?: boolean, name?: string) => Promise<void>;
   releaseCachedFile?: (fileId: string, reference?: boolean) => Promise<void>;
-  readFile?: (input: FileReadInput) => Promise<string>;
+  readFile?: (input: FileReadInput) => Promise<unknown>;
   fileThumbnail?: (fileId: string) => Promise<string | null>;
   recognizeSpeech?: (
     input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler
@@ -502,7 +502,17 @@ export function createHostModules(options: {
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
         if (!options.readFile) throw new Error('The selected file reader is unavailable.');
-        return options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
+        const chunk = await options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
+        if (typeof chunk === 'string' && input.version === undefined) return chunk;
+        if (!chunk || typeof chunk !== 'object' || !('base64' in chunk) || typeof chunk.base64 !== 'string' ||
+            !('version' in chunk) || typeof chunk.version !== 'string') {
+          throw new Error('The selected file did not return a valid read chunk.');
+        }
+        // A fresh picker ID is also its first version. Saves return a new version under the same ID.
+        if (chunk.version.toLowerCase() !== (input.version ?? input.fileId).toLowerCase()) {
+          throw new Error('The selected file changed during the read.');
+        }
+        return chunk.base64;
       },
       thumbnail: async ({ fileId }) => {
         await options.authorizeCapability('host:file-import.thumbnail');

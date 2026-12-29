@@ -1175,3 +1175,19 @@ test('picked references require a separate grant and keep their live ID after an
     'host:file-import.read', fileId, 'host:file-import.release', fileId,
   ]);
 });
+
+test('original reads cannot cross a save, even when size and ID stay the same', async () => {
+  const fileId = '12345678-1234-1234-1234-123456789abc';
+  const version = '12345678-1234-1234-1234-123456789def';
+  let current = fileId.toUpperCase();
+  const modules = createTestHostModules({
+    readFile: async () => ({ version: current, base64: 'YQ==' }),
+  });
+  const { read } = modules['host:file-import'];
+  expect(await read({ fileId, offset: 0 })).toBe('YQ==');
+  current = version;
+  await expect(read({ fileId, offset: 1 })).rejects.toThrow('changed');
+  expect(await read({ fileId, offset: 0, version })).toBe('YQ==');
+  current = fileId;
+  await expect(read({ fileId, offset: 1, version })).rejects.toThrow('changed');
+});

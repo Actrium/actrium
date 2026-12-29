@@ -18,8 +18,8 @@ nonisolated final class RendererLocalFile: Sendable {
         }
     }
 
-    // Saving reuses the picker ID but creates a new file instance.
-    let textVersion = UUID()
+    // The initial ID doubles as the first version. Reopening preserves only the ID.
+    let version = UUID()
     let reference: GuestFileImportReply.Reference
     private let descriptor: Int32
     private let selectedURL: URL
@@ -30,7 +30,7 @@ nonisolated final class RendererLocalFile: Sendable {
     enum Source: Sendable { case pickedFile, photo, storedCopy }
     let source: Source
 
-    init(url: URL, type: UTType? = nil, source: Source = .pickedFile, id: UUID = UUID()) throws {
+    init(url: URL, type: UTType? = nil, source: Source = .pickedFile, id: UUID? = nil) throws {
         self.source = source
         let scoped = url.startAccessingSecurityScopedResource()
         var opened = false
@@ -49,7 +49,7 @@ nonisolated final class RendererLocalFile: Sendable {
         modificationSeconds = info.st_mtimespec.tv_sec
         modificationNanoseconds = info.st_mtimespec.tv_nsec
         let mime = (type ?? UTType(filenameExtension: url.pathExtension))?.preferredMIMEType ?? ""
-        reference = .init(fileId: id, name: url.lastPathComponent, size: Int(info.st_size), type: mime)
+        reference = .init(fileId: id ?? version, name: url.lastPathComponent, size: Int(info.st_size), type: mime)
         opened = true
     }
 

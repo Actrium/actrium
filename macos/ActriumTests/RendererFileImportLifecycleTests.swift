@@ -259,10 +259,10 @@ struct RendererFileImportLifecycleTests {
         }
         let first = await preview(0)
         #expect(first.textPageCount == 16)
-        #expect(first.textVersion != nil)
+        #expect(first.version != nil)
         #expect(first.data?.count == page - 2)
         let second = await preview(1)
-        #expect(second.textVersion == first.textVersion)
+        #expect(second.version == first.version)
         #expect(second.data?.prefix(4) == Data("😀".utf8))
         #expect(second.data?.count == page + 2)
         let last = await preview(15)
@@ -540,6 +540,53 @@ struct RendererFileImportLifecycleTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == "original")
     }
 
+    private func pickOriginal(_ url: URL, failReopen: Bool = false) async throws -> (RendererFileImport, UUID, UUID) {
+        try Data("old".utf8).write(to: url)
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let broker = failReopen ? RendererFileImport(
+            reopen: { _, _ in throw RendererLocalFile.Failure.unavailable }, makePicker: { picker }
+        ) : RendererFileImport(makePicker: { picker })
+        let tab = UUID()
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        _ = try await request(broker, tabId: tab, reloadKey: 1, reference: true, source: .files) { window }
+        return (broker, tab, original.reference.fileId)
+    }
+
+    @Test func readsTrackTheSavedVersionAcrossFileSizeChanges() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (broker, tab, id) = try await pickOriginal(url)
+        let read = GuestFileAccessCall(reloadKey: 1, fileId: id, operation: .read, offset: 0)
+        var version = id
+        #expect(await access(broker, read, tabId: tab).version == version)
+        for content in ["new", "longer", "x"] {
+            let write = #"{"action":"writeText","fileId":"\#(id)","content":"\#(content)"}"#
+            let result = try await broker.editReference(
+                id, tabId: tab, reloadKey: 1, request: write, deadline: GuestLocalStorageCall.deadline(forReference: true)
+            ) { true }
+            let reply = await access(broker, read, tabId: tab)
+            let next = try #require(reply.version)
+            #expect(next != version)
+            #expect(result.contains(next.uuidString))
+            #expect(reply.data == Data(content.utf8))
+            version = next
+        }
+    }
+
+    @Test func aSavedFileThatCannotReopenInvalidatesTheOldReference() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (broker, tab, id) = try await pickOriginal(url, failReopen: true)
+        let write = #"{"action":"writeText","fileId":"\#(id)","content":"new"}"#
+        await #expect(throws: RendererLocalFile.Failure.savedButUnavailable) {
+            try await broker.editReference(id, tabId: tab, reloadKey: 1, request: write,
+                                           deadline: GuestLocalStorageCall.deadline(forReference: true)) { true }
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "new")
+        #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(id, tabId: tab, reloadKey: 1) }
+    }
+
     @Test func onlyLivePickerFilesCanBeCommitted() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("before".utf8).write(to: url)
@@ -601,11 +648,12 @@ struct RendererFileImportLifecycleTests {
         #expect(try await send(.writeText, ["content": "final"]).error == nil)
         let updated = try broker.file(id, tabId: tab, reloadKey: 1)
         #expect(updated.reference.fileId == id)
-        #expect(updated.textVersion != original.textVersion)
+        #expect(updated.version != original.version)
         #expect(try updated.read(offset: 0, count: 100) == Data("final".utf8))
         try Data("external".utf8).write(to: url, options: .atomic)
         #expect(try await send(.writeText, ["content": "stale"]).error != nil)
         #expect(try String(contentsOf: url, encoding: .utf8) == "external")
+        #expect(try broker.file(id, tabId: tab, reloadKey: 1) === updated)
     }
 
     private func request(

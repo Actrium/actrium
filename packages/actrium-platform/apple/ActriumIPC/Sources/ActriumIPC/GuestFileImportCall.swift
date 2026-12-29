@@ -149,7 +149,7 @@ public struct GuestFileAccessReply: Codable, Sendable {
 
     public let previewName: String?
     public let textPageCount: Int?
-    public let textVersion: UUID?
+    public let version: UUID?
     public let page: Page?
 
     public struct Page: Codable, Sendable {
@@ -165,9 +165,9 @@ public struct GuestFileAccessReply: Codable, Sendable {
     }
 
     public init(id: UUID, data: Data? = nil, error: String? = nil, previewName: String? = nil,
-                textPageCount: Int? = nil, textVersion: UUID? = nil, page: Page? = nil) {
+                textPageCount: Int? = nil, version: UUID? = nil, page: Page? = nil) {
         self.textPageCount = textPageCount
-        self.textVersion = textVersion
+        self.version = version
         self.page = page
         self.id = id
         self.previewName = previewName
