@@ -2130,9 +2130,10 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /**
-     * Draws the resting address bar's security capsule. Editing and the start
-     * page hide it; a verdict without a symbol (unknown, unavailable) leaves
-     * the bar clean, like the macOS identity badge without a symbol.
+     * Applies shared glyph size, padding, colors, and capsule background to
+     * both the address-bar badge and the page-menu security row. The glyph is
+     * sized in dp because the 14dp capsule is fixed-size artwork rather than
+     * body text.
      */
     private fun applySecurityCapsuleStyle(
         badge: TextView,
@@ -2151,6 +2152,11 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Draws the resting address bar's security capsule. Editing and the start
+     * page hide it; a verdict without a symbol (unknown, unavailable) leaves
+     * the bar clean, like the macOS identity badge without a symbol.
+     */
     private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
         val state = if (isEditingAddress) null else displayedSecurityState()
