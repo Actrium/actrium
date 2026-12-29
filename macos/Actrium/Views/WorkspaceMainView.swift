@@ -483,9 +483,20 @@ struct WorkspaceMainView: View {
                             .frame(width: 150)
                             .focused($isSearchTabsFocused)
                             .onAppear {
-                                if shouldAutoFocusSearchTabs {
-                                    shouldAutoFocusSearchTabs = false
-                                    isSearchTabsFocused = true
+                                shouldAutoFocusSearchTabs = false
+                                isSearchTabsFocused = true
+                                DispatchQueue.main.async {
+                                    if case .overview = viewModel.actriumMode, !isAddressBarFirstResponder {
+                                        isSearchTabsFocused = true
+                                    }
+                                }
+                            }
+                            .onChange(of: isSearchTabsFocused) { _, focused in
+                                guard !focused, case .overview = viewModel.actriumMode else { return }
+                                DispatchQueue.main.async {
+                                    if case .overview = viewModel.actriumMode, !isAddressBarFirstResponder {
+                                        isSearchTabsFocused = true
+                                    }
                                 }
                             }
                     }
