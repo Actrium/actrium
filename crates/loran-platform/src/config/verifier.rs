@@ -216,8 +216,9 @@ impl VerifierRealmConfig {
 mod tests {
     use super::bundled_policy;
     use actr_protocol::verifier::{
-        AssuranceResult, CapabilityFacts, OCI_GUEST_LOG_CAPABILITY, SubmitActrStateEvidenceRequest,
-        WorkloadFacts, expand_capabilities, parse_host_manifest,
+        AssuranceResult, CapabilityFacts, KEEL_PROFILE, OCI_GUEST_LOG_CAPABILITY,
+        RequestedCapability, SubmitActrStateEvidenceRequest, WorkloadFacts, expand_capabilities,
+        parse_host_manifest,
     };
 
     fn check_actr_call(manifest: &[u8], external_capabilities: &[&str]) {
@@ -276,35 +277,27 @@ mod tests {
     }
 
     #[test]
-    fn missing_keel_catalog_preserves_known_risks_without_guessing_the_platform() {
+    fn missing_keel_catalog_is_red_even_for_unexpanded_aliases() {
         let policy = bundled_policy().unwrap();
-        let host = parse_host_manifest(include_bytes!("../../verifier/v1/keel-host.json")).unwrap();
-        for (capability, expected) in [
-            ("host:fs.edit", AssuranceResult::PrecheckControlled),
-            ("host:tab.setTitle", AssuranceResult::Uncontrolled),
-            ("host:service.tell", AssuranceResult::Uncontrolled),
-        ] {
+        for capability in ["host:tab", "host:clipboard", "host:service.call"] {
             let evidence = SubmitActrStateEvidenceRequest {
                 workload: Some(WorkloadFacts {
-                    profile: host.workload_profile.clone(),
+                    profile: KEEL_PROFILE.into(),
                     ..Default::default()
                 }),
                 host: Some(Default::default()),
                 capabilities: Some(CapabilityFacts {
-                    requested_capabilities: expand_capabilities(
-                        &host.catalog,
-                        [capability].into_iter(),
-                        std::iter::empty(),
-                    ),
+                    requested_capabilities: vec![RequestedCapability {
+                        capability_id: capability.into(),
+                        optional_request: false,
+                    }],
                     ..Default::default()
                 }),
                 ..Default::default()
             };
-            assert_eq!(
-                policy.evaluate(&evidence, false, false).0,
-                expected,
-                "{capability}"
-            );
+            let (result, findings) = policy.evaluate(&evidence, false, false);
+            assert_eq!(result, AssuranceResult::Uncontrolled, "{capability}");
+            assert_eq!(findings[0].code, "UNKNOWN_HOST_CAPABILITY_CATALOG");
         }
     }
 

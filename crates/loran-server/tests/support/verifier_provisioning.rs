@@ -827,13 +827,15 @@ async fn bundled_policy_serves_keel_without_deployed_manifests() {
         reporter.submit(&evidence).await.claims.unwrap().result,
         AssuranceResult::PrecheckControlled as i32
     );
-    evidence.state.as_mut().unwrap().revision = 3;
-    evidence.capabilities.as_mut().unwrap().catalog_digest = Some(vec![0; 32].into());
-    refresh_digest(&mut evidence);
-    assert_eq!(
-        reporter.submit(&evidence).await.claims.unwrap().result,
-        AssuranceResult::PrecheckControlled as i32
-    );
+    // A missing or mismatched catalog blocks even an otherwise clean Front.
+    for (revision, digest) in [(3, None), (4, Some(vec![0; 32].into()))] {
+        evidence.state.as_mut().unwrap().revision = revision;
+        evidence.capabilities.as_mut().unwrap().catalog_digest = digest;
+        refresh_digest(&mut evidence);
+        let claims = reporter.submit(&evidence).await.claims.unwrap();
+        assert_eq!(claims.result, AssuranceResult::Uncontrolled as i32);
+        assert_eq!(claims.findings[0].code, "UNKNOWN_HOST_CAPABILITY_CATALOG");
+    }
 }
 
 #[tokio::test]

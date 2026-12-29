@@ -242,27 +242,6 @@ impl LoadedPolicy {
             .map(|(manifest, _)| &manifest.catalog)
     }
 
-    // With no exact catalog, keep known egress checks. A method is only
-    // known to be unimplemented if no applicable Host implements it.
-    fn class_without_catalog(&self, profile: &str, name: &str) -> Option<CapabilityClass> {
-        use CapabilityClass::*;
-        let mut class = None;
-        for (_, policy) in &self.hosts {
-            if supports_precheck(profile) && policy.workload_profile != profile {
-                continue;
-            }
-            match policy.capability_classes.get(name) {
-                Some(PossibleEgress) => return Some(PossibleEgress),
-                Some(NoEgress) => class = Some(NoEgress),
-                Some(UnimplementedHostCapability) if class.is_none() => {
-                    class = Some(UnimplementedHostCapability)
-                }
-                _ => {}
-            }
-        }
-        class
-    }
-
     /// Evaluate a validated snapshot. Unclassified facts limit the result
     /// to precheck and never suppress an explicit risk in another permission.
     pub fn evaluate(
@@ -285,26 +264,22 @@ impl LoadedPolicy {
                 vec![finding("NATIVE_RUNTIME", Uncontrolled, None)],
             );
         }
-        let host = capabilities
+        let Some((manifest, policy)) = capabilities
             .catalog_digest
             .as_deref()
-            .and_then(|digest| self.matching_host(profile, digest));
-        let mut findings = Vec::new();
-        if host.is_none() {
+            .and_then(|digest| self.matching_host(profile, digest))
+        else {
             let code = if supports_precheck(profile) {
                 "UNKNOWN_HOST_CAPABILITY_CATALOG"
             } else {
                 "UNKNOWN_PROFILE"
             };
-            findings.push(finding(code, PrecheckControlled, None));
-        }
+            return (Uncontrolled, vec![finding(code, Uncontrolled, None)]);
+        };
+        let mut findings = Vec::new();
         for capability in &capabilities.requested_capabilities {
             let name = &capability.capability_id;
-            let class = match host {
-                Some((_, policy)) => policy.capability_classes.get(name).copied(),
-                None => self.class_without_catalog(profile, name),
-            };
-            let (code, outcome) = match class {
+            let (code, outcome) = match policy.capability_classes.get(name) {
                 Some(CapabilityClass::NoEgress) => continue,
                 Some(CapabilityClass::PossibleEgress) => ("POSSIBLE_EGRESS", Uncontrolled),
                 Some(CapabilityClass::UnimplementedHostCapability) => {
@@ -315,7 +290,6 @@ impl LoadedPolicy {
             findings.push(finding(code, outcome, Some(name.clone())));
         }
         if profile == KEEL_PROFILE
-            && let Some((manifest, _)) = host
             && capabilities
                 .components
                 .iter()

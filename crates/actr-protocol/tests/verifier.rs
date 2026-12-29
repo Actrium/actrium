@@ -458,27 +458,27 @@ fn check_package_policy(profile: &str, isolation: &str) {
         assert_eq!(findings[0].code, "NATIVE_RUNTIME");
     }
 
-    for kind in [profile, "unrecognized/1"] {
-        for digest in [None, Some(vec![0; 32].into())] {
-            let mut snapshot = make_evidence("unclassified");
-            snapshot.workload.as_mut().unwrap().profile = kind.into();
-            snapshot.capabilities.as_mut().unwrap().catalog_digest = digest;
-            assert_eq!(
-                loaded.evaluate(&snapshot, false, false).0,
-                AssuranceResult::PrecheckControlled
-            );
-            snapshot
-                .capabilities
-                .as_mut()
-                .unwrap()
-                .requested_capabilities
-                .push(RequestedCapability {
-                    capability_id: "net.https".into(),
-                    optional_request: false,
-                });
-            let (result, findings) = loaded.evaluate(&snapshot, false, false);
+    for (kind, digest, reason) in [
+        (profile, None, "UNKNOWN_HOST_CAPABILITY_CATALOG"),
+        (
+            profile,
+            Some(vec![0; 32].into()),
+            "UNKNOWN_HOST_CAPABILITY_CATALOG",
+        ),
+        (
+            "unrecognized/1",
+            Some(manifest.catalog_digest().to_vec().into()),
+            "UNKNOWN_PROFILE",
+        ),
+    ] {
+        let mut snapshot = clean.clone();
+        snapshot.workload.as_mut().unwrap().profile = kind.into();
+        snapshot.capabilities.as_mut().unwrap().catalog_digest = digest;
+        for verified in [false, true] {
+            let (result, findings) = loaded.evaluate(&snapshot, verified, verified);
             assert_eq!(result, AssuranceResult::Uncontrolled);
-            assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
+            assert_eq!(findings[0].code, reason);
+            assert_eq!(findings[0].result, result as i32);
         }
     }
     let mut changed = manifest.clone();
