@@ -132,7 +132,6 @@ const line = (id: string) => screen!.root.findAllByType('View')
   .find(node => node.props.testID === id)?.props.style?.backgroundColor;
 
 const red = '#ff837a';
-const yellow = '#ffd36c';
 const light = '#adf2b9';
 const deep = '#17ad70';
 const node = (id: string) => line('status-' + id);
@@ -355,8 +354,10 @@ test('the Windows bridge supplies the whole graph and distinguishes the RPC conn
     }} />);
   });
   await press('First app');
-  expect(node('worker-one')).toBe(yellow);
-  expect(node('worker-two')).toBe(yellow);
+  expect(button('node-worker-one')).toBeDefined();
+  expect(button('node-worker-two')).toBeDefined();
+  expect(node('worker-one')).toBeUndefined();
+  expect(node('worker-two')).toBeUndefined();
   expect(texts()).not.toContain('worker-one');
   await tap('edge-a-b');
   expect(texts()).toContain('RPC');
@@ -857,7 +858,7 @@ test('discovery progress and lookup failure never imply an RPC error', async () 
     }} />);
   });
   await press('First app');
-  expect(node('missing-a')).toBe(yellow);
+  expect(node('missing-a')).toBeUndefined();
   await tap('node-missing-a');
   expect(texts()).toContain('Discovering instances…');
   await act(async () => finish());
@@ -907,17 +908,21 @@ test('the outer view shows only names, colors and controls, with metadata in the
   expect(appColor()).toBe(light);
 });
 
-test('yellow appears only while waiting for a verdict and clears on failure', async () => {
+test('verification progress keeps its text without coloring the application or Actrs', async () => {
   let finish!: () => void;
   await show(async () => {
     await new Promise<void>(resolve => { finish = resolve; });
     throw new Error('offline');
   });
   await press('First app');
-  expect(appColor()).toBe(yellow);
-  expect(node(front)).toBe(yellow);
-  await tap('inspect-app');
-  expect(texts()).toContain('Verifying');
+  expect(appColor()).toBeUndefined();
+  expect(node(front)).toBeUndefined();
+  for (const id of ['node-' + front, 'inspect-app']) {
+    await tap(id);
+    expect(line('detail-status')).toBeUndefined();
+    expect(texts()).toContain('Verifying');
+    expect(texts()).toContain('Verification in progress…');
+  }
   await act(async () => finish());
   expect(appColor()).toBeUndefined();
   expect(node(front)).toBeUndefined();

@@ -13,8 +13,8 @@ const appearance = {
   UNCONTROLLED: { color: '#ff837a', fill: '#3c242a', label: 'Uncontrolled' },
 };
 
-const verifying = { color: '#ffd36c', fill: '#403523', label: 'Verifying' };
 const unavailable = { color: '#46536a', fill: '#202938', label: 'No verdict' };
+const verifying = { ...unavailable, label: 'Verifying' };
 
 export function toneFor(health?: Health, checking = false) {
   if (health && health.status !== 'UNKNOWN') return appearance[health.status];
@@ -23,7 +23,7 @@ export function toneFor(health?: Health, checking = false) {
 
 export function Indicator({ health, id, checking }: { health?: Health; id: string; checking?: boolean }) {
   const tone = toneFor(health, checking);
-  if (tone === unavailable) return null;
+  if (tone === unavailable || tone === verifying) return null;
   return <View testID={id} accessibilityLabel={tone.label}
     style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone.color }} />;
 }
