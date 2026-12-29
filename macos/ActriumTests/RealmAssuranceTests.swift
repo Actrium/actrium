@@ -37,28 +37,6 @@ struct RealmAssuranceTests {
         #expect(deadlines == [until, until + 60_000])
     }
 
-    @Test(.timeLimit(.minutes(1))) func leavingDiscoveryDoesNotCancelTheTabRound() async throws {
-        let started = AsyncStream<Void>.makeStream()
-        var queries = started.stream.makeAsyncIterator()
-        var release: CheckedContinuation<Void, Never>?
-        var calls = 0
-        var badges: [TabSecurityState] = []
-        let value = try result("UNCONTROLLED", "UNKNOWN", until: UInt64(Date().timeIntervalSince1970 * 1000) + 60_000)
-        let monitor = RealmAssuranceMonitor(query: {
-            calls += 1
-            started.continuation.yield(())
-            await withCheckedContinuation { release = $0 }
-            return value
-        }, badge: { badges.append($0) })
-        defer { monitor.stop() }
-        monitor.refresh()
-        _ = await queries.next()
-        Task { release?.resume() }
-        await monitor.refreshForDiscovery { false }
-        #expect(calls == 1)
-        #expect(badges == [.danger])
-    }
-
     @Test func sharedRoundsIncludeAllFrontsAndOnlyCountActiveBoundInstances() throws {
         let graph = RealmDiscoverySnapshot(
             realm: "app", frontPackage: "f", primaryPackage: "s",
@@ -91,14 +69,7 @@ struct RealmAssuranceTests {
               {"actrId":"idle","status":"UNCONTROLLED","stateDigestHex":"i","validUntilMs":300,"findings":[]}
             ]}
             """
-            let active = (missing ? partial : graph.instances).filter { $0.actrType == "search@1" }
-            let ids = RealmAssurance.instanceIDs(
-                active: active, additional: graph.instances, frontType: "front@1", connected: ["front", "service"]
-            )
-            #expect(ids.query == (missing ? ["other", "idle"] : ["other", "idle", "a"]))
-            return try RealmAssurance(
-                json: json, front: "front", service: "service", dependencies: ids.active, complete: ids.covered
-            )
+            return try RealmAssurance(json: json, discovery: graph, instances: missing ? partial : graph.instances)
         }
         let renewed = try verdict(200)
         #expect(renewed.rows.count == 5)
@@ -107,26 +78,6 @@ struct RealmAssuranceTests {
         #expect(renewed.state(at: 200) == .unknown)
         #expect(try verdict(200, missing: true).state(at: 0) == .unknown)
         #expect(try verdict(200, other: "UNCONTROLLED", missing: true).state(at: 0) == .danger)
-    }
-
-    @Test func unverifiedDependencyCannotChangeTheBadgeWhenDiscoveryOpens() throws {
-        let json = """
-        {"application":{"status":"UNKNOWN"},"rows":[
-          {"actrId":"front","status":"CONTROLLED","stateDigestHex":"f","validUntilMs":100,"findings":[]},
-          {"actrId":"service","status":"CONTROLLED","stateDigestHex":"s","validUntilMs":100,"findings":[]},
-          {"actrId":"worker","status":"UNCONTROLLED","stateDigestHex":"w","validUntilMs":100,
-           "findings":[{"code":"UNVERIFIED_PACKAGE_ARTIFACT","result":"UNKNOWN"}]}
-        ]}
-        """
-        let worker = RealmDiscoveryInstances(actrType: "worker", actrIds: ["worker"])
-        let idle = RealmDiscoveryInstances(actrType: "idle", actrIds: ["idle"])
-        for extra in [[], [worker, idle]] {
-            let ids = RealmAssurance.instanceIDs(
-                active: [worker], additional: extra, frontType: "front", connected: ["front", "service"]
-            )
-            let result = try RealmAssurance(json: json, front: "front", service: "service", dependencies: ids.active)
-            #expect(result.state(at: 0) == .unknown)
-        }
     }
 
     @Test func badgeFollowsActiveDependencies() throws {
@@ -267,13 +218,12 @@ struct RealmAssuranceTests {
         }, badge: { updates.continuation.yield($0) })
         defer { monitor.stop() }
         monitor.observe(events.stream)
-        let request = Task { await monitor.refreshForDiscovery() }
+        events.continuation.yield(true)
         #expect(await rounds.next() == 1)
         events.continuation.yield(true)
         #expect(await rounds.next() == 2)
         release?.resume()
-        await request.value
-        #expect(calls == 2)
+        await Task.yield()
         updates.continuation.finish()
         while let state = await badges.next() { #expect(state != .danger) }
     }

@@ -221,11 +221,9 @@ function useGraph(props: DiscoveryProps) {
   const application = effectiveHealth(review?.application, assurance.now);
   const applicationReason = application.unavailableCode ?? assurance.error;
   const graphInvalidated = applicationReason === 'discovery_service_changed' || applicationReason === 'STATE_CHANGED';
-  const snapshot = useMemo(() => {
-    if (!graph) return;
-    if (graphInvalidated) return { ...graph.snapshot, connection: undefined, instances: [] };
-    return review?.instances ? { ...graph.snapshot, instances: review.instances } : graph.snapshot;
-  }, [graph, graphInvalidated, review?.instances]);
+  const snapshot = graphInvalidated && graph
+    ? { ...graph.snapshot, connection: undefined, instances: [] }
+    : review?.instances && graph ? { ...graph.snapshot, instances: review.instances } : graph?.snapshot;
   const packages = useMemo(() => snapshot ? discoveredPackages(snapshot) : [], [snapshot]);
   const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now);
   return { state, reload, loading, error, scope, assurance, application, applicationReason,
@@ -251,10 +249,7 @@ function DiscoveryView(props: DiscoveryProps) {
   };
   const row = currentNode(panel?.selection);
   const expired = !!panel?.digest && panel.digest !== row?.stateDigestHex;
-  const selection = panel?.selection;
-  const removed = (selection?.kind === 'Node' || selection?.kind === 'Candidate')
-    && !!selection.id && !summary.instanceHealth.has(selection.id);
-  const invalid = expired || removed || (graphInvalidated && selection?.kind !== 'Overview');
+  const invalid = expired || (graphInvalidated && panel?.selection.kind !== 'Overview');
   useEffect(() => {
     if (invalid) setPanel(undefined);
   }, [invalid]);
