@@ -283,18 +283,21 @@ async fn checked_assurance(
     current: &state::Current,
 ) -> Result<ActrAssurance> {
     let assurance = current.assurance(context, now_ms())?;
+    let claims = assurance.claims.as_ref().ok_or(Error::Invalid)?;
     if matches!(
-        assurance.claims.as_ref().map(|c| c.result()),
-        Some(AssuranceResult::Controlled | AssuranceResult::PrecheckControlled)
+        claims.result(),
+        AssuranceResult::Controlled | AssuranceResult::PrecheckControlled
     ) && !package::check(server, context, kind, &current.evidence).await?
+        && !claims
+            .findings
+            .iter()
+            .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
     {
+        // A previously verified package lost trust. Require fresh evidence
+        // before returning a verdict with the changed package finding.
         return Err(Error::Pending);
     }
-    if assurance
-        .claims
-        .as_ref()
-        .is_some_and(|c| now_ms() >= c.not_after_ms)
-    {
+    if now_ms() >= claims.not_after_ms {
         return Err(Error::Expired);
     }
     Ok(assurance.clone())
@@ -365,18 +368,18 @@ async fn reported_assurance(
     }) {
         return reported;
     }
-    match runtime_assurance::project(server, caller, context, id, registration, auth).await {
-        Ok(assurance) => {
-            if assurance
-                .claims
-                .as_ref()
-                .and_then(|claims| claims.subject.as_ref())
-                != Some(current.state()?)
-            {
-                return Err(Error::Changed);
-            }
-            Ok(assurance)
-        }
+    match runtime_assurance::project(
+        server,
+        caller,
+        context,
+        id,
+        registration,
+        auth,
+        Some(current.state()?),
+    )
+    .await
+    {
+        Ok(assurance) => Ok(assurance),
         Err(Error::Missing | Error::NotConfigured) => reported,
         Err(error) => Err(error),
     }
@@ -455,6 +458,7 @@ pub(super) async fn actr(
                 &target,
                 &registration,
                 target_auth,
+                None,
             )
             .await?;
             if let Some(expected) = request.expected_state_digest
@@ -623,8 +627,16 @@ pub(super) async fn application(
                     .await
                 }
                 None => {
-                    runtime_assurance::project(server, &caller, &context, &id, &registration, auth)
-                        .await
+                    runtime_assurance::project(
+                        server,
+                        &caller,
+                        &context,
+                        &id,
+                        &registration,
+                        auth,
+                        None,
+                    )
+                    .await
                 }
             },
             Err(error) => Err(error),

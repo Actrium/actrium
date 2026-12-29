@@ -55,6 +55,7 @@ internal sealed record ActrDiscoveryAssurance(string? ValueJson, string? Unavail
 {
     internal string[] BadgeDependencies { get; init; } = [];
     internal bool Complete { get; init; } = true;
+    internal bool ServiceActive { get; init; } = true;
 }
 
 internal interface IActrDiscoverySource

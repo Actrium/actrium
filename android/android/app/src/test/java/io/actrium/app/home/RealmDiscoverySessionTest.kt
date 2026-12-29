@@ -207,16 +207,12 @@ class RealmDiscoverySessionTest {
             ),
             declared.dependencyEdges(),
         )
-        // No selection: every declared edge is active. The Primary Service and
-        // the unreachable branch stay outside the badge.
-        assertEquals(listOf("search"), declared.badgeDependencies()?.map { it.reference })
-        // Deactivating the Service edge removes the whole downstream branch.
+        assertEquals(listOf("front", "service", "search"), declared.badgePackages()?.map { it.reference })
         assertEquals(
-            emptyList<String>(),
-            source(listOf("publisher/front" to "publisher/service")).badgeDependencies()?.map { it.reference },
+            listOf("front", "service"),
+            source(listOf("publisher/front" to "publisher/service")).badgePackages()?.map { it.reference },
         )
-        // An empty selection leaves no dependency to consult.
-        assertEquals(emptyList<String>(), source(emptyList()).badgeDependencies()?.map { it.reference })
+        assertEquals(listOf("front"), source(emptyList()).badgePackages()?.map { it.reference })
     }
 
     @Test

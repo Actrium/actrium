@@ -62,8 +62,9 @@ struct TabSecurityBadgeTests {
     }
 
     @Test func badgeColorsMatchTheDiscoveryLegend() throws {
+        #expect(AppColors.securityBadgeColor(for: .unknown) == .clear)
         let palette: [(TabSecurityState, Int)] = [
-            (.trusted, 0x17AD70), (.fair, 0xADF2B9), (.unknown, 0xFFD36C),
+            (.trusted, 0x17AD70), (.fair, 0xADF2B9),
             (.warning, 0xFFD36C), (.danger, 0xFF837A), (.unavailable, 0x8E8E93)
         ]
         for (state, expected) in palette {

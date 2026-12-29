@@ -71,7 +71,7 @@ enum AppColors {
     static var separator: NSColor { .separatorColor }
     static var separatorColor: Color { Color(nsColor: separator) }
 
-    // Grey is reserved for failed pages. Other colors match the Discovery legend.
+    // Only resolved ACTR verdicts have a visible badge.
     static func securityBadgeColor(for state: TabSecurityState) -> Color {
         switch state {
         case .unavailable:
@@ -80,7 +80,9 @@ enum AppColors {
             return Color(.sRGB, red: 0x17 / 255, green: 0xAD / 255, blue: 0x70 / 255)
         case .fair:
             return Color(.sRGB, red: 0xAD / 255, green: 0xF2 / 255, blue: 0xB9 / 255)
-        case .warning, .unknown:
+        case .unknown:
+            return .clear
+        case .warning:
             return Color(.sRGB, red: 0xFF / 255, green: 0xD3 / 255, blue: 0x6C / 255)
         case .danger:
             return Color(.sRGB, red: 0xFF / 255, green: 0x83 / 255, blue: 0x7A / 255)

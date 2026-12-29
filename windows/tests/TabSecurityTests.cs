@@ -13,7 +13,7 @@ internal static class TabSecurityTests
     public static Task Endpoints()
     {
         var pair = new ActrDiscoveryConnection("front", "service", "rpc");
-        ActrBadge Read(string front, string service, string? proof = "a", string[]? ids = null, bool complete = true) =>
+        ActrBadge Read(string front, string service, string? proof = "a", string[]? ids = null, bool complete = true, bool serviceActive = true) =>
             ActrBadge.Parse(pair, JsonSerializer.Serialize(new
             {
                 rows = new object[] {
@@ -21,7 +21,9 @@ internal static class TabSecurityTests
                     new { actrId = "service", status = service, stateDigestHex = "b", validUntilMs = 200 },
                     new { actrId = "front", status = front, stateDigestHex = proof, validUntilMs = 100 },
                 }
-            }), ids, complete);
+            }), ids, complete, serviceActive);
+        Expect(State.Fair, Read("PRECHECK_CONTROLLED", "UNCONTROLLED", serviceActive: false).At(0));
+        Expect(State.Danger, Read("CONTROLLED", "CONTROLLED", ids: ["other"], serviceActive: false).At(0));
         Expect(State.Danger, Read("UNKNOWN", "CONTROLLED", ids: ["other"]).At(0));
         Expect(State.Unknown, Read("CONTROLLED", "CONTROLLED", ids: ["missing"]).At(0));
         Expect(State.Unknown, Read("CONTROLLED", "CONTROLLED", complete: false).At(0));
@@ -49,8 +51,12 @@ internal static class TabSecurityTests
         foreach (var state in Enum.GetValues<State>())
         {
             var (text, fill) = TabSecurity.BadgeColors(state, theme);
-            if (state == State.Unknown && fill.ToArgb() != TabSecurity.ColorFor(State.Unknown).ToArgb())
-                throw new InvalidOperationException($"{theme.Name} Unknown must use the Discovery yellow fill.");
+            if (state == State.Unknown)
+            {
+                if (text.A != 0 || fill.A != 0 || TabSecurity.ColorFor(state).A != 0)
+                    throw new InvalidOperationException("An unresolved verdict must not show a badge.");
+                continue;
+            }
             if (state == State.Unavailable && fill.ToArgb() == TabSecurity.ColorFor(State.Unknown).ToArgb())
                 throw new InvalidOperationException("An unavailable web page must keep its neutral badge.");
             foreach (var surface in new[] { theme.TabActiveBackground, theme.SidebarBackground, theme.ControlHover })
@@ -86,9 +92,9 @@ internal static class TabSecurityTests
         Expect(State.Unknown, TabSecurity.VisibleSecurity("""{"visibleSecurityState":{"securityState":"insecure","securityStateIssueIds":["certificate-error"]}}"""));
         if ((TabSecurity.ColorFor(State.Unavailable).ToArgb() & 0xffffff) != 0x8E8E93)
             throw new InvalidOperationException("An unavailable page must have a grey address badge.");
-        var rgb = new[] { State.Trusted, State.Fair, State.Unknown, State.Danger, State.Warning }
+        var rgb = new[] { State.Trusted, State.Fair, State.Danger, State.Warning }
             .Select(state => TabSecurity.ColorFor(state).ToArgb() & 0xffffff);
-        if (!rgb.SequenceEqual([0x17AD70, 0xADF2B9, 0xFFD36C, 0xFF837A, 0xFFD36C]))
+        if (!rgb.SequenceEqual([0x17AD70, 0xADF2B9, 0xFF837A, 0xFFD36C]))
             throw new InvalidOperationException("The tab colors must match the Discovery legend.");
         return Task.CompletedTask;
     }

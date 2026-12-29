@@ -1,21 +1,29 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { EdgeOverlay, EdgeStroke } from './DiscoveryWires';
-import { assuranceStatuses, type AssuranceStatus, type Health } from './discovery-assurance';
+import { assuranceStatuses, type Health } from './discovery-assurance';
 import {
   cardHeight, cardWidth, edgeSegments, linksAt, topologyLayout,
   type DiscoveredPackage, type DiscoveryConnection, type Inspection, type Summary,
 } from './discovery-graph';
 
-export const appearance = {
+const appearance = {
   CONTROLLED: { color: '#17ad70', fill: '#103d30', label: 'Controlled' },
   PRECHECK_CONTROLLED: { color: '#adf2b9', fill: '#253e32', label: 'Precheck Controlled' },
-  UNKNOWN: { color: '#ffd36c', fill: '#403523', label: 'Unknown' },
   UNCONTROLLED: { color: '#ff837a', fill: '#3c242a', label: 'Uncontrolled' },
-} satisfies Record<AssuranceStatus, { color: string; fill: string; label: string }>;
+};
 
-export function Indicator({ health, id }: { health?: Health; id: string }) {
-  const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
+const verifying = { color: '#ffd36c', fill: '#403523', label: 'Verifying' };
+const unavailable = { color: '#46536a', fill: '#202938', label: 'No verdict' };
+
+export function toneFor(health?: Health, checking = false) {
+  if (health && health.status !== 'UNKNOWN') return appearance[health.status];
+  return checking ? verifying : unavailable;
+}
+
+export function Indicator({ health, id, checking }: { health?: Health; id: string; checking?: boolean }) {
+  const tone = toneFor(health, checking);
+  if (tone === unavailable) return null;
   return <View testID={id} accessibilityLabel={tone.label}
     style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone.color }} />;
 }
@@ -102,7 +110,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                     {nodes.map((instance, index) => {
                       const id = instance?.id;
                       const health = id ? summary.instanceHealth.get(id) : undefined;
-                      const tone = appearance[health?.status ?? 'UNKNOWN'] ?? appearance.UNKNOWN;
+                      const tone = toneFor(health, summary.checking);
                       const title = !id && item.shared ? (displayName || item.reference) : many ? name + ' · ' + (index + 1) : name;
                       const key = id ?? 'missing-' + item.reference;
                       return (
@@ -111,7 +119,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                           onPress={() => inspect({ kind: 'Node', reference: item.reference, id })}
                           style={[styles.card, !item.active && styles.inactive, { width: cardWidth * zoom, height: cardHeight * zoom,
                             borderStyle: id ? 'solid' : 'dashed', borderColor: tone.color, backgroundColor: tone.fill }]}>
-                          <Indicator id={'status-' + key} health={health} />
+                          <Indicator id={'status-' + key} health={health} checking={summary.checking} />
                           <Text numberOfLines={2} style={[styles.name, { fontSize: Math.max(11, 15 * zoom) }]}>{title}</Text>
                         </Pressable>
                       );
@@ -130,7 +138,7 @@ export function DiscoveryTopology({ packages, connection, summary, inspect }: Pr
                   return (
                     <Pressable key={id} accessibilityRole="button" accessibilityLabel={'Shared candidate ' + id}
                       testID={'node-' + id} style={styles.row} onPress={() => inspect({ kind: 'Candidate', id })}>
-                      <Indicator id={'status-' + id} health={health} />
+                      <Indicator id={'status-' + id} health={health} checking={summary.checking} />
                       <Text style={styles.caption}>{activeIds.has(id) ? 'Candidate' : 'Inactive · Candidate'} {index + 1}</Text>
                     </Pressable>
                   );

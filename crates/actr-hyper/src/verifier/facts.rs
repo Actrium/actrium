@@ -64,14 +64,8 @@ impl Snapshot {
         if let Some(components) = components {
             snapshot.capabilities.components = components;
         }
-        if let Some(host) = host
-            && (profile != KEEL_PROFILE
-                || snapshot
-                    .capabilities
-                    .components
-                    .iter()
-                    .all(|component| host.catalog.components.contains(component)))
-        {
+        // Report the installed catalog independently of Guest component support.
+        if let Some(host) = host {
             snapshot.capabilities.catalog_digest = Some(host.catalog_digest().to_vec().into());
         }
         snapshot
