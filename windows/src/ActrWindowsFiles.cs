@@ -44,7 +44,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
         if (paths.Length > 32) throw new IOException("Select at most 32 ACTR attachments.");
         if (!reference) return new { files = SelectLegacy(paths, cache) };
 
-        var selected = await Task.Run(() => References.Select(paths), cancellation);
+        var selected = await Task.Run(() => References.Select(paths, photos: source == "photos"), cancellation);
         try
         {
             cancellation.ThrowIfCancellationRequested();
@@ -145,7 +145,7 @@ internal sealed class ActrWindowsFiles(Form owner, string profile) : IDisposable
                 return await PresentAsync(file.Name, source, () =>
                 {
                     requireAccess();
-                    References.RequireCurrent(id);
+                    file.RequireCurrent();
                     file.CheckUnchanged();
                 }, cancellation);
             }

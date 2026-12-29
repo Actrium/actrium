@@ -111,6 +111,7 @@ fn bundled_policy() -> Result<LoadedPolicy, String> {
         include_bytes!("../../verifier/v1/keel-macos-host.json"),
         include_bytes!("../../verifier/v1/keel-macos-reference-host.json"),
         include_bytes!("../../verifier/v1/keel-windows-host.json"),
+        include_bytes!("../../verifier/v1/keel-windows-reference-host.json"),
         include_bytes!("../../verifier/v1/keel-ios-host.json"),
         include_bytes!("../../verifier/v1/wasm-host.json"),
         include_bytes!("../../verifier/v1/oci-host.json"),

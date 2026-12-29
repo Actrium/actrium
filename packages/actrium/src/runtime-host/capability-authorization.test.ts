@@ -413,7 +413,7 @@ test('platform support limits calls before any prompt, independently of module g
       await auth.authorize(method);
     }
     for (const method of ['host:fs.write', 'host:fs.edit'] as const) {
-      if (platform === 'macos') await auth.authorize(method);
+      if (platform === 'macos' || platform === 'windows') await auth.authorize(method);
       else await expect(auth.authorize(method)).rejects.toMatchObject({ code: 'capability_not_implemented' });
     }
     if (platform === 'windows') {

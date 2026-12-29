@@ -43,6 +43,8 @@ impl Policy {
 struct Destination {
     file: File,
     policy: Policy,
+    #[cfg(windows)]
+    directory: Vec<u16>,
 }
 
 // Leave 5% free on small volumes and 1 GiB on larger ones.
@@ -57,17 +59,43 @@ fn check_space(capacity: u64, available: u64, bytes: u64) -> io::Result<()> {
     Ok(())
 }
 
+impl Destination {
+    #[cfg(target_os = "macos")]
+    fn check_space(&self, bytes: u64) -> io::Result<()> {
+        let stats = rustix::fs::fstatvfs(&self.file)?;
+        check_space(
+            stats.f_blocks.saturating_mul(stats.f_frsize),
+            stats.f_bavail.saturating_mul(stats.f_frsize),
+            bytes,
+        )
+    }
+
+    #[cfg(windows)]
+    fn check_space(&self, bytes: u64) -> io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let (mut available, mut capacity) = (0, 0);
+        // SAFETY: directory is NUL-terminated and the outputs live through the call.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                self.directory.as_ptr(),
+                &mut available,
+                &mut capacity,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        check_space(capacity, available, bytes)
+    }
+}
+
 impl Write for Destination {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.policy.check_deadline()?;
         if let Policy::Reference(_) = self.policy {
             // Query the staging volume on each buffered write, including replace-all expansion.
-            let stats = rustix::fs::fstatvfs(&self.file)?;
-            check_space(
-                stats.f_blocks.saturating_mul(stats.f_frsize),
-                stats.f_bavail.saturating_mul(stats.f_frsize),
-                bytes.len() as u64,
-            )?;
+            self.check_space(bytes.len() as u64)?;
         }
         self.file.write(bytes)
     }
@@ -118,10 +146,22 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn new(file: File, policy: Policy) -> Self {
-        Self {
-            writer: BufWriter::with_capacity(CHUNK, Destination { file, policy }),
-        }
+    pub(super) fn new(file: File, policy: Policy, _path: &std::path::Path) -> Result<Self> {
+        #[cfg(windows)]
+        let directory = {
+            use std::os::windows::ffi::OsStrExt;
+            let parent = _path.parent().ok_or(Error::Invalid)?;
+            parent.as_os_str().encode_wide().chain([0]).collect()
+        };
+        let destination = Destination {
+            file,
+            policy,
+            #[cfg(windows)]
+            directory,
+        };
+        Ok(Self {
+            writer: BufWriter::with_capacity(CHUNK, destination),
+        })
     }
 
     pub(super) fn finish(mut self) -> Result<u64> {
