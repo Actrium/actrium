@@ -210,34 +210,18 @@ impl Config {
         observed
     }
 
-    fn check_vm_budget(&self, task: &Task) -> Result<()> {
-        let Some(control) = self.vm_control.as_ref() else {
-            return Ok(());
-        };
-        let mut capacity = self.enrollment_capacity();
-        clamp_guest_capacity(&mut capacity);
-        let d = &task.deployment;
-        if control.accepts_direct_deployments() {
+    fn check_vm_storage(&self, task: &Task) -> Result<()> {
+        // Fresh VMs check the actual download, spool and extraction space
+        // locally. Their reported capacity is for new placements only.
+        if let Some(control) = &self.vm_control
+            && !control.accepts_direct_deployments()
+        {
             ensure!(
-                (1..=capacity.cpu_millis).contains(&d.cpu_millis),
-                "insufficient VM CPU for deployment"
+                (1..=self.enrollment_capacity().storage_bytes)
+                    .contains(&task.deployment.storage_bytes),
+                "insufficient VM storage for deployment"
             );
-            ensure!(
-                (1..=capacity.memory_bytes).contains(&d.memory_bytes),
-                "insufficient VM memory for deployment"
-            );
-            if let Some(cache) = control.cached_archive() {
-                capacity.storage_bytes = cache.usable_storage(
-                    task.service_id,
-                    &d.package.service.sha256,
-                    capacity.storage_bytes,
-                );
-            }
         }
-        ensure!(
-            (1..=capacity.storage_bytes).contains(&d.storage_bytes),
-            "insufficient VM storage for deployment"
-        );
         Ok(())
     }
 }
@@ -1054,7 +1038,6 @@ async fn run(config: Config) -> Result<()> {
             .post(endpoint.clone())
             .json(&Poll {
                 ready_boot,
-                cached_archive: config.vm_control.as_ref().and_then(|c| c.cached_archive()),
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
                 observations: fresh_observations(&mut observations, &mut completed_starts),
@@ -1180,7 +1163,6 @@ async fn run(config: Config) -> Result<()> {
                             clamp_guest_capacity(&mut current);
                         }
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
-                            cached_archive: config.vm_control.as_ref().and_then(|c| c.cached_archive()),
                             ready_boot: config.vm_control.as_ref().and_then(|c| c.ready_boot()),
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
@@ -1863,7 +1845,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
         Action::Start | Action::Restart => {
             VmRequest::for_task("start", task)?;
             // Refuse unplaceable requests before touching a prior deployment.
-            config.check_vm_budget(task)?;
+            config.check_vm_storage(task)?;
             ensure!(
                 config
                     .enrollment_capacity()
@@ -1927,7 +1909,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                 control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await?;
             }
             // A mount can disappear during provisioning or a lengthy stop.
-            config.check_vm_budget(task)?;
+            config.check_vm_storage(task)?;
             if let Err(error) = control_vm_workload(config, "start", task, VM_START_TIMEOUT).await {
                 let _ = control_vm_workload(config, "stop", task, COMMAND_TIMEOUT).await;
                 return Err(error);
@@ -3198,63 +3180,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn fresh_vm_rechecks_cpu_memory_and_incremental_storage_before_execution() -> Result<()> {
-        struct Direct(asp_protocol::CachedArchive);
-        impl VmControl for Direct {
-            fn accepts_direct_deployments(&self) -> bool {
-                true
-            }
-            fn cached_archive(&self) -> Option<asp_protocol::CachedArchive> {
-                Some(self.0.clone())
-            }
-            fn invoke(
-                &self,
-                _: VmRequest,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
-            {
-                unreachable!()
-            }
-        }
-        let mut config: Config = serde_json::from_value(json!({
-            "state": "/state", "asp_url":"https://asp.example/", "ca_certificate":"/ca.pem",
-            "capacity":{"backend":"vm","architecture":"x86_64","cpu_millis":1000,"memory_bytes":2048,
-                "profiles":["actr.container/1"],"storage_bytes":4096}
-        }))?;
-        let id = Uuid::new_v4();
-        config.vm_control = Some(Arc::new(Direct(asp_protocol::CachedArchive {
-            service_id: id,
-            sha256: "a".repeat(64),
-            bytes: 4096,
-            storage_limit_bytes: Some(7000),
-        })));
-        let task: Task = serde_json::from_value(json!({
-            "operation_id":Uuid::new_v4(),"service_id":id,"pool_id":Uuid::new_v4(),"revision":1,"action":"start",
-            "deployment":{"package":{"name":"svc","profile":"actr.container/1","service":{"sha256":"a".repeat(64),
-            "actor_type":"example.org/s@1.0.0","public_key":"","key_id":""}},"realm":"fixture@example.org",
-            "issuer":"https://example.org","ice_urls":[],"signaling":"wss://example.org","service_href":"",
-            "open_join":false,"profile_sequence":1,"cpu_millis":1000,"memory_bytes":2048,"storage_bytes":7000}
-        }))?;
-        config.check_vm_budget(&task)?;
-        for change in [
-            (|t: &mut Task| t.deployment.cpu_millis += 1) as fn(&mut Task),
-            |t| t.deployment.memory_bytes += 1,
-            |t| t.deployment.storage_bytes += 1,
-            |t| t.service_id = Uuid::new_v4(),
-            |t| t.deployment.package.service.sha256 = "b".repeat(64),
-        ] {
-            let mut other = task.clone();
-            change(&mut other);
-            assert!(config.check_vm_budget(&other).is_err());
-        }
-        Ok(())
-    }
-
     #[tokio::test]
     async fn vm_storage_is_observed_without_blocking_registration_or_teardown() -> Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
-        struct Disk(AtomicU64, std::sync::Mutex<Vec<VmRequest>>);
+        struct Disk(AtomicU64, std::sync::Mutex<Vec<VmRequest>>, bool);
         impl VmControl for Disk {
+            fn accepts_direct_deployments(&self) -> bool {
+                self.2
+            }
             fn storage_bytes(&self) -> Option<u64> {
                 Some(self.0.load(Ordering::Relaxed))
             }
@@ -3275,7 +3208,7 @@ mod tests {
             "capacity": {"backend":"vm", "architecture":"x86_64", "cpu_millis":1000,
                 "profiles":[], "storage_bytes":0, "memory_bytes":1024}
         }))?;
-        let disk = Arc::new(Disk(AtomicU64::new(0), Default::default()));
+        let disk = Arc::new(Disk(AtomicU64::new(0), Default::default(), false));
         config.vm_control = Some(disk.clone());
         let observed = config.enrollment_capacity();
         assert!(observed.profiles.is_empty());
@@ -3307,7 +3240,7 @@ mod tests {
             assert_eq!(config.enrollment_capacity().storage_bytes, expected);
             assert_eq!(capacity(&config).await?.storage_bytes, expected);
             if expected >= t.deployment.storage_bytes {
-                config.check_vm_budget(&t)?;
+                config.check_vm_storage(&t)?;
                 continue;
             }
             for action in [Action::Start, Action::Restart] {
@@ -3331,6 +3264,15 @@ mod tests {
                 VmRequest::Clean { service }
             ]
         );
+
+        config.vm_control = Some(Arc::new(Disk(AtomicU64::new(0), Default::default(), true)));
+        config.capacity.cpu_millis = 1;
+        config.capacity.memory_bytes = 1;
+        assert_eq!(config.enrollment_capacity().storage_bytes, 0);
+        for action in [Action::Start, Action::Restart] {
+            t.action = action;
+            config.check_vm_storage(&t)?;
+        }
         Ok(())
     }
 

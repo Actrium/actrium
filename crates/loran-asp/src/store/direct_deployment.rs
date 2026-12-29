@@ -127,18 +127,6 @@ fn current_row(db: &Connection, service: Uuid) -> Result<Option<ApprovalRecord>>
     }))
 }
 
-pub(super) fn approved_size(
-    tx: &rusqlite::Transaction<'_>,
-    service: &Service,
-) -> Result<Option<u64>> {
-    Ok(current_row(tx, service.id)?
-        .filter(|row| {
-            row.active
-                && row.approval.release.package.service.sha256 == service.package.service.sha256
-        })
-        .map(|row| row.approval.release.size))
-}
-
 fn check_assignment(
     db: &Connection,
     service: &Service,
@@ -328,11 +316,7 @@ fn replace_boot(
         "INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
         params![previous_boot.as_slice(), pool.to_string(), next.as_slice()],
     )?;
-    // Invalidate readiness but retain the current authenticated storage observation.
-    tx.execute(
-        "UPDATE fresh_vm_reports SET ready_binding=NULL WHERE pool_id=?1",
-        [pool.to_string()],
-    )?;
+    super::fresh_vm::withdraw(tx, pool)?;
     // Keep the generation floor even when revoking a previous approval.
     tx.execute(
         "UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
@@ -433,9 +417,6 @@ impl Store {
                 params![service.id.to_string(), approval.boot.pool_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )?, "legacy authorization cannot be replaced by direct Test approval");
-            super::fresh_vm::require_resources(
-                tx, approval.boot.pool_id, &service, Some(approval.release.size),
-            )?;
             if let Some(prior) = current_row(tx, service.id)? {
                 if approval == &prior.approval && prior.active {
                     if let Some((_, _, lock)) = metadata {
@@ -458,6 +439,8 @@ impl Store {
                     "stale approval or different boot binding"
                 );
             }
+            // Placement admitted the deployment. A boot change reauthorizes
+            // that same assignment even if the pool now advertises less capacity.
             let waiting_unclaimed_start = service.state == "pending"
                 && tx
                     .query_row(
@@ -667,7 +650,6 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
-            cached_archive: None,
             ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
@@ -782,160 +764,123 @@ mod tests {
     }
 
     #[test]
-    fn lowered_cpu_or_memory_denies_approval_and_start_without_mutating_the_service() -> Result<()>
-    {
-        for (field, error) in [
-            ("cpu_millis", "CPU"),
-            ("memory_bytes", "memory"),
-            ("storage_bytes", "storage"),
-        ] {
-            let (_dir, store, approval) = fixture()?;
-            let service = approval.boot.service_id;
-            store.record_approval(&approval, None)?;
-            report_ready(&store, &approval.boot)?;
+    fn fresh_placement_requires_the_current_pool_profile_and_budget() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        let pool = approval.boot.pool_id;
+        let mut capacity = store.pools()?.remove(0).capacity;
+        let requested = approval.release.resources;
+        report_ready(&store, &approval.boot)?;
+        store.tx(|tx| {
+            tx.execute("DELETE FROM fresh_test_boots", [])?;
+            tx.execute("DELETE FROM services", [])?;
+            Ok(())
+        })?;
+        let place = |capacity: &Capacity| {
             store.tx(|tx| {
                 tx.execute(
-                    "UPDATE pools SET capacity=json_set(capacity,?1,1)",
-                    [format!("$.{field}")],
+                    "UPDATE pools SET capacity=?1",
+                    [serde_json::to_string(capacity)?],
                 )?;
                 Ok(())
             })?;
-            let mut next = approval.clone();
-            next.boot.host_identity_sha256 = [92; 32];
-            next.release.generation += 1;
-            next.deployment.generation += 1;
-            next.deployment.release = next.release.digest()?;
-            assert!(
-                store
-                    .record_approval(&next, None)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(error)
-            );
-            store.require_current_direct_test_approval(&approval)?;
-            for action in [Action::Start, Action::Restart] {
-                assert!(
-                    store
-                        .action(service, action, "lowered")
-                        .err()
-                        .unwrap()
-                        .to_string()
-                        .contains(error)
-                );
-            }
-            assert_eq!(store.service(service)?.state, "stopped");
-            assert!(store.operations()?.is_empty());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn budget_change_between_enqueue_and_claim_rejects_the_operation_but_allows_stop() -> Result<()>
-    {
-        let (_dir, store, approval) = fixture()?;
-        let pool = approval.boot.pool_id;
-        let service = approval.boot.service_id;
-        credentials(&store, service)?;
-        store.record_approval(&approval, None)?;
-        report_ready(&store, &approval.boot)?;
-        let start = store.action(service, Action::Start, "start")?;
-        store.tx(|tx| {
-            tx.execute(
-                "UPDATE pools SET capacity=json_set(capacity,'$.cpu_millis',1,'$.storage_bytes',0)",
-                [],
-            )?;
-            Ok(())
-        })?;
-        let poll = || {
-            store.poll_with_grants(
+            store.prepare(
+                approval.release.package.clone(),
+                "New".into(),
                 pool,
-                "certificate",
-                true,
-                true,
-                None,
-                |_| unreachable!(),
-                |_| Ok(()),
+                requested,
+                "new",
+                "new",
             )
         };
-        assert!(poll()?.is_none());
-        let op = store.operation(start.id)?;
-        assert!(!op.claimed && op.phase == Phase::Failed && op.detail.contains("CPU"));
-        assert_eq!(store.service(service)?.state, "stopped");
-        let stop = store.action(service, Action::Stop, "stop")?;
-        assert_eq!(poll()?.unwrap().task.operation_id, stop.id);
+        for smaller in [
+            Capacity {
+                cpu_millis: requested.cpu_millis - 1,
+                ..capacity.clone()
+            },
+            Capacity {
+                memory_bytes: requested.memory_bytes - 1,
+                ..capacity.clone()
+            },
+            Capacity {
+                storage_bytes: requested.storage_bytes - 1,
+                ..capacity.clone()
+            },
+        ] {
+            assert!(
+                place(&smaller)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("capacity shortfall")
+            );
+        }
+        let profiles = std::mem::take(&mut capacity.profiles);
+        assert!(
+            place(&capacity)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Workload Profile")
+        );
+        capacity.profiles = profiles;
+        assert_eq!(place(&capacity)?.pool_id, Some(pool));
         Ok(())
     }
 
     #[test]
-    fn only_the_matching_cached_archive_offsets_physical_storage_and_never_the_limit() -> Result<()>
-    {
-        let (_dir, store, approval) = fixture()?;
-        let boot = &approval.boot;
-        let mut capacity = store.pools()?.remove(0).capacity;
-        let required = approval.release.resources.storage_bytes;
-        capacity.storage_bytes = required - approval.release.size;
-        let hint = asp_protocol::CachedArchive {
-            service_id: boot.service_id,
-            sha256: approval.release.package.service.sha256.clone(),
-            bytes: approval.release.size,
-            storage_limit_bytes: Some(required),
-        };
-        let attempt = |cached_archive| -> Result<()> {
+    fn reapproval_and_dispatch_keep_the_original_resources_after_a_budget_cut() -> Result<()> {
+        for action in [Action::Start, Action::Restart] {
+            let (_dir, store, mut approval) = fixture()?;
+            let id = approval.boot.service_id;
+            let pool = approval.boot.pool_id;
+            credentials(&store, id)?;
+            store.record_approval(&approval, None)?;
+            let mut capacity = store.pools()?.remove(0).capacity;
+            capacity.cpu_millis = 1;
+            capacity.memory_bytes = 1;
+            capacity.storage_bytes = 0;
             store.record_poll(
-                boot.pool_id,
+                pool,
                 "certificate",
-                Some(boot.agent_spki_sha256),
+                Some(approval.boot.agent_spki_sha256),
                 &Poll {
-                    capacity: capacity.clone(),
+                    capacity,
                     reports: vec![],
                     observations: vec![],
                     busy: true,
                     fresh_asp_deployment_v1: true,
                     managed_service_invite_v1: true,
                     ready_boot: None,
-                    cached_archive,
                 },
             )?;
-            store.record_approval(&approval, None)
-        };
-        assert!(attempt(None).is_err());
-        for bad in [
-            asp_protocol::CachedArchive {
-                service_id: Uuid::new_v4(),
-                ..hint.clone()
-            },
-            asp_protocol::CachedArchive {
-                sha256: "00".repeat(32),
-                ..hint.clone()
-            },
-            asp_protocol::CachedArchive {
-                bytes: hint.bytes + 1,
-                ..hint.clone()
-            },
-            asp_protocol::CachedArchive {
-                storage_limit_bytes: Some(required - 1),
-                ..hint.clone()
-            },
-        ] {
-            assert!(attempt(Some(bad)).is_err());
+            approval.boot.host_identity_sha256 = [92; 32];
+            approval.release.generation += 1;
+            approval.deployment.generation += 1;
+            approval.deployment.release = approval.release.digest()?;
+            store.record_approval(&approval, None)?;
+            assert!(store.action(id, action, "before-broker").is_err());
+            assert_eq!(store.service(id)?.state, "stopped");
+            report_ready(&store, &approval.boot)?;
+            let start = store.action(id, action, "ready")?;
+            let task = store
+                .poll_with_grants(
+                    pool,
+                    "certificate",
+                    true,
+                    true,
+                    None,
+                    |_| unreachable!(),
+                    |_| Ok(()),
+                )?
+                .unwrap()
+                .task;
+            assert_eq!(task.operation_id, start.id);
+            assert_eq!(
+                Resources::from_deployment(&task.deployment),
+                approval.release.resources
+            );
+            assert_eq!(store.current_direct_test_deployment(&task)?, approval);
         }
-        attempt(Some(hint))?;
-        assert!(attempt(None).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn placement_requires_reported_storage_without_a_disk_identifier() -> Result<()> {
-        let (_dir, store, approval) = fixture()?;
-        store.tx(|tx| {
-            tx.execute(
-                "UPDATE pools SET capacity=json_set(capacity,'$.storage_bytes',0)",
-                [],
-            )?;
-            Ok(())
-        })?;
-        let denied = store.record_approval(&approval, None).unwrap_err();
-        assert!(denied.to_string().contains("insufficient reported storage"));
         Ok(())
     }
 
@@ -1400,7 +1345,6 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
-                cached_archive: None,
                 ready_boot: None,
                 fresh_asp_deployment_v1: true,
             },

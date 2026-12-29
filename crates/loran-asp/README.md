@@ -234,11 +234,11 @@ The guest mounts its own data filesystem before enrollment. An injected
 at enrollment and on each poll, including increases. A missing observation
 reports zero. Ordinary VM configurations retain their static ceiling.
 While `ready_for_tasks` is false, the Agent heartbeats without claiming work.
-ASP checks CPU, memory and storage on approval, start and dispatch. The
-Agent rechecks the effective budget before execution and after stopping
-a prior instance. Only the matching Service archive with the approved
-digest and length can offset incremental disk use. It cannot increase
-the configured storage ceiling. Stop and deletion bypass launch budgets.
+ASP checks the current profile, CPU, memory and storage when placing a new
+Service. An existing Service retains its admitted deployment limits across
+Start, Restart and boot reauthorization. Lowering the reported capacity
+does not change those limits. The guest checks actual disk space locally
+when downloading, importing and unpacking the approved archive.
 
 The privileged controller reads the current Service and appraised boot via
 `POST /v1/agent/{id}/boot-binding` over mTLS. The response binds the nonce,
