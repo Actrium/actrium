@@ -127,6 +127,18 @@ fn current_row(db: &Connection, service: Uuid) -> Result<Option<ApprovalRecord>>
     }))
 }
 
+pub(super) fn approved_size(
+    tx: &rusqlite::Transaction<'_>,
+    service: &Service,
+) -> Result<Option<u64>> {
+    Ok(current_row(tx, service.id)?
+        .filter(|row| {
+            row.active
+                && row.approval.release.package.service.sha256 == service.package.service.sha256
+        })
+        .map(|row| row.approval.release.size))
+}
+
 fn check_assignment(
     db: &Connection,
     service: &Service,
@@ -316,7 +328,11 @@ fn replace_boot(
         "INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
         params![previous_boot.as_slice(), pool.to_string(), next.as_slice()],
     )?;
-    super::fresh_vm::withdraw(tx, pool)?;
+    // Invalidate readiness but retain the current authenticated storage observation.
+    tx.execute(
+        "UPDATE fresh_vm_reports SET ready_binding=NULL WHERE pool_id=?1",
+        [pool.to_string()],
+    )?;
     // Keep the generation floor even when revoking a previous approval.
     tx.execute(
         "UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
@@ -417,6 +433,9 @@ impl Store {
                 params![service.id.to_string(), approval.boot.pool_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )?, "legacy authorization cannot be replaced by direct Test approval");
+            super::fresh_vm::require_resources(
+                tx, approval.boot.pool_id, &service, Some(approval.release.size),
+            )?;
             if let Some(prior) = current_row(tx, service.id)? {
                 if approval == &prior.approval && prior.active {
                     if let Some((_, _, lock)) = metadata {
@@ -439,13 +458,6 @@ impl Store {
                     "stale approval or different boot binding"
                 );
             }
-            // Admission uses the last reported resource budget. The Agent
-            // rechecks actual free space at execution, including after a Stop.
-            let capacity: String = tx.query_row("SELECT capacity FROM pools WHERE id=?1",
-                [approval.boot.pool_id.to_string()], |row| row.get(0))?;
-            let capacity: asp_protocol::Capacity = serde_json::from_str(&capacity)?;
-            ensure!(approval.release.resources.storage_bytes <= capacity.storage_bytes,
-                "insufficient reported storage for deployment");
             let waiting_unclaimed_start = service.state == "pending"
                 && tx
                     .query_row(
@@ -655,6 +667,7 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
+            cached_archive: None,
             ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
@@ -765,6 +778,149 @@ mod tests {
         ensure_schema(&db)?;
         assert!(fresh_test_pool(&db, id).is_err());
         assert!(fresh_test_pool(&db, Uuid::new_v4())?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn lowered_cpu_or_memory_denies_approval_and_start_without_mutating_the_service() -> Result<()>
+    {
+        for (field, error) in [
+            ("cpu_millis", "CPU"),
+            ("memory_bytes", "memory"),
+            ("storage_bytes", "storage"),
+        ] {
+            let (_dir, store, approval) = fixture()?;
+            let service = approval.boot.service_id;
+            store.record_approval(&approval, None)?;
+            report_ready(&store, &approval.boot)?;
+            store.tx(|tx| {
+                tx.execute(
+                    "UPDATE pools SET capacity=json_set(capacity,?1,1)",
+                    [format!("$.{field}")],
+                )?;
+                Ok(())
+            })?;
+            let mut next = approval.clone();
+            next.boot.host_identity_sha256 = [92; 32];
+            next.release.generation += 1;
+            next.deployment.generation += 1;
+            next.deployment.release = next.release.digest()?;
+            assert!(
+                store
+                    .record_approval(&next, None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(error)
+            );
+            store.require_current_direct_test_approval(&approval)?;
+            for action in [Action::Start, Action::Restart] {
+                assert!(
+                    store
+                        .action(service, action, "lowered")
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains(error)
+                );
+            }
+            assert_eq!(store.service(service)?.state, "stopped");
+            assert!(store.operations()?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn budget_change_between_enqueue_and_claim_rejects_the_operation_but_allows_stop() -> Result<()>
+    {
+        let (_dir, store, approval) = fixture()?;
+        let pool = approval.boot.pool_id;
+        let service = approval.boot.service_id;
+        credentials(&store, service)?;
+        store.record_approval(&approval, None)?;
+        report_ready(&store, &approval.boot)?;
+        let start = store.action(service, Action::Start, "start")?;
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE pools SET capacity=json_set(capacity,'$.cpu_millis',1,'$.storage_bytes',0)",
+                [],
+            )?;
+            Ok(())
+        })?;
+        let poll = || {
+            store.poll_with_grants(
+                pool,
+                "certificate",
+                true,
+                true,
+                None,
+                |_| unreachable!(),
+                |_| Ok(()),
+            )
+        };
+        assert!(poll()?.is_none());
+        let op = store.operation(start.id)?;
+        assert!(!op.claimed && op.phase == Phase::Failed && op.detail.contains("CPU"));
+        assert_eq!(store.service(service)?.state, "stopped");
+        let stop = store.action(service, Action::Stop, "stop")?;
+        assert_eq!(poll()?.unwrap().task.operation_id, stop.id);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_matching_cached_archive_offsets_physical_storage_and_never_the_limit() -> Result<()>
+    {
+        let (_dir, store, approval) = fixture()?;
+        let boot = &approval.boot;
+        let mut capacity = store.pools()?.remove(0).capacity;
+        let required = approval.release.resources.storage_bytes;
+        capacity.storage_bytes = required - approval.release.size;
+        let hint = asp_protocol::CachedArchive {
+            service_id: boot.service_id,
+            sha256: approval.release.package.service.sha256.clone(),
+            bytes: approval.release.size,
+            storage_limit_bytes: Some(required),
+        };
+        let attempt = |cached_archive| -> Result<()> {
+            store.record_poll(
+                boot.pool_id,
+                "certificate",
+                Some(boot.agent_spki_sha256),
+                &Poll {
+                    capacity: capacity.clone(),
+                    reports: vec![],
+                    observations: vec![],
+                    busy: true,
+                    fresh_asp_deployment_v1: true,
+                    managed_service_invite_v1: true,
+                    ready_boot: None,
+                    cached_archive,
+                },
+            )?;
+            store.record_approval(&approval, None)
+        };
+        assert!(attempt(None).is_err());
+        for bad in [
+            asp_protocol::CachedArchive {
+                service_id: Uuid::new_v4(),
+                ..hint.clone()
+            },
+            asp_protocol::CachedArchive {
+                sha256: "00".repeat(32),
+                ..hint.clone()
+            },
+            asp_protocol::CachedArchive {
+                bytes: hint.bytes + 1,
+                ..hint.clone()
+            },
+            asp_protocol::CachedArchive {
+                storage_limit_bytes: Some(required - 1),
+                ..hint.clone()
+            },
+        ] {
+            assert!(attempt(Some(bad)).is_err());
+        }
+        attempt(Some(hint))?;
+        assert!(attempt(None).is_err());
         Ok(())
     }
 
@@ -1244,6 +1400,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                cached_archive: None,
                 ready_boot: None,
                 fresh_asp_deployment_v1: true,
             },

@@ -14,6 +14,9 @@ pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
         certificate_hash TEXT NOT NULL,
         ready_binding TEXT
     );
+    CREATE TABLE IF NOT EXISTS fresh_vm_cache(
+        pool_id TEXT PRIMARY KEY REFERENCES pools(id), archive TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS released_fresh_services(
         service_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL REFERENCES pools(id),
         binding TEXT NOT NULL, generation INTEGER NOT NULL
@@ -183,6 +186,10 @@ impl super::Store {
 
 pub(super) fn withdraw(db: &Connection, pool: Uuid) -> Result<()> {
     db.execute(
+        "DELETE FROM fresh_vm_cache WHERE pool_id=?1",
+        [pool.to_string()],
+    )?;
+    db.execute(
         "UPDATE fresh_vm_reports SET ready_binding=NULL WHERE pool_id=?1",
         [pool.to_string()],
     )?;
@@ -203,6 +210,21 @@ pub(super) fn observe(
         request.capacity.backend == Backend::Vm,
         "direct enrollment requires a VM"
     );
+    match &request.cached_archive {
+        Some(cache) => {
+            tx.execute(
+                "INSERT INTO fresh_vm_cache(pool_id,archive) VALUES(?1,?2)
+                ON CONFLICT(pool_id) DO UPDATE SET archive=excluded.archive",
+                params![pool.to_string(), serde_json::to_string(cache)?],
+            )?;
+        }
+        None => {
+            tx.execute(
+                "DELETE FROM fresh_vm_cache WHERE pool_id=?1",
+                [pool.to_string()],
+            )?;
+        }
+    }
     let binding = if let Some(observed) = request.ready_boot {
         direct_deployment::fresh_test_pool(tx, pool)?.filter(|b| {
             b.service_id == observed.service_id
@@ -228,6 +250,61 @@ pub(super) fn ready(db: &Connection, pool: Uuid, service: Option<Uuid>) -> Resul
     Ok(matched && recent(last_seen))
 }
 
+/// Only the approved archive for this exact Service can already occupy
+/// space on the VM. Its bytes are never offered to unrelated placements.
+pub(super) fn require_resources(
+    tx: &Transaction<'_>,
+    pool: Uuid,
+    service: &Service,
+    signed_size: Option<u64>,
+) -> Result<()> {
+    let (raw, last_seen): (String, u64) = tx.query_row(
+        "SELECT capacity,last_seen FROM pools WHERE id=?1",
+        [pool.to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let capacity: asp_protocol::Capacity = serde_json::from_str(&raw)?;
+    let needs = service.resources();
+    if !recent(last_seen) || !capacity.profiles.contains(&service.package.profile) {
+        return Err(
+            PlacementUnavailable("Missing current VM capacity or workload profile".into()).into(),
+        );
+    }
+    let cached: Option<String> = tx
+        .query_row(
+            "SELECT c.archive FROM fresh_vm_cache c JOIN fresh_vm_reports r ON r.pool_id=c.pool_id
+         JOIN pools p ON p.id=c.pool_id WHERE p.id=?1 AND p.certificate_hash=r.certificate_hash",
+            [pool.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let free = capacity.storage_bytes;
+    let storage = match cached {
+        Some(raw) => {
+            let hint: asp_protocol::CachedArchive = serde_json::from_str(&raw)?;
+            if Some(hint.bytes) == signed_size {
+                hint.usable_storage(service.id, &service.package.service.sha256, free)
+            } else {
+                free
+            }
+        }
+        None => free,
+    };
+    for (resource, requested, available) in [
+        ("CPU", needs.cpu_millis, capacity.cpu_millis),
+        ("memory", needs.memory_bytes, capacity.memory_bytes),
+        ("storage", needs.storage_bytes, storage),
+    ] {
+        if requested == 0 || requested > available {
+            return Err(PlacementUnavailable(format!(
+                "insufficient reported {resource} for deployment (requested {requested}, available {available})"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn require_start(tx: &Transaction<'_>, pool: Uuid, svc: &Service) -> Result<()> {
     let enabled: bool = tx.query_row(
         "SELECT enabled FROM pools WHERE id=?1",
@@ -240,7 +317,7 @@ pub(super) fn require_start(tx: &Transaction<'_>, pool: Uuid, svc: &Service) -> 
         )
         .into());
     }
-    Ok(())
+    require_resources(tx, pool, svc, direct_deployment::approved_size(tx, svc)?)
 }
 
 pub(super) fn cancel_stale_start(tx: &Transaction<'_>, prior: &FreshBootBinding) -> Result<()> {
@@ -292,6 +369,7 @@ pub(super) fn report_ready(store: &super::Store, binding: &FreshBootBinding) -> 
             busy: false,
             managed_service_invite_v1: true,
             fresh_asp_deployment_v1: true,
+            cached_archive: None,
             ready_boot: Some(asp_protocol::ReadyBoot {
                 service_id: binding.service_id,
                 host_identity_sha256: binding.host_identity_sha256,

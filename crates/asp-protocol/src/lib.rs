@@ -507,6 +507,27 @@ pub struct Report {
     pub detail: String,
 }
 
+/// A local scheduling hint for a previously verified archive. It never grants
+/// deployment authority. The VM rechecks the actual spool before launch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CachedArchive {
+    pub service_id: Uuid,
+    pub sha256: String,
+    pub bytes: u64,
+    pub storage_limit_bytes: Option<u64>,
+}
+
+impl CachedArchive {
+    pub fn usable_storage(&self, service: Uuid, digest: &str, free: u64) -> u64 {
+        if self.service_id != service || self.sha256 != digest || free == 0 {
+            return free;
+        }
+        free.saturating_add(self.bytes)
+            .min(self.storage_limit_bytes.unwrap_or(u64::MAX))
+    }
+}
+
 /// A liveness observation only. ASP checks the appraised binding independently.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -517,6 +538,8 @@ pub struct ReadyBoot {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Poll {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_archive: Option<CachedArchive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_boot: Option<ReadyBoot>,
     pub capacity: Capacity,

@@ -127,6 +127,11 @@ pub trait VmControl: Send + Sync {
         None
     }
 
+    /// Report at most the current Service's authenticated archive.
+    fn cached_archive(&self) -> Option<asp_protocol::CachedArchive> {
+        None
+    }
+
     /// A live storage ceiling. Zero keeps enrollment and control available,
     /// but this worker must not accept new package placements.
     fn storage_bytes(&self) -> Option<u64> {

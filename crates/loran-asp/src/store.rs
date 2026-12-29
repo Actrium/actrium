@@ -1518,6 +1518,7 @@ impl Store {
                 observations: observations.to_vec(),
                 busy,
                 managed_service_invite_v1: false,
+                cached_archive: None,
                 ready_boot: None,
                 fresh_asp_deployment_v1: false,
             },
@@ -2397,6 +2398,17 @@ fn claim_next_task(
                 continue;
             }
         }
+        if !operation.claimed
+            && let Some(approval) = direct.as_ref()
+            && let Err(error) =
+                fresh_vm::require_resources(tx, pool, &service, Some(approval.release.size))
+        {
+            if !error.is::<PlacementUnavailable>() {
+                return Err(error);
+            }
+            failed.push((service, operation, error.to_string()));
+            continue;
+        }
         if starts_workload && direct_capable && fresh_test_pool.is_none() {
             if !operation.claimed
                 && (operation.phase != Phase::WaitingForAgent
@@ -2810,6 +2822,8 @@ fn fail_agent_task(
     operation.detail = reason.into();
     service.state = if operation.cancel_deployment {
         "cancel_failed"
+    } else if operation.from_stopped && !operation.claimed {
+        "stopped"
     } else {
         "failed"
     }
@@ -3195,6 +3209,7 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
+            cached_archive: None,
             ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
