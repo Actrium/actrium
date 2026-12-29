@@ -73,6 +73,31 @@ function notImplemented(moduleId: string, exportName: string): Error {
   return new Error(`${moduleId}.${exportName} is not implemented`);
 }
 
+// Platforms that keep no file version reply with the chunk alone.
+function readChunk(value: unknown): { base64: string; version?: string } {
+  if (typeof value === 'string') return { base64: value };
+  if (!value || typeof value !== 'object' || !('base64' in value) || typeof value.base64 !== 'string' ||
+      ('version' in value && value.version !== undefined && typeof value.version !== 'string')) {
+    throw new Error('The selected file did not return a valid read chunk.');
+  }
+  return 'version' in value && typeof value.version === 'string'
+    ? { base64: value.base64, version: value.version }
+    : { base64: value.base64 };
+}
+
+// Native Guests only receive the public HostError fields. A JavaScript Guest
+// also sees the current version and can retry unversioned.
+function fileChanged(version?: string): Error {
+  const error = Object.assign(new Error('The selected file changed during the read.'), {
+    name: 'HostError',
+    method: 'file-import.read',
+    code: 'file-changed',
+    retryable: true,
+  }) as Error & { code: string; version?: string };
+  if (version !== undefined) error.version = version;
+  return error;
+}
+
 // `callActr` is expected to resolve with a failure result instead of
 // rejecting after the race settles. HostHttpHandler catches transport errors,
 // so a late rejection cannot surface as an unhandled rejection here.
@@ -502,17 +527,14 @@ export function createHostModules(options: {
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
         if (!options.readFile) throw new Error('The selected file reader is unavailable.');
-        const chunk = await options.readFile({ ...input, fileId: await resolveReference(input.fileId) });
-        if (typeof chunk === 'string' && input.version === undefined) return chunk;
-        if (!chunk || typeof chunk !== 'object' || !('base64' in chunk) || typeof chunk.base64 !== 'string' ||
-            !('version' in chunk) || typeof chunk.version !== 'string') {
-          throw new Error('The selected file did not return a valid read chunk.');
+        const chunk = readChunk(await options.readFile({ ...input, fileId: await resolveReference(input.fileId) }));
+        // Without a version the caller asked for the latest content, which is
+        // what lets a reference stay readable after its own save. A pinned
+        // version must not silently observe a different snapshot.
+        if (input.version !== undefined && chunk.version?.toLowerCase() !== input.version.toLowerCase()) {
+          throw fileChanged(chunk.version);
         }
-        // A fresh picker ID is also its first version. Saves return a new version under the same ID.
-        if (chunk.version.toLowerCase() !== (input.version ?? input.fileId).toLowerCase()) {
-          throw new Error('The selected file changed during the read.');
-        }
-        return chunk.base64;
+        return chunk;
       },
       thumbnail: async ({ fileId }) => {
         await options.authorizeCapability('host:file-import.thumbnail');

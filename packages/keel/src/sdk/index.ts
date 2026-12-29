@@ -143,6 +143,7 @@ export {
   File,
   type FilePickerOptions,
   type SelectedFileAccess,
+  type SelectedFileChunk,
   type SelectedFileMetadata,
 } from './selected-file';
 // Remote ref types

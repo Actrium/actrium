@@ -89,3 +89,13 @@ test('original edit and write results preserve the version for subsequent reads'
   expect(read(input)).toEqual(input);
   expect(() => read({ ...input, version: '' })).toThrow();
 });
+
+test('read results report the version they were served at', () => {
+  const parse = contract.hostModules['host:file-import'].read.schema!.parseOutput!;
+  const version = '12345678-1234-1234-1234-123456789def';
+  expect(parse({ base64: 'YQ==', version })).toEqual({ base64: 'YQ==', version });
+  expect(parse({ base64: '' })).toEqual({ base64: '' });
+  for (const invalid of ['YQ==', { base64: 'YQ==', version: '' }, { base64: 'not base64' }, { version }]) {
+    expect(() => parse(invalid)).toThrow();
+  }
+});

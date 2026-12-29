@@ -143,6 +143,12 @@ export type CachedFileImport = {
 };
 export type CachedFileInput = { fileId: string; reference?: boolean };
 export type FileReadInput = { fileId: string; offset: number; version?: string };
+/**
+ * A chunk plus the version the Host served it from. Callers that need a stable
+ * multi-chunk snapshot pass the first chunk's version to the remaining reads.
+ * Omitting the version reads the latest content.
+ */
+export type FileReadOutput = { base64: string; version?: string };
 export type FileImportPickInput = {
   source?: 'files' | 'photos';
   accept?: string[];
@@ -303,10 +309,11 @@ function parseFileRead(value: unknown): FileReadInput {
   };
 }
 
-function parseFileReadResult(value: unknown): string {
-  const base64 = requireBase64(value, 'file read chunk');
+function parseFileReadResult(value: unknown): FileReadOutput {
+  const result = asObject(value, 'file read result');
+  const base64 = requireBase64(result.base64, 'file read chunk');
   if (base64DecodedLength(base64) > FILE_READ_CHUNK_BYTES) throw new Error('The file read chunk is too large.');
-  return base64;
+  return { base64, ...fileVersion(result) };
 }
 
 function parsePickedFile(value: unknown, label: string): FileImportFile | CachedFileImport {
@@ -990,7 +997,7 @@ export const contract = defineKeelContract({
           },
         },
       }),
-      read: rpc<FileReadInput, string>({ schema: { parseInput: parseFileRead, parseOutput: parseFileReadResult } }),
+      read: rpc<FileReadInput, FileReadOutput>({ schema: { parseInput: parseFileRead, parseOutput: parseFileReadResult } }),
       thumbnail: rpc<CachedFileInput, string | null>({
         schema: {
           parseInput: parseCachedFileInput,

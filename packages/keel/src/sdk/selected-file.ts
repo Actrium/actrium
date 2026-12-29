@@ -8,12 +8,33 @@ export type SelectedFileMetadata = {
   size: number;
   type: string;
 };
+
+/** One bounded chunk and the version it was served from, when the Host reports one. */
+export type SelectedFileChunk = { base64: string; version?: string };
+
 export type SelectedFileAccess = {
-  /** Fetch one bounded chunk starting at the given byte offset. */
-  read(input: { fileId: string; offset: number; version?: string }): Promise<string>;
+  /**
+   * Fetch one bounded chunk starting at the given byte offset. Omitting the
+   * version reads the latest content; passing one pins the snapshot.
+   */
+  read(input: { fileId: string; offset: number; version?: string }): Promise<SelectedFileChunk>;
   openPreview?(input: { fileId: string; reference: true }): Promise<void>;
   release(input: { fileId: string; reference: true }): Promise<void>;
 };
+
+function isFileChanged(error: unknown): error is { code: 'file-changed'; version?: string } {
+  return typeof error === 'object' && error !== null &&
+    (error as { code?: unknown }).code === 'file-changed';
+}
+
+// The Host can only say "this version is gone". A stream knows the change
+// happened between its own chunks, so it reports the stricter condition.
+function changedDuringRead(version: string | undefined): Error {
+  return Object.assign(new Error('The selected file changed during the read.'), {
+    name: 'SelectedFileChangedError',
+    code: 'file-changed-during-read',
+  }, version === undefined ? {} : { version });
+}
 
 export type FilePickerOptions = {
   source?: 'files' | 'photos';
@@ -64,11 +85,21 @@ export class File {
 
   /** Issue one Host read per chunk, when the consumer advances the iterator. */
   async *stream(): AsyncGenerator<Uint8Array, void> {
-    const version = this.version === undefined ? {} : { version: this.version };
+    // Pin the version of the first chunk so a save cannot be mixed into a
+    // multi-chunk read. An unversioned first read still asks for the latest.
+    let version = this.version;
     for (let offset = 0; offset < this.size; ) {
-      const chunk = decodeBase64(
-        await this.#access.read({ fileId: this.fileId, offset, ...version })
-      );
+      let chunk: Uint8Array;
+      try {
+        const result = await this.#access.read({
+          fileId: this.fileId, offset, ...(version === undefined ? {} : { version }),
+        });
+        chunk = decodeBase64(result.base64);
+        version ??= result.version;
+      } catch (error) {
+        if (offset > 0 && isFileChanged(error)) throw changedDuringRead(error.version);
+        throw error;
+      }
       if (chunk.byteLength === 0 || chunk.byteLength > this.size - offset) {
         throw new Error('The selected file changed during the read.');
       }

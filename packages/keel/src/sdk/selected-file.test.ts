@@ -7,7 +7,7 @@ import { File, createFilePicker } from './selected-file';
 test('the SDK exposes the complete-read limit while streaming remains pull-based', async () => {
   const offsets: number[] = [];
   const file = new File({ fileId: 'file', name: 'large.txt', size: 33 * 1024 * 1024, type: 'text/plain' }, {
-    read: async ({ offset }) => { offsets.push(offset); return 'QQ=='; },
+    read: async ({ offset }) => { offsets.push(offset); return { base64: 'QQ==' }; },
     release: async () => {},
   });
   expect(File.maxBufferBytes).toBe(32 * 1024 * 1024);
@@ -33,7 +33,7 @@ test('selected files are lazy and combine consecutive chunks for complete reads'
     read: async ({ fileId, offset }) => {
       expect(fileId).toBe(metadata.fileId);
       offsets.push(offset);
-      return encodeBase64(bytes.subarray(offset, offset + 2));
+      return { base64: encodeBase64(bytes.subarray(offset, offset + 2)) };
     },
     release: async (input) => { expect(input).toEqual({ fileId: metadata.fileId, reference: true }); },
   });
@@ -61,7 +61,7 @@ test('the injected Guest runtime includes the file picker and supports streamed 
       }, {
         read: async function (input) {
           if (input.version !== 'saved') throw new Error('Missing version');
-          return input.offset === 0 ? 'QQ==' : 'Qg==';
+          return { base64: input.offset === 0 ? 'QQ==' : 'Qg==' };
         },
         release: async function () {},
         openPreview: async function (input) { preview = input; },
@@ -90,7 +90,7 @@ test('a saved File sends its version on every read and stops when it changes', a
   const file = new File(metadata, {
     read: async ({ version }) => {
       if (version !== current) throw new Error('File changed');
-      return 'QQ==';
+      return { base64: 'QQ==' };
     },
     release: async () => {},
   });
@@ -101,4 +101,41 @@ test('a saved File sends its version on every read and stops when it changes', a
   await expect(stream.next()).rejects.toThrow('File changed');
   await expect(file.arrayBuffer()).rejects.toThrow('File changed');
   await expect(file.text()).rejects.toThrow('File changed');
+});
+
+test('an unversioned stream pins its first chunk and reports a mid-read save', async () => {
+  const versions: (string | undefined)[] = [];
+  let current = 'v1';
+  const file = new File({ fileId: 'id', name: 'a.txt', size: 2, type: 'text/plain' }, {
+    read: async ({ version }) => {
+      versions.push(version);
+      if (version !== undefined && version !== current) {
+        throw Object.assign(new Error('The selected file changed during the read.'), {
+          code: 'file-changed', version: current,
+        });
+      }
+      return { base64: 'QQ==', version: current };
+    },
+    release: async () => {},
+  });
+  const stream = file.stream();
+  expect((await stream.next()).value).toEqual(Uint8Array.of(65));
+  expect(versions).toEqual([undefined]);
+  current = 'v2';
+  const error = await stream.next().then(() => undefined, (failure: unknown) => failure);
+  expect(error).toMatchObject({ code: 'file-changed-during-read', version: 'v2' });
+  expect(versions).toEqual([undefined, 'v1']);
+  // Retrying from the start reads the latest content and learns its version.
+  expect(await file.text()).toBe('AA');
+});
+
+test('a stale File version fails before any chunk without a mid-read code', async () => {
+  const failure = Object.assign(new Error('The selected file changed during the read.'), {
+    code: 'file-changed', version: 'v3',
+  });
+  const file = new File({ fileId: 'id', name: 'a.txt', size: 2, type: 'text/plain', version: 'v2' }, {
+    read: async () => { throw failure; },
+    release: async () => {},
+  });
+  expect(await file.text().catch((error: unknown) => error)).toBe(failure);
 });
