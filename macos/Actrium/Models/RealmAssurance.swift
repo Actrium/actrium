@@ -23,8 +23,19 @@ nonisolated struct RealmAssurance: Sendable {
         return active
     }
 
-    init(json: String, front: String, service: String, dependencies: Set<String> = [], complete: Bool = true) throws {
-        try self.init(json: json, active: dependencies.union([front, service]), complete: complete)
+    /// Fresh active bindings supersede any older IDs still in a Discovery snapshot.
+    static func instanceIDs(
+        active: [RealmDiscoveryInstances], additional: [RealmDiscoveryInstances],
+        frontType: String, connected: Set<String>
+    ) -> (query: Set<String>, active: Set<String>, covered: Bool) {
+        let refreshed = Set(active.map(\.actrType))
+        let extras = additional.filter { !refreshed.contains($0.actrType) }
+        let ids = Set(active.flatMap(\.actrIds)).subtracting(connected)
+        let covered = active.allSatisfy {
+            !$0.limitReached && $0.errorMessage == nil && $0.actrIds.contains(where: ids.contains)
+        }
+        let fronts = extras.filter { $0.actrType == frontType }.flatMap(\.actrIds)
+        return (ids.union(extras.flatMap(\.actrIds)).subtracting(connected), ids.union(fronts), covered)
     }
 
     static func lookups(
@@ -35,45 +46,21 @@ nonisolated struct RealmAssurance: Sendable {
         return discovery.instances.map { byType[$0.actrType] ?? $0 }
     }
 
-    /// Use the same package lookups as Discovery, including other Fronts.
-    /// A shared type cannot prove which package reference an instance belongs to.
-    init(json: String, discovery graph: RealmDiscoverySnapshot, instances: [RealmDiscoveryInstances]) throws {
-        guard let peers = graph.connection,
-              let front = graph.packages.first(where: { $0.reference == graph.frontPackage })
-        else { throw RealmDiscoveryConnectionChanged() }
-        let reachable = graph.activeEdges.map { Self.reachable(front.actrType, $0) }
-        let connected: Set = [peers.frontId, peers.serviceId]
-        var active = Set<String>()
-        var complete = true
-        for package in graph.packages {
-            let type = package.actrType
-            if let reachable, !reachable.contains(type.components(separatedBy: "@")[0]) { continue }
-            var ids = Set<String>()
-            if package.reference == graph.frontPackage { ids.insert(peers.frontId) }
-            if package.reference == graph.primaryPackage { ids.insert(peers.serviceId) }
-            let lookup = instances.first { $0.actrType == type }
-            let candidates = Set(lookup?.actrIds ?? []).subtracting(connected)
-            if !candidates.isEmpty && graph.packages.contains(where: { $0.actrType == type && $0.reference != package.reference }) {
-                complete = false
-            } else {
-                ids.formUnion(candidates)
-            }
-            if ids.isEmpty || lookup?.limitReached != false || lookup?.errorMessage != nil { complete = false }
-            active.formUnion(ids)
-        }
-        try self.init(json: json, active: active, complete: complete, connected: connected)
-    }
-
-    private init(json: String, active: Set<String>, complete: Bool, connected: Set<String>? = nil) throws {
+    init(
+        json: String, front: String, service: String, dependencies: Set<String> = [],
+        complete: Bool = true, serviceActive: Bool = true
+    ) throws {
+        let connected: Set = [front, service]
+        let active = dependencies.union(serviceActive ? connected : [front])
         let payload = try JSONDecoder().decode(Payload.self, from: Data(json.utf8))
         application = payload.application
         rows = payload.rows
         endpoints = payload.rows.filter { row in
             guard active.contains(row.actrId) else { return false }
-            guard let connected, !connected.contains(row.actrId) else { return true }
+            if connected.contains(row.actrId) { return true }
             return !row.findings.contains { $0.code == "UNVERIFIED_PACKAGE_ARTIFACT" || $0.code == "NATIVE_RUNTIME" }
         }
-        self.complete = complete && !active.isEmpty && active.isSubset(of: endpoints.map(\.actrId))
+        self.complete = complete && active.isSubset(of: endpoints.map(\.actrId))
     }
 
     init(unavailable code: String) {
@@ -160,12 +147,13 @@ final class RealmAssuranceMonitor {
         if poll != nil { refresh() }
     }
 
-    /// Start the first round with the newly selected graph. Subsequent rounds use the normal poll.
-    func refreshForDiscovery() async {
-        round?.cancel()
-        round = nil
+    /// Let the Tab finish its current query. It may already include this view.
+    func refreshForDiscovery(ifNeeded: () -> Bool = { true }) async {
+        if let current = round { await current.value }
+        guard ifNeeded() else { return }
         refresh()
-        await round?.value
+        // A reconnect can replace the task while the caller is waiting.
+        while let current = round { await current.value }
     }
 
     func refresh() {
