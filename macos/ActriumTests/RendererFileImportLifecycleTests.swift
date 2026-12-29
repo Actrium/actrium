@@ -259,8 +259,10 @@ struct RendererFileImportLifecycleTests {
         }
         let first = await preview(0)
         #expect(first.textPageCount == 16)
+        #expect(first.textVersion != nil)
         #expect(first.data?.count == page - 2)
         let second = await preview(1)
+        #expect(second.textVersion == first.textVersion)
         #expect(second.data?.prefix(4) == Data("😀".utf8))
         #expect(second.data?.count == page + 2)
         let last = await preview(15)
@@ -599,6 +601,7 @@ struct RendererFileImportLifecycleTests {
         #expect(try await send(.writeText, ["content": "final"]).error == nil)
         let updated = try broker.file(id, tabId: tab, reloadKey: 1)
         #expect(updated.reference.fileId == id)
+        #expect(updated.textVersion != original.textVersion)
         #expect(try updated.read(offset: 0, count: 100) == Data("final".utf8))
         try Data("external".utf8).write(to: url, options: .atomic)
         #expect(try await send(.writeText, ["content": "stale"]).error != nil)

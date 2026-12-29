@@ -18,6 +18,8 @@ nonisolated final class RendererLocalFile: Sendable {
         }
     }
 
+    // Saving reuses the picker ID but creates a new file instance.
+    let textVersion = UUID()
     let reference: GuestFileImportReply.Reference
     private let descriptor: Int32
     private let selectedURL: URL

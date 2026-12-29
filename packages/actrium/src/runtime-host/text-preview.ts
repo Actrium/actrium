@@ -26,15 +26,18 @@ function readTextPage(value: unknown, macOS: boolean) {
     throw new Error('Invalid native text preview.');
   }
   const count = 'pageCount' in value ? value.pageCount : 1;
-  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 16 ||
-      (count > 1 && (!macOS || value.text === null))) {
+  const version = 'version' in value ? value.version : undefined;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 16) {
     throw new Error('Invalid text preview page count.');
   }
-  return { name: value.name, text: value.text, count };
+  if (count > 1 && (!macOS || value.text === null || typeof version !== 'string' || !version)) {
+    throw new Error('Invalid paged text preview.');
+  }
+  return { name: value.name, text: value.text, count, version };
 }
 
 export function textPreview(value: unknown, loadPage?: (index: number) => Promise<unknown>): TextPreview {
-  const { name, text, count } = readTextPage(value, Boolean(loadPage));
+  const { name, text, count, version } = readTextPage(value, Boolean(loadPage));
   const ext = /\.(txt|md|markdown|json)$/i.exec(name)?.[1]?.toLowerCase();
   if (!ext) throw new Error('Unsupported native text preview.');
   const first = text === null ? null : text.replace(/^\uFEFF/, '');
@@ -46,7 +49,9 @@ export function textPreview(value: unknown, loadPage?: (index: number) => Promis
   const load = async (index: number) => {
     if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error('Invalid page index.');
     const page = readTextPage(await loadPage(index), true);
-    if (page.name !== name || page.count !== count || page.text === null) throw new Error('Text preview changed.');
+    if (page.name !== name || page.count !== count || page.version !== version || page.text === null) {
+      throw new Error('Text preview changed.');
+    }
     return index === 0 ? page.text.replace(/^\uFEFF/, '') : page.text;
   };
   return { name, kind: 'text', text: first, pages: { count, load } };

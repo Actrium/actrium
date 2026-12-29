@@ -60,7 +60,7 @@ test('releasing an attachment while the native document loads prevents display',
 });
 
 test('macOS accepts at most sixteen 1 MiB pages and checks subsequent replies', async () => {
-  const page = { name: 'large.txt', text: 'first', pageCount: 16 };
+  const page = { name: 'large.txt', text: 'first', pageCount: 16, version: 'original' };
   const preview = textPreview(page, async index => ({ ...page, text: '\uFEFFpage ' + index }));
   expect(preview.pages?.count).toBe(16);
   expect(await preview.pages!.load(15)).toBe('\uFEFFpage 15');
@@ -70,4 +70,14 @@ test('macOS accepts at most sixteen 1 MiB pages and checks subsequent replies', 
   expect(() => textPreview(page)).toThrow();
   const stale = textPreview(page, async () => ({ ...page, pageCount: 2 }));
   await expect(stale.pages!.load(1)).rejects.toThrow();
+});
+
+test('a paged preview stays on the version opened on the first page', async () => {
+  const page = { name: 'large.txt', text: 'first', pageCount: 2 };
+  const first = { ...page, version: 'original' };
+  for (const next of [page, { ...page, version: 'updated' }]) {
+    const preview = textPreview(first, async () => next);
+    await expect(preview.pages!.load(1)).rejects.toThrow();
+  }
+  expect(() => textPreview(page, async () => first)).toThrow();
 });

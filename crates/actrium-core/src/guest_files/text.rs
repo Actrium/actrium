@@ -45,9 +45,30 @@ struct Destination {
     policy: Policy,
 }
 
+// Leave 5% free on small volumes and 1 GiB on larger ones.
+fn check_space(capacity: u64, available: u64, bytes: u64) -> io::Result<()> {
+    let reserve = (capacity / 20).min(1 << 30);
+    if bytes > available.saturating_sub(reserve) {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "Not enough free space to stage the original file edit",
+        ));
+    }
+    Ok(())
+}
+
 impl Write for Destination {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.policy.check_deadline()?;
+        if let Policy::Reference(_) = self.policy {
+            // Query the staging volume on each buffered write, including replace-all expansion.
+            let stats = rustix::fs::fstatvfs(&self.file)?;
+            check_space(
+                stats.f_blocks.saturating_mul(stats.f_frsize),
+                stats.f_bavail.saturating_mul(stats.f_frsize),
+                bytes.len() as u64,
+            )?;
+        }
         self.file.write(bytes)
     }
 
@@ -240,4 +261,21 @@ fn insertion_point(
         newline.unwrap_or("\n"),
         index == size && unterminated,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_writes_preserve_volume_headroom() {
+        let gib = 1_u64 << 30;
+        let chunk = CHUNK as u64;
+        for (volume, reserve) in [(100 * gib, gib), (gib, gib / 20)] {
+            check_space(volume, reserve + chunk, chunk).unwrap();
+            let error = check_space(volume, reserve + chunk - 1, chunk).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+            assert!(check_space(volume, 0, 1).is_err());
+        }
+    }
 }

@@ -263,7 +263,8 @@ final class RendererFileImport {
             throw RendererLocalFile.Failure.changed
         }
         return .init(id: call.id, data: bytes, previewName: name,
-                     textPageCount: selected.textPageCount > 1 ? selected.textPageCount : nil)
+                     textPageCount: selected.textPageCount > 1 ? selected.textPageCount : nil,
+                     textVersion: selected.textVersion)
     }
 
     private func authorizedPreviewWindow(_ call: GuestFileAccessCall, tabId: UUID) throws -> NSWindow {

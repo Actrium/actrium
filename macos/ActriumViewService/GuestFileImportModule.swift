@@ -129,6 +129,7 @@ final class GuestFileImportModule: NSObject {
                     let text: Any = response.data.map { String(decoding: $0, as: UTF8.self) as Any } ?? NSNull()
                     var result: [String: Any] = ["name": name, "text": text]
                     if let count = response.textPageCount { result["pageCount"] = count }
+                    if let version = response.textVersion { result["version"] = version.uuidString }
                     resolve(result)
                 } else {
                     resolve(response.data?.base64EncodedString())
