@@ -601,7 +601,7 @@ struct WorkspaceMainView: View {
                         let currentURLString = viewModel.currentTab?.url?.absoluteString ?? ""
 
                         let displayTitle: String = {
-                            guard let tab = viewModel.currentTab else { return "New Tab" }
+                            guard let tab = viewModel.currentTab else { return "Start Page" }
                             if case .web = tab.contentType, let host = tab.url?.host {
                                 return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
                             }

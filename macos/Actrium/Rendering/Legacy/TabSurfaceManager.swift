@@ -209,7 +209,7 @@ class TabSurfaceManager: ObservableObject {
                 // Build config
                 let config = TabXPCConfig(
                     tabId: tabId.uuidString,
-                    title: tab.title.isEmpty ? "New Tab" : tab.title,
+                    title: tab.title.isEmpty ? "Start Page" : tab.title,
                     url: tab.url?.absoluteString,
                     htmlContent: tab.htmlContent,
                     unifiedScript: tab.unifiedScript,

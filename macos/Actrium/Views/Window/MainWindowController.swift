@@ -176,7 +176,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func resolvedWindowTitle() -> String {
         guard let tab = viewModel.currentTab else { return "Actrium" }
         let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "New Tab" : title
+        return title.isEmpty ? "Start Page" : title
     }
 
     // MARK: - Content Setup

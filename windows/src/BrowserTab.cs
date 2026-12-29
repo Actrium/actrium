@@ -116,7 +116,7 @@ internal sealed class BrowserTab : IDisposable
     public long ActrGeneration { get; set; }
     public bool RetriedActrRenderer { get; set; }
 
-    public string Title { get; set; } = "New Tab";
+    public string Title { get; set; } = "Start Page";
 
     public string Address { get; set; } = NavigationPolicy.HomeAddress;
 

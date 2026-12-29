@@ -553,7 +553,7 @@ var tests = new (string Name, Func<Task> Run)[]
                 new BrowserHistoryItemSnapshot("Unsafe", "javascript:alert(1)", 0, 1)
             ]);
 
-        AssertEqual("New Tab", BrowserStartPagePolicy.Title);
+        AssertEqual("Start Page", BrowserStartPagePolicy.Title);
         AssertEqual("Favorite <site>", page.Favorites.Single().Title);
         AssertEqual("https://favorite.example/?x=1&y=2", page.Favorites.Single().Address);
         AssertEqual(3, page.Recent.Count);
@@ -812,8 +812,8 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("Example Docs.pdf", BrowserPdfPolicy.GetSuggestedFileName("Example Docs", "https://example.com/docs"));
         AssertEqual("report.pdf", BrowserPdfPolicy.GetSuggestedFileName("report.pdf", "https://example.com/report"));
         AssertEqual("file_name.pdf", BrowserPdfPolicy.GetSuggestedFileName("file:name", null));
-        AssertEqual("page.html.pdf", BrowserPdfPolicy.GetSuggestedFileName("New Tab", "https://example.com/page.html"));
-        AssertEqual(BrowserPdfPolicy.DefaultPdfFileName, BrowserPdfPolicy.GetSuggestedFileName("New Tab", null));
+        AssertEqual("page.html.pdf", BrowserPdfPolicy.GetSuggestedFileName("Start Page", "https://example.com/page.html"));
+        AssertEqual(BrowserPdfPolicy.DefaultPdfFileName, BrowserPdfPolicy.GetSuggestedFileName("Start Page", null));
         return Task.CompletedTask;
     }),
     ("formats PDF save status", () =>
@@ -1275,7 +1275,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("about:history", snapshot.Tabs[0].Address);
         AssertEqual("Bookmarks", snapshot.Tabs[1].Title);
         AssertEqual("about:bookmarks", snapshot.Tabs[1].Address);
-        AssertEqual("New Tab", snapshot.Tabs[2].Title);
+        AssertEqual("Start Page", snapshot.Tabs[2].Title);
         AssertEqual("https://example.com/", snapshot.Tabs[2].Address);
         return Task.CompletedTask;
     }),
@@ -4758,7 +4758,7 @@ var tests = new (string Name, Func<Task> Run)[]
 
         AssertEqual("Actrium", BrowserStrings.Get("window.title.product"));
         AssertEqual("Actrium Private", BrowserStrings.Get("window.title.privateProduct"));
-        AssertEqual("New Tab", BrowserStrings.Get("tab.defaultTitle"));
+        AssertEqual("Start Page", BrowserStrings.Get("tab.defaultTitle"));
         AssertEqual("Browser Data Sync", BrowserStrings.Get("dialog.syncSettings.title"));
         // The endpoint-token dialog is demoted to the development-only
         // reference path and its title says so.

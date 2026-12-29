@@ -3375,6 +3375,7 @@ extension BrowserViewModel {
     /// not translate it. The literals below are match data for those persisted
     /// titles, not UI copy, so they cannot live in a locale resource.
     private static let blankTabTitles: Set<String> = [
+        "Start Page",
         "New Tab",
         // cjk-allow: retired Simplified/Traditional Chinese titles persisted tabs may still carry
         "新页签", "新分頁",
