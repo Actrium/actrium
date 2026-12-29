@@ -13,7 +13,8 @@ internal static class TabSecurity
         BrowserTabSecurityState.Trusted => Color.FromArgb(0x17, 0xAD, 0x70),
         BrowserTabSecurityState.Fair => Color.FromArgb(0xAD, 0xF2, 0xB9),
         BrowserTabSecurityState.Danger => Color.FromArgb(0xFF, 0x83, 0x7A),
-        BrowserTabSecurityState.Warning or BrowserTabSecurityState.Unknown => Color.FromArgb(0xFF, 0xD3, 0x6C),
+        BrowserTabSecurityState.Warning => Color.FromArgb(0xFF, 0xD3, 0x6C),
+        BrowserTabSecurityState.Unknown => Color.Transparent,
         _ => throw new ArgumentOutOfRangeException(nameof(state))
     };
 
@@ -28,8 +29,7 @@ internal static class TabSecurity
                 (theme.IsDark ? green : Color.FromArgb(0x38, 0x60, 0x09), Color.FromArgb(28, green)),
             BrowserTabSecurityState.Warning or BrowserTabSecurityState.Danger =>
                 (theme.IsDark ? Color.FromArgb(0xFF, 0xA6, 0xA6) : Color.FromArgb(0xAD, 0x1C, 0x1C), Color.FromArgb(28, red)),
-            BrowserTabSecurityState.Unknown =>
-                (Color.FromArgb(0x40, 0x35, 0x23), ColorFor(state)),
+            BrowserTabSecurityState.Unknown => (Color.Transparent, Color.Transparent),
             BrowserTabSecurityState.Unavailable =>
                 (theme.BarForeground, Color.FromArgb(28, theme.BarForegroundMuted)),
             _ => throw new ArgumentOutOfRangeException(nameof(state))
@@ -86,13 +86,14 @@ internal readonly record struct ActrBadge
     }
 
     public static ActrBadge Parse(ActrDiscoveryConnection pair, string? json,
-        string[]? dependencies = null, bool complete = true)
+        string[]? dependencies = null, bool complete = true, bool serviceActive = true)
     {
         if (json is null) return default;
         using var document = JsonDocument.Parse(json);
         var rows = document.RootElement.GetProperty("rows");
-        var ids = new[] { pair.FrontId, pair.ServiceId }.Concat(dependencies ?? []);
-        var results = ids.Select(id => Read(rows, id)).ToList();
+        var results = new List<Endpoint> { Read(rows, pair.FrontId) };
+        if (serviceActive) results.Add(Read(rows, pair.ServiceId));
+        foreach (var id in dependencies ?? []) results.Add(Read(rows, id));
         if (!complete) results.Add(default);
         return new(results.ToArray());
     }

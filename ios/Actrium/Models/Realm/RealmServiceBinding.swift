@@ -2360,17 +2360,18 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         badgePeer = (id, subscription)
     }
 
-    private func badgeInstances(_ connection: RuntimeConnection) async throws -> ([RealmDiscoveryInstances], Bool) {
+    private func badgeInstances(
+        _ connection: RuntimeConnection, frontId: String, serviceId: String
+    ) async throws -> (ids: Set<String>, serviceActive: Bool, complete: Bool) {
         let packages = Self.discoveryPackages(profile)
         guard let front = packages.first(where: { $0.reference == profile.frontPackage }) else {
             throw RealmDiscoveryConnectionChanged()
         }
         let edges = try JSONDecoder().decode([[String]].self, from: Data(topology.activeEdges().utf8))
         let active = RealmAssurance.reachable(front.actrType, edges)
-        let dependencies = packages.filter {
-            $0.reference != profile.frontPackage && $0.reference != profile.primaryPackage &&
-                active.contains($0.actrType.components(separatedBy: "@")[0])
-        }
+        let members = packages.filter { active.contains($0.actrType.components(separatedBy: "@")[0]) }
+        // Discover every Front. The connection already identifies the primary.
+        let dependencies = members.filter { $0.reference != profile.primaryPackage }
         let unambiguous = dependencies.allSatisfy { dep in
             packages.filter { $0.actrType == dep.actrType }.count == 1
         }
@@ -2378,7 +2379,12 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
             dependencies, realm: profile.realmName, publish: { _, _ in },
             connection: discoveryConnection(connection)
         )
-        return (instances, unambiguous)
+        let ids = Set(instances.flatMap(\.actrIds)).subtracting([frontId, serviceId])
+        let complete = unambiguous && instances.allSatisfy { item in
+            !item.limitReached && item.errorMessage == nil &&
+                (item.actrType == front.actrType || item.actrIds.contains(where: ids.contains))
+        }
+        return (ids, members.contains { $0.reference == profile.primaryPackage }, complete)
     }
 
     /// A badge refresh must not recover or retarget the Service.
@@ -2394,11 +2400,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         let front = connection.reference.actrId()
         let frontId = Self.renderActrId(front)
         let serviceId = Self.renderActrId(connection.target)
-        let (instances, unambiguous) = try await badgeInstances(connection)
-        let ids = Set(instances.flatMap(\.actrIds)).subtracting([frontId, serviceId])
-        let complete = unambiguous && instances.allSatisfy { item in
-            !item.limitReached && item.errorMessage == nil && item.actrIds.contains(where: ids.contains)
-        }
+        let (ids, serviceActive, complete) = try await badgeInstances(connection, frontId: frontId, serviceId: serviceId)
         let response = await connection.reference.getApplicationAssurance(
             frontId: frontId, serviceId: serviceId, dependencyIds: ids.sorted()
         )
@@ -2410,7 +2412,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming, RealmServiceUploading, Re
         guard let json = response.valueJson else {
             return RealmAssurance(unavailable: response.unavailableCode ?? "ASSURANCE_INVALID")
         }
-        return try RealmAssurance(json: json, front: frontId, service: serviceId, dependencies: ids, complete: complete)
+        return try RealmAssurance(
+            json: json, front: frontId, service: serviceActive ? serviceId : nil, dependencies: ids, complete: complete
+        )
     }
 
     func getApplicationAssurance(

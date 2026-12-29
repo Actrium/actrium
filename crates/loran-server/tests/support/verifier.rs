@@ -486,7 +486,11 @@ async fn check_rpc_authorization(
 
 fn assert_unverified_package(assurance: &ActrAssurance) {
     let claims = assurance.claims.as_ref().unwrap();
-    assert_eq!(claims.result, AssuranceResult::Unknown as i32, "{claims:?}");
+    assert_eq!(
+        claims.result,
+        AssuranceResult::PrecheckControlled as i32,
+        "{claims:?}"
+    );
     assert!(
         claims
             .findings
@@ -922,8 +926,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                     .catalog
                     .capabilities
                     .iter()
-                    // Keep the implicit WASM Host capabilities unclassified so
-                    // WASM stays UNKNOWN until #486 / #484 account for them.
+                    // Exercise prechecks with unclassified implicit WASM capabilities.
                     .filter(|(name, _)| {
                         !matches!(
                             name.as_str(),
@@ -1203,9 +1206,11 @@ scope = "app_binding"
     )));
     let service_ok = service.submit(&service_evidence).await;
     let service_claims = service_ok.claims.as_ref().unwrap();
-    // Scoped WASM carries the unclassified `host:wasm.data-stream` output path
-    // until #486 gates DataStream, so it must evaluate to UNKNOWN (never green).
-    assert_eq!(service_claims.result, AssuranceResult::Unknown as i32);
+    // The unclassified implicit stream is reported without blocking precheck.
+    assert_eq!(
+        service_claims.result,
+        AssuranceResult::PrecheckControlled as i32
+    );
     assert_eq!(service_claims.findings.len(), 1);
     assert_eq!(service_claims.findings[0].code, "UNCLASSIFIED_CAPABILITY");
     assert_eq!(
@@ -1295,7 +1300,7 @@ scope = "app_binding"
         verify_actr_assurance(&config, &batch_service, &service.id(), now_ms())
             .unwrap()
             .result,
-        AssuranceResult::Unknown as i32
+        AssuranceResult::PrecheckControlled as i32
     );
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
@@ -1696,9 +1701,7 @@ scope = "app_binding"
     );
     assert_unverified_package(&unlisted_front.submit(&unlisted_evidence).await);
 
-    // A second signed archive of the same ActrType & version with clean
-    // capabilities (not pinned by RED_REALM's accepted App Profile) cannot
-    // earn PRECHECK_CONTROLLED.
+    // The clean precheck still discloses that this archive is not pinned.
     let unpinned_red_service = Reporter::register(
         &harness,
         RED_REALM,
@@ -1719,7 +1722,10 @@ scope = "app_binding"
         .await
         .claims
         .unwrap();
-    assert_eq!(unpinned_claims.result, AssuranceResult::Unknown as i32);
+    assert_eq!(
+        unpinned_claims.result,
+        AssuranceResult::PrecheckControlled as i32
+    );
     assert!(
         unpinned_claims
             .findings
@@ -1749,7 +1755,7 @@ scope = "app_binding"
     let rev2 = service.submit(&service_evidence).await;
     assert_eq!(
         rev2.claims.as_ref().unwrap().result,
-        AssuranceResult::Unknown as i32
+        AssuranceResult::PrecheckControlled as i32
     );
     rejected(
         service
@@ -1977,8 +1983,7 @@ scope = "app_binding"
     )
     .await;
 
-    // Unhosted / unverified artifact digest cannot earn PRECHECK_CONTROLLED
-    // (clean caps => UNKNOWN + UNVERIFIED_PACKAGE_ARTIFACT; red still wins).
+    // Preserve the unverified artifact finding alongside the permission verdict.
     let mut report = front_evidence;
     report.workload.as_mut().unwrap().artifact_digest = vec![0xee; 32].into();
     for (revision, capability, components, profile, expected, reason) in [
@@ -1987,7 +1992,7 @@ scope = "app_binding"
             "host:service.call",
             vec![],
             KEEL_PROFILE,
-            AssuranceResult::Unknown,
+            AssuranceResult::PrecheckControlled,
             "UNVERIFIED_PACKAGE_ARTIFACT",
         ),
         (
@@ -2003,7 +2008,7 @@ scope = "app_binding"
             "host:service.call",
             vec!["Text".into()],
             KEEL_PROFILE,
-            AssuranceResult::Unknown,
+            AssuranceResult::PrecheckControlled,
             "UNVERIFIED_PACKAGE_ARTIFACT",
         ),
         (
@@ -2011,7 +2016,7 @@ scope = "app_binding"
             "unknown.method",
             vec![],
             KEEL_PROFILE,
-            AssuranceResult::Unknown,
+            AssuranceResult::PrecheckControlled,
             "UNCLASSIFIED_CAPABILITY",
         ),
         (
@@ -2019,7 +2024,7 @@ scope = "app_binding"
             "host:service.call",
             vec![],
             LINKED_PROFILE,
-            AssuranceResult::Unknown,
+            AssuranceResult::Uncontrolled,
             "NATIVE_RUNTIME",
         ),
     ] {

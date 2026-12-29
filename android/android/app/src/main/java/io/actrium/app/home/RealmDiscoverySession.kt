@@ -65,19 +65,11 @@ class RealmDiscoverySession(
             }
         }
 
-        /**
-         * Packages downstream of the Front for the badge's verdict, excluding
-         * the Front and the Primary Service (macOS `badgeInstances`). Only the
-         * Front's active edges count; the declared graph is the default until
-         * a Front selects a topology.
-         */
-        fun badgeDependencies(): List<Package>? {
+        /** Active packages, including the Front and the primary when reachable. */
+        fun badgePackages(): List<Package>? {
             val front = packages.firstOrNull { it.reference == frontPackage } ?: return null
             val active = RealmAssurance.reachable(front.actrType, activeEdges ?: dependencyEdges())
-            return packages.filter {
-                it.reference != frontPackage && it.reference != primaryPackage &&
-                    it.actrType.substringBefore('@') in active
-            }
+            return packages.filter { it.actrType.substringBefore('@') in active }
         }
     }
 

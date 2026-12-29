@@ -5,7 +5,8 @@ import Testing
 
 @MainActor
 struct RealmAssuranceTests {
-    private func result(_ front: String, _ service: String, until: UInt64 = 100, ids: Set<String> = [], complete: Bool = true) throws -> RealmAssurance {
+    private func result(_ front: String, _ service: String, until: UInt64 = 100, ids: Set<String> = [], complete: Bool = true,
+                        serviceActive: Bool = true) throws -> RealmAssurance {
         let json = """
         {"application":{"status":"UNKNOWN"},"rows":[
           {"actrId":"front","status":"\(front)","stateDigestHex":"a","validUntilMs":\(until),"findings":[]},
@@ -13,7 +14,7 @@ struct RealmAssuranceTests {
           {"actrId":"dependency","status":"UNCONTROLLED","stateDigestHex":"c","validUntilMs":300,"findings":[]}
         ]}
         """
-        return try RealmAssurance(json: json, front: "front", service: "service", dependencies: ids, complete: complete)
+        return try RealmAssurance(json: json, front: "front", service: serviceActive ? "service" : nil, dependencies: ids, complete: complete)
     }
 
     @Test func badgeFollowsActiveDependencies() throws {
@@ -28,6 +29,8 @@ struct RealmAssuranceTests {
     }
 
     @Test func inactiveDependenciesDoNotAffectTheBadge() throws {
+        #expect(try result("PRECHECK_CONTROLLED", "UNCONTROLLED", serviceActive: false).state(at: 0) == .fair)
+        #expect(try result("CONTROLLED", "CONTROLLED", ids: ["dependency"], serviceActive: false).state(at: 0) == .danger)
         #expect(try result("CONTROLLED", "CONTROLLED").state(at: 0) == .trusted)
         #expect(try result("PRECHECK_CONTROLLED", "CONTROLLED").state(at: 0) == .fair)
         #expect(try result("CONTROLLED", "UNKNOWN").state(at: 0) == .unknown)

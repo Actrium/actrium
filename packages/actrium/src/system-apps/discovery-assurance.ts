@@ -7,8 +7,9 @@ export type AssuranceScope = {
   discoveryId: string;
 };
 
-export const assuranceStatuses = ['CONTROLLED', 'PRECHECK_CONTROLLED', 'UNKNOWN', 'UNCONTROLLED'] as const;
-export type AssuranceStatus = typeof assuranceStatuses[number];
+export const assuranceStatuses = ['CONTROLLED', 'PRECHECK_CONTROLLED', 'UNCONTROLLED'] as const;
+// Legacy signatures and unavailable rows can still carry UNKNOWN.
+export type AssuranceStatus = typeof assuranceStatuses[number] | 'UNKNOWN';
 export type Finding = {
   code: string;
   result: AssuranceStatus;
@@ -45,7 +46,7 @@ export type AssuranceBridge = {
 export const assuranceSummaries: Record<AssuranceStatus, string> = {
   CONTROLLED: 'No permissions were found to send or save your data outside this app, and the device or server running it has been independently verified.',
   PRECHECK_CONTROLLED: 'No known permissions were found to send or save your data outside this app, but full verification is incomplete.',
-  UNKNOWN: 'Privacy guarantees could not be fully verified yet.',
+  UNKNOWN: 'No current verification result is available.',
   UNCONTROLLED: 'One or more permissions or runtime conditions go beyond keeping your data inside this app.',
 };
 
@@ -64,11 +65,10 @@ export const assuranceReasons: Record<string, string> = {
   UNVERIFIED_HOST_EVIDENCE: assuranceSummaries.PRECHECK_CONTROLLED,
   EVIDENCE_UNAVAILABLE: 'This component has not reported its verification status yet.',
   EVIDENCE_INVALID: 'Runtime verification report could not be validated.',
-  ASSURANCE_PENDING: 'Verification in progress…',
+  ASSURANCE_PENDING: 'A signed verification result is not available yet.',
   ASSURANCE_EXPIRED: 'Verification check expired. Refresh to check again.',
   ASSURANCE_INVALID: 'Verification signature could not be validated.',
   ASSURANCE_QUERY_LIMIT: 'Too many instances to verify in a single check.',
-  PACKAGE_UNCONFIRMED: 'Could not confirm that this instance runs the declared package.',
   MEMBERS_UNCONFIRMED: 'Application membership is not confirmed remotely.',
   MEMBER_ASSURANCE_UNAVAILABLE: 'One or more components lack a current verification check.',
   VERIFIER_NOT_CONFIGURED: 'No verifier is configured to check permissions for this application.',
@@ -113,7 +113,7 @@ export function effectiveHealth<T extends Health>(health: T | null | undefined, 
     return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_EXPIRED' };
   }
   // An unrecognized bridge value must never contribute to a passing summary.
-  if (!assuranceStatuses.includes(health.status)) {
+  if (health.status !== 'UNKNOWN' && !assuranceStatuses.includes(health.status)) {
     return { status: 'UNKNOWN', unavailableCode: 'ASSURANCE_INVALID' };
   }
   return health;
@@ -135,10 +135,13 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
 
     let active = true;
     void bridge.getApplicationAssurance(scope).then(result => {
-      if (active && result && sameScope(result.source, scope)) {
-        setReview(result);
-        setNow(Date.now());
+      if (!active) return;
+      if (!result || !sameScope(result.source, scope)) {
+        setError('ASSURANCE_INVALID');
+        return;
       }
+      setReview(result);
+      setNow(Date.now());
     }, failure => {
       if (active) setError(assuranceError(failure));
     });
@@ -156,5 +159,6 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
     return () => clearTimeout(timer);
   }, [current, now]);
 
-  return { review: current, now, error };
+  const checking = !!scope && !!bridge?.getApplicationAssurance && !current && !error;
+  return { review: current, now, error, checking };
 }

@@ -23,10 +23,11 @@ nonisolated struct RealmAssurance: Sendable {
         return active
     }
 
-    init(json: String, front: String, service: String, dependencies: Set<String> = [], complete: Bool = true) throws {
+    init(json: String, front: String, service: String?, dependencies: Set<String> = [], complete: Bool = true) throws {
         let payload = try JSONDecoder().decode(Payload.self, from: Data(json.utf8))
         application = payload.application
-        let ids = dependencies.union([front, service])
+        var ids = dependencies.union([front])
+        if let service { ids.insert(service) }
         self.complete = complete && ids.isSubset(of: payload.rows.map(\.actrId))
         endpoints = payload.rows.filter { ids.contains($0.actrId) }
     }

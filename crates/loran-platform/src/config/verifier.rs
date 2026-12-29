@@ -216,8 +216,9 @@ impl VerifierRealmConfig {
 mod tests {
     use super::bundled_policy;
     use actr_protocol::verifier::{
-        AssuranceResult, CapabilityFacts, OCI_GUEST_LOG_CAPABILITY, SubmitActrStateEvidenceRequest,
-        WorkloadFacts, expand_capabilities, parse_host_manifest,
+        AssuranceResult, CapabilityFacts, KEEL_PROFILE, OCI_GUEST_LOG_CAPABILITY,
+        RequestedCapability, SubmitActrStateEvidenceRequest, WorkloadFacts, expand_capabilities,
+        parse_host_manifest,
     };
 
     fn check_service_capabilities(manifest: &[u8], internal: &[&str], external: &[&str]) {
@@ -285,6 +286,31 @@ mod tests {
             ],
             &["net.https", "net.http", "fs.data.read-write"],
         );
+    }
+
+    #[test]
+    fn missing_keel_catalog_is_red_even_for_unexpanded_aliases() {
+        let policy = bundled_policy().unwrap();
+        for capability in ["host:tab", "host:clipboard", "host:service.call"] {
+            let evidence = SubmitActrStateEvidenceRequest {
+                workload: Some(WorkloadFacts {
+                    profile: KEEL_PROFILE.into(),
+                    ..Default::default()
+                }),
+                host: Some(Default::default()),
+                capabilities: Some(CapabilityFacts {
+                    requested_capabilities: vec![RequestedCapability {
+                        capability_id: capability.into(),
+                        optional_request: false,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let (result, findings) = policy.evaluate(&evidence, false, false);
+            assert_eq!(result, AssuranceResult::Uncontrolled, "{capability}");
+            assert_eq!(findings[0].code, "UNKNOWN_HOST_CAPABILITY_CATALOG");
+        }
     }
 
     #[test]

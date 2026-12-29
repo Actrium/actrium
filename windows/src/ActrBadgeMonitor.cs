@@ -69,7 +69,7 @@ internal sealed class ActrBadgeMonitor : IDisposable
                 subscription = observer;
                 watching = true;
             }
-            verdict = ActrBadge.Parse(pair, report.ValueJson, report.BadgeDependencies, report.Complete);
+            verdict = ActrBadge.Parse(pair, report.ValueJson, report.BadgeDependencies, report.Complete, report.ServiceActive);
             if (report.UnavailableCode == "VERIFIER_NOT_CONFIGURED")
                 nextQuery = long.MaxValue;
         }
