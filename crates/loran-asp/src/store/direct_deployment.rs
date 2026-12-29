@@ -9,7 +9,7 @@ use crate::protocol::Action;
 use anyhow::{Context, Result, ensure};
 use asp_protocol::authorization::{
     DirectDeploymentApproval, DirectDeploymentQuery, DirectDeploymentResponse, FreshBootBinding,
-    FreshBootQuery, FreshBootResponse,
+    FreshBootQuery, FreshBootResponse, FreshBootState,
 };
 use rusqlite::params;
 use uuid::Uuid;
@@ -562,10 +562,25 @@ impl Store {
     ) -> Result<FreshBootResponse> {
         self.read_tx(|tx| {
             check_agent(tx, pool, certificate, spki)?;
-            let binding = fresh_test_pool(tx, pool)?.context("boot not approved")?;
+            ensure!(
+                query.pool_id == pool && query.agent_spki_sha256 == spki,
+                "unrelated Agent query"
+            );
+            let state = if let Some(id) = query.service_id
+                && super::fresh_vm::released(tx, &query, id)?
+            {
+                FreshBootState::Released(id)
+            } else if let Some(binding) = fresh_test_pool(tx, pool)?
+                && query.service_id.is_none_or(|id| id == binding.service_id)
+                && binding.host_identity_sha256 == query.host_identity_sha256
+            {
+                FreshBootState::Bound(binding)
+            } else {
+                FreshBootState::Waiting
+            };
             let response = FreshBootResponse {
                 query: query.clone(),
-                binding,
+                state,
             };
             ensure!(
                 response.matches_query(&query, pool, spki),
@@ -906,6 +921,9 @@ mod tests {
                 .is_err()
         );
         let mut query = FreshBootQuery {
+            pool_id: approval.boot.pool_id,
+            agent_spki_sha256: approval.boot.agent_spki_sha256,
+            service_id: None,
             host_identity_sha256: approval.boot.host_identity_sha256,
             rootfs_sha256: approval.boot.rootfs_sha256,
             nonce: [9; 32],
@@ -918,8 +936,13 @@ mod tests {
                 q,
             )
         };
-        assert_eq!(read(query.clone())?.binding, approval.boot);
+        assert_eq!(
+            read(query.clone())?.state,
+            FreshBootState::Bound(approval.boot.clone())
+        );
         query.host_identity_sha256 = previous.boot.host_identity_sha256;
+        assert_eq!(read(query.clone())?.state, FreshBootState::Waiting);
+        query.nonce = [0; 32];
         assert!(read(query).is_err());
         assert!(store.record_approval(&previous, None).is_err());
         store.require_current_direct_test_approval(&approval)?;
@@ -1096,12 +1119,18 @@ mod tests {
         };
         complete(Action::Stop, "stop")?;
         assert!(place().is_err());
-        assert!(!store.service_released(
-            pool,
-            service,
-            "certificate",
-            binding.agent_spki_sha256
-        )?);
+        let query = FreshBootQuery {
+            pool_id: pool,
+            agent_spki_sha256: binding.agent_spki_sha256,
+            service_id: Some(service),
+            rootfs_sha256: binding.rootfs_sha256,
+            host_identity_sha256: binding.host_identity_sha256,
+            nonce: [31; 32],
+        };
+        let read = |q: &FreshBootQuery| {
+            store.boot_binding_for_agent(pool, "certificate", binding.agent_spki_sha256, q.clone())
+        };
+        assert_eq!(read(&query)?.state, FreshBootState::Bound(binding.clone()));
         complete(Action::Delete, "delete")?;
         assert!(place().is_err());
         let retiring = store.pending_retirement()?.pop().unwrap().1;
@@ -1117,12 +1146,38 @@ mod tests {
             Ok(())
         })?;
         store.retired(retiring)?;
-        assert!(store.service_released(pool, service, "certificate", binding.agent_spki_sha256)?);
+        let released = read(&query)?;
+        assert_eq!(released.state, FreshBootState::Released(service));
+        assert_eq!(
+            serde_json::to_value(&released)?["state"],
+            serde_json::json!({"released": service})
+        );
+        assert!(released.matches_query(&query, pool, binding.agent_spki_sha256));
+        let mut stale = query.clone();
+        stale.nonce = [5; 32];
+        assert!(!released.matches_query(&stale, pool, binding.agent_spki_sha256));
         assert!(
             store
-                .service_released(pool, service, "other", binding.agent_spki_sha256)
+                .boot_binding_for_agent(pool, "other", binding.agent_spki_sha256, query.clone())
                 .is_err()
         );
+        for wrong in [
+            FreshBootQuery {
+                pool_id: Uuid::new_v4(),
+                ..query.clone()
+            },
+            FreshBootQuery {
+                rootfs_sha256: [88; 32],
+                ..query.clone()
+            },
+            FreshBootQuery {
+                agent_spki_sha256: [29; 32],
+                ..query.clone()
+            },
+        ] {
+            assert!(read(&wrong).is_err());
+        }
+        assert!(store.pools()?[0].fresh_asp);
         assert!(store.register_fresh_test_pool(binding).is_err());
         assert!(
             store
@@ -1134,6 +1189,21 @@ mod tests {
         let mut next = binding.clone();
         next.service_id = other;
         store.register_fresh_test_pool(&next)?;
+        // The returning VM must finish A before it can discover B.
+        assert_eq!(read(&query)?.state, FreshBootState::Released(service));
+        let unrelated = FreshBootQuery {
+            service_id: Some(Uuid::new_v4()),
+            ..query.clone()
+        };
+        assert_eq!(read(&unrelated)?.state, FreshBootState::Waiting);
+        let unassigned = FreshBootQuery {
+            service_id: None,
+            ..query
+        };
+        assert_eq!(
+            read(&unassigned)?.state,
+            FreshBootState::Bound(next.clone())
+        );
         report_ready(&store, binding)?;
         assert!(!store.pools()?[0].ready_for_tasks);
         report_ready(&store, &next)?;
@@ -1163,6 +1233,55 @@ mod tests {
         let mut other = approval.boot;
         other.service_id = Uuid::new_v4();
         assert!(store.register_fresh_test_pool(&other).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_reservations_recheck_ownership_and_ignore_expired_inline_leases() -> Result<()> {
+        use crate::store::{ApplicationHold, ApplicationService};
+        let (_dir, store, approval) = fixture()?;
+        let pool = approval.boot.pool_id;
+        let id = approval.boot.service_id;
+        let operation = Uuid::new_v4();
+        let other = store.tx(|tx| {
+            tx.execute("DELETE FROM fresh_test_boots", [])?;
+            let mut svc = load_service(tx, id)?;
+            svc.deployment = None;
+            svc.realm = None;
+            svc.state = "available".into();
+            save_service(tx, &svc)?;
+            let mut old = insert_service(tx, svc.package, "Expired".into())?;
+            old.pool_id = Some(pool);
+            old.inline_operation = Some(Uuid::new_v4());
+            old.lease_id = old.inline_operation;
+            old.state = "application_reserved".into();
+            old.lease_until = Some(1);
+            save_service(tx, &old)?;
+            Ok(old.id)
+        })?;
+        let selected = [ApplicationService {
+            id,
+            artifact: approval.release.package.service,
+            dependencies: Default::default(),
+        }];
+        let reserve =
+            || store.reserve_application(operation, &selected, ApplicationHold::Reservation);
+        reserve()?;
+        reserve()?;
+        assert_eq!(store.pools()?[0].assigned_service_id, Some(id));
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE services SET document=json_set(document,'$.lease_until',?1) WHERE id=?2",
+                params![now() + 90, other.to_string()],
+            )?;
+            Ok(())
+        })?;
+        assert!(
+            reserve()
+                .unwrap_err()
+                .to_string()
+                .contains("another Service")
+        );
         Ok(())
     }
 

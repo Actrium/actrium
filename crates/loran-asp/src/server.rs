@@ -385,10 +385,6 @@ fn router(state: Shared) -> Router {
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/identity", get(confirm_agent_identity))
         .route("/v1/agent/{id}/poll", post(poll))
-        .route(
-            "/v1/agent/{id}/services/{service_id}/released",
-            get(service_released),
-        )
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
         .route(
             "/v1/agent/{id}/boot-binding",
@@ -1557,28 +1553,6 @@ async fn accelerator_for_agent(
     .map_err(|_| denied())?
     .map_err(|_| denied())?;
     Ok(Json(response))
-}
-
-/// Only the owner of this pool may confirm a completed Service release.
-async fn service_released(
-    State(state): State<Shared>,
-    RoutePath((pool, service)): RoutePath<(Uuid, Uuid)>,
-    Extension(peer): Extension<PeerCertificate>,
-    Extension(spki): Extension<PeerSpkiSha256>,
-) -> Api<StatusCode> {
-    let denied = || ApiError(StatusCode::FORBIDDEN, "Agent identity required".into());
-    let fingerprint = peer.0.ok_or_else(denied)?;
-    let released = store_blocking(move || {
-        state
-            .store
-            .service_released(pool, service, &fingerprint, spki.0)
-    })
-    .await?;
-    Ok(if released {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::NOT_FOUND
-    })
 }
 
 async fn boot_binding_for_agent(

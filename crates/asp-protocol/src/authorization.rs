@@ -55,27 +55,54 @@ impl FreshBootBinding {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FreshBootQuery {
+    pub pool_id: Uuid,
+    pub agent_spki_sha256: [u8; 32],
+    pub service_id: Option<Uuid>,
     pub rootfs_sha256: [u8; 32],
     pub host_identity_sha256: [u8; 32],
     pub nonce: [u8; 32],
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FreshBootState {
+    Waiting,
+    Bound(FreshBootBinding),
+    Released(Uuid),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FreshBootResponse {
     pub query: FreshBootQuery,
-    pub binding: FreshBootBinding,
+    pub state: FreshBootState,
 }
 
 impl FreshBootResponse {
     pub fn matches_query(&self, query: &FreshBootQuery, pool: Uuid, agent_spki: [u8; 32]) -> bool {
-        query.nonce != [0; 32]
-            && &self.query == query
-            && self.binding.check().is_ok()
-            && self.binding.pool_id == pool
-            && self.binding.agent_spki_sha256 == agent_spki
-            && self.binding.rootfs_sha256 == query.rootfs_sha256
-            && self.binding.host_identity_sha256 == query.host_identity_sha256
+        &self.query == query
+            && query.pool_id == pool
+            && query.agent_spki_sha256 == agent_spki
+            && ![
+                query.nonce,
+                query.rootfs_sha256,
+                query.host_identity_sha256,
+                agent_spki,
+            ]
+            .contains(&[0; 32])
+            && query.service_id.is_none_or(|s| !s.is_nil() && !s.is_max())
+            && match &self.state {
+                FreshBootState::Waiting => true,
+                FreshBootState::Released(id) => Some(*id) == query.service_id,
+                FreshBootState::Bound(b) => {
+                    b.check().is_ok()
+                        && b.pool_id == pool
+                        && b.agent_spki_sha256 == agent_spki
+                        && b.rootfs_sha256 == query.rootfs_sha256
+                        && b.host_identity_sha256 == query.host_identity_sha256
+                        && query.service_id.is_none_or(|id| id == b.service_id)
+                }
+            }
     }
 }
 

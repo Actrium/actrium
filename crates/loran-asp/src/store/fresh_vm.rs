@@ -11,7 +11,7 @@ pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS released_fresh_services(
         service_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL REFERENCES pools(id),
-        binding TEXT NOT NULL, generation INTEGER NOT NULL
+        binding TEXT NOT NULL
     );",
     )?;
     // Upgrade existing pools without inheriting a stale ready observation.
@@ -36,6 +36,12 @@ pub(super) fn ensure_schema(db: &Connection) -> Result<()> {
                  DROP TABLE fresh_vm_reports;",
             )?;
         }
+    }
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('released_fresh_services') WHERE name='generation')",
+        [], |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE released_fresh_services DROP COLUMN generation;")?;
     }
     tx.commit()?;
     Ok(())
@@ -75,16 +81,6 @@ pub(super) fn occupant(
         }
     }
     Ok(None)
-}
-
-pub(super) fn require_slot(tx: &Transaction<'_>, pool: Uuid, service: Uuid) -> Result<()> {
-    if managed(tx, pool)? && occupant(tx, pool, Some(service))?.is_some() {
-        return Err(PlacementUnavailable(
-            "Confidential VM already assigned to another Service".into(),
-        )
-        .into());
-    }
-    Ok(())
 }
 
 // Registration can precede the first Service placement. Check both
@@ -153,8 +149,7 @@ pub(super) fn release(tx: &Transaction<'_>, service: Uuid) -> Result<()> {
     ensure!(!leased, "GPU cleanup has not completed");
     let id = service.to_string();
     tx.execute(
-        "INSERT INTO released_fresh_services(service_id,pool_id,binding,generation)
-          VALUES(?1,?2,?3,coalesce((SELECT generation FROM direct_deployment_approvals WHERE service_id=?1),0))",
+        "INSERT INTO released_fresh_services(service_id,pool_id,binding) VALUES(?1,?2,?3)",
         params![id, pool.to_string(), raw],
     )?;
     tx.execute(
@@ -172,30 +167,30 @@ pub(super) fn release(tx: &Transaction<'_>, service: Uuid) -> Result<()> {
     withdraw(tx, pool)
 }
 
-impl super::Store {
-    pub(crate) fn service_released(
-        &self,
-        pool: Uuid,
-        service: Uuid,
-        certificate: &str,
-        spki: [u8; 32],
-    ) -> Result<bool> {
-        self.read_tx(|tx| {
-            direct_deployment::check_agent(tx, pool, certificate, spki)?;
-            let raw: Option<String> = tx
-                .query_row(
-                    "SELECT binding FROM released_fresh_services WHERE pool_id=?1 AND service_id=?2",
-                    params![pool.to_string(), service.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(raw) = raw else { return Ok(false) };
-            let binding: FreshBootBinding = serde_json::from_str(&raw)?;
-            Ok(binding.pool_id == pool
-                && binding.service_id == service
-                && binding.agent_spki_sha256 == spki)
-        })
-    }
+// A release is specific to the old assignment, even if a replacement
+// has already been approved while the Agent was offline.
+pub(super) fn released(
+    db: &Connection,
+    query: &asp_protocol::authorization::FreshBootQuery,
+    service: Uuid,
+) -> Result<bool> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT binding FROM released_fresh_services WHERE pool_id=?1 AND service_id=?2",
+            params![query.pool_id.to_string(), service.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else { return Ok(false) };
+    let binding: FreshBootBinding = serde_json::from_str(&raw)?;
+    ensure!(
+        binding.pool_id == query.pool_id
+            && binding.service_id == service
+            && binding.agent_spki_sha256 == query.agent_spki_sha256
+            && binding.rootfs_sha256 == query.rootfs_sha256,
+        "unrelated released placement"
+    );
+    Ok(true)
 }
 
 pub(super) fn withdraw(db: &Connection, pool: Uuid) -> Result<()> {
@@ -317,4 +312,36 @@ pub(super) fn report_ready(store: &super::Store, binding: &FreshBootBinding) -> 
             }),
         },
     )
+}
+
+#[test]
+fn migrating_pool_observations_keeps_ownership_but_never_restores_readiness() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let id = Uuid::new_v4();
+    db.execute_batch(
+        "CREATE TABLE pools(id TEXT PRIMARY KEY);
+         CREATE TABLE fresh_vm_reports(pool_id TEXT, ready_binding TEXT);
+         CREATE TABLE fresh_test_boots(pool_id TEXT);
+         CREATE TABLE released_fresh_services(service_id TEXT, pool_id TEXT, binding TEXT, generation INTEGER);
+         INSERT INTO released_fresh_services VALUES('old','prior','history',7);",
+    )?;
+    db.execute("INSERT INTO pools VALUES(?1)", [id.to_string()])?;
+    db.execute(
+        "INSERT INTO fresh_vm_reports VALUES(?1,'stale')",
+        [id.to_string()],
+    )?;
+    ensure_schema(&db)?;
+    ensure_schema(&db)?;
+    assert!(managed(&db, id)?);
+    assert!(
+        db.query_row("SELECT ready_boot IS NULL FROM pools", [], |r| r
+            .get::<_, bool>(0))?
+    );
+    assert_eq!(
+        db.query_row("SELECT binding FROM released_fresh_services", [], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "history"
+    );
+    Ok(())
 }

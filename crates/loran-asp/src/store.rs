@@ -2025,11 +2025,6 @@ fn reserve_application_services(
                 service.name
             ))
         })?;
-        ensure!(
-            Store::fixed_pool_services_allow(tx, pool, service.id)?,
-            "resource pool is dedicated to another Service"
-        );
-        fresh_vm::require_slot(tx, pool, service.id)?;
         if held == 0 {
             if service.state != "available" || service.deployment.is_some() {
                 return Err(PlacementUnavailable(format!(
@@ -2039,6 +2034,9 @@ fn reserve_application_services(
                 .into());
             }
             check_pool(tx, pool, &service)?;
+        } else {
+            // A held placement keeps its original budget, but must still own the slot.
+            check_pool_assignment(tx, pool, service.id)?;
         }
         // Recheck even when promoting or replaying a reservation. Dispatch of an
         // already published binding must still reach per-Service reconciliation.
@@ -2106,12 +2104,24 @@ fn validate_resources(resources: Resources) -> Result<()> {
     Ok(())
 }
 
-fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
-    fresh_vm::require_slot(tx, pool, selected.id)?;
+// Return whether this placement exclusively owns the whole VM.
+fn check_pool_assignment(tx: &Transaction<'_>, pool: Uuid, service: Uuid) -> Result<bool> {
     ensure!(
-        Store::fixed_pool_services_allow(tx, pool, selected.id)?,
+        Store::fixed_pool_services_allow(tx, pool, service)?,
         "resource pool is dedicated to another Service"
     );
+    let fresh = fresh_vm::managed(tx, pool)?;
+    if fresh && fresh_vm::occupant(tx, pool, Some(service))?.is_some() {
+        return Err(PlacementUnavailable(
+            "Confidential VM already assigned to another Service".into(),
+        )
+        .into());
+    }
+    Ok(fresh)
+}
+
+fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
+    let exclusive = check_pool_assignment(tx, pool, selected.id)?;
     let (enabled, capacity, last_seen): (bool, String, u64) = tx
         .query_row(
             "SELECT enabled,capacity,last_seen FROM pools WHERE id=?1",
@@ -2136,22 +2146,25 @@ fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()
             PlacementUnavailable("Resource pool has no configured StorageClass".into()).into(),
         );
     }
-    let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
-    let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
     let mut allocated = Resources::default();
-    let needs_gpu = prepositioned::standard_gpu(tx, pool, &selected.package.service.sha256)?;
-    for row in rows {
-        let mut service: Service = serde_json::from_str(&row?)?;
-        expire(&mut service);
-        if service.pool_id == Some(pool) && service.state != "deleted" {
-            if needs_gpu && prepositioned::standard_gpu(tx, pool, &service.package.service.sha256)?
-            {
-                return Err(PlacementUnavailable(
-                    "dedicated standard GPU slot already reserved".into(),
-                )
-                .into());
+    if !exclusive {
+        let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
+        let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
+        let needs_gpu = prepositioned::standard_gpu(tx, pool, &selected.package.service.sha256)?;
+        for row in rows {
+            let mut service: Service = serde_json::from_str(&row?)?;
+            expire(&mut service);
+            if service.pool_id == Some(pool) && service.state != "deleted" {
+                if needs_gpu
+                    && prepositioned::standard_gpu(tx, pool, &service.package.service.sha256)?
+                {
+                    return Err(PlacementUnavailable(
+                        "dedicated standard GPU slot already reserved".into(),
+                    )
+                    .into());
+                }
+                allocated.reserve(service.resources());
             }
-            allocated.reserve(service.resources());
         }
     }
     let available = Resources::from_capacity(&capacity).remaining(allocated);
