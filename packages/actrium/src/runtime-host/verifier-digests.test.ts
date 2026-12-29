@@ -73,12 +73,27 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
     const rule = rules.host_catalogs.find((entry: { catalog_digest: string }) => entry.catalog_digest === digest);
     expect(rule).toBeDefined();
     expect(rule.capability_classes['host:tab.setActiveTopology']).toBe('NO_EGRESS');
-    const editing = desktop ? 'POSSIBLE_EGRESS' : 'UNIMPLEMENTED_HOST_CAPABILITY';
+    const editing = desktop ? 'NO_EGRESS' : 'UNIMPLEMENTED_HOST_CAPABILITY';
     expect(rule.capability_classes['host:fs.write']).toBe(editing);
     expect(rule.capability_classes['host:fs.edit']).toBe(editing);
     expect(rule.capability_classes['host:file-storage.get']).toBe('NO_EGRESS');
     expect(rule.capability_classes['host:file-storage.remove']).toBe('NO_EGRESS');
-    expect(rule.capability_classes['host:file-storage.save']).toBe('POSSIBLE_EGRESS');
+    expect(rule.capability_classes['host:file-storage.save']).toBe('NO_EGRESS');
+    for (const method of [
+      'host:clipboard.writeText',
+      'host:file-export.save',
+      'host:file-import.openPreview',
+      'host:local-storage.setItem',
+      'host:local-storage.replaceItems',
+    ]) {
+      expect(rule.capability_classes[method]).toBe('NO_EGRESS');
+    }
+    const speech = platform === 'windows' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'NO_EGRESS';
+    expect(rule.capability_classes['host:speech.recognize']).toBe(speech);
+    expect(rule.capability_classes['host:tts.speak']).toBe(speech);
+    expect(rule.capability_classes['host:tab.setTitle']).toBe(
+      platform === 'ios' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'POSSIBLE_EGRESS',
+    );
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
     for (const [method, available] of Object.entries(catalog.capabilities)) {
       expect(rule.capability_classes[method] === 'UNIMPLEMENTED_HOST_CAPABILITY').toBe(!available);
