@@ -7,12 +7,17 @@
 #
 # One job on ubuntu-24.04:
 #   verify - check generated contracts, build the Rust/UniFFI JNI libraries,
-#            build the debug app plus instrumentation APK via verify:android,
-#            then package an unsigned release APK and verify its contents and
+#            then build the APKs for the triggering context:
+#            pull_request builds the debug app plus instrumentation APK via
+#            verify:android and bundles the release JavaScript, so compile and
+#            Metro breakage fails fast; every other trigger additionally
+#            packages an unsigned release APK and verifies its contents and
 #            signature before uploading all APKs as run artifacts.
 #
-# No signing secrets are used: the release APK here is a validation build.
-# The signed artifact is produced by release-actrium-android.yml.
+# The app packages arm64-v8a only, and binary-assets.gradle reads the ABI list
+# from actriumAndroidAbis so this workflow skips the emulator slice. No signing
+# secrets are used: the release APK here is a validation build. The signed
+# artifact is produced by release-actrium-android.yml.
 
 name: Android Verify
 
@@ -77,6 +82,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # binary-assets.gradle reads this through rootProject.findProperty so that CI
+  # compiles only the ABI the APK packages.
+  ORG_GRADLE_PROJECT_actriumAndroidAbis: arm64-v8a
 
 jobs:
   verify:
@@ -111,7 +119,7 @@ jobs:
           version: 9.15.9
       - uses: dtolnay/rust-toolchain@1.99.0
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
       - uses: arduino/setup-protoc@v3
         with:
@@ -130,6 +138,10 @@ jobs:
 
       - name: Check generated contracts
         run: npm run check:generated
+
+      - name: Bundle the Android release JavaScript
+        if: github.event_name == 'pull_request'
+        run: npm run bundle:android
 
       - name: Install cargo-ndk
         run: |
@@ -156,6 +168,7 @@ jobs:
         run: npm run verify:android
 
       - name: Resolve the Android version
+        if: github.event_name != 'pull_request'
         run: |
           app_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0].split("+")[0])')
           package_id=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android/android/app/build.gradle | head -n1)
@@ -165,12 +178,14 @@ jobs:
             "$app_version" "$version_code" "$package_id" >> "$GITHUB_ENV"
 
       - name: Package the unsigned release APK
+        if: github.event_name != 'pull_request'
         run: bash scripts/actrium/package-android.sh --unsigned
 
       - name: Test signed APK verifier
         run: python3 .github/scripts/verify_android_apk_test.py
 
       - name: Verify the release APK
+        if: github.event_name != 'pull_request'
         run: |
           bash .github/scripts/verify_android_apk.sh \
             "dist/android/$ANDROID_APK_ASSET" \
@@ -178,6 +193,7 @@ jobs:
             --package "$ANDROID_PACKAGE_ID" --unsigned
 
       - name: Negative verifier checks
+        if: github.event_name != 'pull_request'
         run: |
           apk="dist/android/$ANDROID_APK_ASSET"
           tmp="$RUNNER_TEMP/android-verifier-negative"
@@ -252,13 +268,21 @@ jobs:
           fi
           grep -q 'apksigner failed to inspect the APK' <<<"$output"
 
-      - name: Upload Android APKs
+      - name: Upload the debug APKs
         uses: actions/upload-artifact@v4
         with:
           name: android-verify-${{ github.sha }}
           path: |
             android/android/app/build/outputs/apk/debug/app-debug.apk
             android/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+
+      - name: Upload the unsigned release APK
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verify-release-${{ github.sha }}
+          path: |
             dist/android/*.apk
             dist/android/*.sha256
           if-no-files-found: error
