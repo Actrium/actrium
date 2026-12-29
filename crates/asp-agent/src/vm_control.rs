@@ -121,6 +121,12 @@ pub trait VmControl: Send + Sync {
         true
     }
 
+    /// Identify the boot and Service served by the live Broker. Sending
+    /// capacity or a busy heartbeat alone cannot make a fresh VM ready.
+    fn ready_boot(&self) -> Option<asp_protocol::ReadyBoot> {
+        None
+    }
+
     /// A live storage ceiling. Zero keeps enrollment and control available,
     /// but this worker must not accept new package placements.
     fn storage_bytes(&self) -> Option<u64> {

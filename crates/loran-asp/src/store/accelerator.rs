@@ -1041,6 +1041,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: true,
             },
         )?;
@@ -1098,6 +1099,7 @@ mod tests {
         };
         store.register_fresh_test_pool(&approval.boot)?;
         store.approve_for_test(&approval)?;
+        super::super::fresh_vm::report_ready(&store, &approval.boot)?;
         let task = store
             .poll_with_grants(
                 pool_id,
@@ -1228,6 +1230,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: false,
             },
         )?;

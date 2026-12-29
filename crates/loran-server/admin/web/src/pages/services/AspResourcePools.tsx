@@ -45,6 +45,10 @@ function poolStatus(pool: Pool) {
     return <ManagementStatus tone="danger">Offline</ManagementStatus>;
   if (!pool.enabled)
     return <ManagementStatus tone="warning">Placement paused</ManagementStatus>;
+  if (pool.fresh_asp && !pool.capacity.storage_bytes)
+    return <ManagementStatus tone="warning">Storage unavailable</ManagementStatus>;
+  if (pool.fresh_asp && !pool.ready_for_tasks)
+    return <ManagementStatus tone="warning">Waiting for boot approval or Broker</ManagementStatus>;
   return <ManagementStatus tone="success">Ready</ManagementStatus>;
 }
 

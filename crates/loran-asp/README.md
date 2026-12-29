@@ -213,6 +213,15 @@ Workloads. macOS Native and Actor Container profiles are not advertised.
 
 ## Measured VM storage and boot authorization
 
+A Fresh VM heartbeat reports the Service and boot digest only while its
+Broker is available. ASP stores this observation against the registered
+client and approved binding. A new boot must report readiness again.
+An online pool can still be waiting for its Broker. Existing Service
+starts and restarts return a conflict until the matching boot is ready.
+Initial preparation and independent approval remain available. An
+unclaimed start from a stopped Service can be canceled during a verified
+boot change. Claimed operations and unreleased GPU leases still block it.
+
 The guest mounts its own data filesystem before enrollment. An injected
 `VmControl` can opt into `uses_live_storage` to supply the available bytes
 at enrollment and on each poll, including increases. A missing observation

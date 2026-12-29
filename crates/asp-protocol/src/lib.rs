@@ -282,6 +282,8 @@ pub struct ManagedPool {
     pub storage_class: Option<String>,
     pub online: bool,
     pub enabled: bool,
+    pub ready_for_tasks: bool,
+    pub fresh_asp: bool,
     pub budget: Resources,
     pub allocated: Resources,
     pub available: Resources,
@@ -504,8 +506,18 @@ pub struct Report {
     pub detail: String,
 }
 
+/// A liveness observation only. ASP checks the appraised binding independently.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyBoot {
+    pub service_id: Uuid,
+    pub host_identity_sha256: [u8; 32],
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Poll {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_boot: Option<ReadyBoot>,
     pub capacity: Capacity,
     pub reports: Vec<Report>,
     #[serde(default)]

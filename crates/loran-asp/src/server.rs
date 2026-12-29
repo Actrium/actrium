@@ -691,6 +691,8 @@ impl Server {
                 name: pool.name,
                 online: pool.online,
                 enabled: pool.enabled,
+                fresh_asp: pool.fresh_asp,
+                ready_for_tasks: pool.ready_for_tasks,
                 budget: crate::protocol::Resources::from_capacity(&pool.capacity),
                 allocated: allocated.get(&pool.id).copied().unwrap_or_default(),
                 available: crate::protocol::Resources::from_capacity(&pool.capacity)

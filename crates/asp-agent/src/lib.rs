@@ -1013,17 +1013,23 @@ async fn run(config: Config) -> Result<()> {
                 capacity
             }
         };
-        let waiting_for_broker = config
-            .vm_control
-            .as_ref()
-            .is_some_and(|c| !c.ready_for_tasks());
         let fresh_asp_deployment_v1 = config
             .vm_control
             .as_ref()
             .is_some_and(|control| control.accepts_direct_deployments());
+        let ready_boot = config.vm_control.as_ref().and_then(|c| c.ready_boot());
+        let waiting_for_broker = if fresh_asp_deployment_v1 {
+            ready_boot.is_none()
+        } else {
+            config
+                .vm_control
+                .as_ref()
+                .is_some_and(|c| !c.ready_for_tasks())
+        };
         let response = client
             .post(endpoint.clone())
             .json(&Poll {
+                ready_boot,
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
                 observations: fresh_observations(&mut observations, &mut completed_starts),
@@ -1144,6 +1150,7 @@ async fn run(config: Config) -> Result<()> {
                         current.storage_bytes = observed.storage_bytes;
                         current.profiles = observed.profiles;
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
+                            ready_boot: config.vm_control.as_ref().and_then(|c| c.ready_boot()),
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,

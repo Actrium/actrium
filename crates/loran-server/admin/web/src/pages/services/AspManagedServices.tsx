@@ -82,9 +82,12 @@ export function AspManagedServices({
     dashboard?.operations.filter(
       (operation) => operation.service_id === selectedId,
     ) ?? [];
+  const pool = dashboard?.pools.find((pool) => pool.id === detail?.pool_id);
+  const canStart = !pool?.fresh_asp || (pool.ready_for_tasks && pool.capacity.storage_bytes > 0);
   const actions = (["start", "stop", "restart"] as const).filter(
     (action) =>
       detail &&
+      (action === "stop" || canStart) &&
       {
         start: ["stopped", "failed"],
         stop: ["running"],

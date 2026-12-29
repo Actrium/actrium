@@ -1,6 +1,7 @@
 pub mod accelerator;
 pub(crate) mod authority;
 mod direct_deployment;
+mod fresh_vm;
 pub use direct_deployment::DirectDeploymentMetadata;
 pub mod discovery;
 mod local_release;
@@ -99,6 +100,8 @@ pub struct Pool {
     pub name: String,
     pub enabled: bool,
     pub online: bool,
+    pub ready_for_tasks: bool,
+    pub fresh_asp: bool,
     pub capacity: Capacity,
 }
 
@@ -222,6 +225,8 @@ pub struct Operation {
     claimed: bool,
     #[serde(default)]
     cancel_deployment: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_stopped: bool,
 }
 
 type DependencyBindings = BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>;
@@ -331,6 +336,7 @@ impl Store {
         accelerator::ensure_schema(&connection)?;
         prepositioned::schema(&connection)?;
         direct_deployment::ensure_schema(&connection)?;
+        fresh_vm::ensure_schema(&connection)?;
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
@@ -544,8 +550,14 @@ impl Store {
             })?;
             rows.map(|row| {
                 let (id, name, enabled, capacity, last_seen) = row?;
+                let id = id.parse()?;
+                let fresh_asp = fresh_vm::managed(tx, id)?;
+                let ready_for_tasks =
+                    enabled && recent(last_seen) && (!fresh_asp || fresh_vm::ready(tx, id, None)?);
                 Ok(Pool {
-                    id: id.parse()?,
+                    id,
+                    ready_for_tasks,
+                    fresh_asp,
                     name,
                     enabled,
                     online: recent(last_seen),
@@ -1399,6 +1411,12 @@ impl Store {
                 remember(tx, key, &fingerprint, operation.id)?;
                 return Ok(operation);
             }
+            if matches!(action, Action::Start | Action::Restart)
+                && let Some(pool) = service.pool_id
+                && fresh_vm::managed(tx, pool)?
+            {
+                fresh_vm::require_start(tx, pool, &service)?;
+            }
             let operation = begin_operation(tx, &mut service, action)?;
             queue(tx, &service, &operation)?;
             remember(tx, key, &fingerprint, operation.id)?;
@@ -1486,6 +1504,7 @@ impl Store {
                 observations: observations.to_vec(),
                 busy,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: false,
             },
         )?;
@@ -1596,6 +1615,7 @@ impl Store {
                 "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
                 params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
             )?;
+            fresh_vm::observe(tx, pool, certificate, spki_sha256, request)?;
             // Older Agents may include a scan taken while the start was still
             // pending. Apply the first successful start after that scan.
             for observation in &request.observations {
@@ -2321,6 +2341,9 @@ fn claim_next_task(
             if !enabled || !direct_capable || task.service_id != binding.service_id {
                 continue;
             }
+            if !fresh_vm::ready(tx, pool, Some(task.service_id))? {
+                continue;
+            }
             direct = match direct_deployment::approved_dispatch(tx, &service, &task) {
                 Ok(approval) => approval,
                 Err(error) => {
@@ -2554,6 +2577,8 @@ fn begin_operation_with_id(
     action: Action,
     id: Uuid,
 ) -> Result<Operation> {
+    let from_stopped =
+        service.state == "stopped" && matches!(action, Action::Start | Action::Restart);
     service.revision += 1;
     service.state = "pending".into();
     service.dependency_detail = None;
@@ -2563,6 +2588,7 @@ fn begin_operation_with_id(
         revision: service.revision,
         action,
         phase: Phase::Queued,
+        from_stopped,
         detail: String::new(),
         needs_realm: false,
         claimed: false,
@@ -3140,6 +3166,7 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
+            ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
         assert!(store.authenticated_pool_key(pool).is_err());
@@ -5742,6 +5769,7 @@ mod tests {
             kubernetes: None,
         };
         let prior_op = Operation {
+            from_stopped: false,
             id: Uuid::new_v4(),
             service_id: svc.id,
             revision: 1,

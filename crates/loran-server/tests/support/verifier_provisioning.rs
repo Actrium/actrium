@@ -276,6 +276,7 @@ realm_signing_keys = {:?}
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: true,
+                ready_boot: None,
                 fresh_asp_deployment_v1: false,
             })
             .send()

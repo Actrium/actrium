@@ -300,6 +300,9 @@ fn replace_boot(
         prior.host_identity_sha256 == previous_boot,
         "stale boot transition"
     );
+    // A request accepted just before a reboot may still be unclaimed.
+    // Cancel only an unclaimed start or restart that began from a stopped Service.
+    super::fresh_vm::cancel_stale_start(tx, &prior)?;
     let blocked: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM retired_fresh_boots WHERE boot_identity=?1)
          OR EXISTS(SELECT 1 FROM accelerator_leases WHERE pool_id=?2 AND state!='released')
@@ -312,6 +315,7 @@ fn replace_boot(
         "INSERT INTO retired_fresh_boots(boot_identity,pool_id,successor) VALUES(?1,?2,?3)",
         params![previous_boot.as_slice(), pool.to_string(), next.as_slice()],
     )?;
+    super::fresh_vm::withdraw(tx, pool)?;
     // Keep the generation floor even when revoking a previous approval.
     tx.execute(
         "UPDATE direct_deployment_approvals SET state='revoked' WHERE pool_id=?1",
@@ -393,7 +397,6 @@ impl Store {
     ) -> Result<()> {
         let digest = approval.digest().map_err(anyhow::Error::msg)?;
         self.placement_tx(|tx| {
-            let service = load_service(tx, approval.boot.service_id)?;
             // Only this independently authenticated administrative write may
             // advance the boot. Any failed approval rolls back the transition.
             match fresh_test_pool(tx, approval.boot.pool_id)? {
@@ -403,6 +406,9 @@ impl Store {
                 }
                 _ => {}
             }
+            // Rebinding may have canceled a queued start. Read the resulting
+            // Service state in this transaction before setting the revision floor.
+            let service = load_service(tx, approval.boot.service_id)?;
             check_assignment(tx, &service, approval)?;
             ensure!(!tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_releases WHERE service_id=?1)
@@ -583,6 +589,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fresh_vm::report_ready;
     use super::*;
     use crate::protocol::{
         Action, Artifact, Backend, Capacity, Deployment, Package, Poll, Report, Resources,
@@ -647,6 +654,7 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
+            ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
         store.record_poll(pool, "certificate", Some([3; 32]), &poll)?;
@@ -809,6 +817,69 @@ mod tests {
         assert!(read(query).is_err());
         assert!(store.record_approval(&previous, None).is_err());
         store.require_current_direct_test_approval(&approval)?;
+        Ok(())
+    }
+
+    fn credentials(store: &Store, service: Uuid) -> Result<()> {
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO service_credentials(service_id,key_seed) VALUES (?1,NULL)",
+                [service.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn reboot_does_not_queue_a_start_while_the_broker_is_down() -> Result<()> {
+        let (_dir, store, approval) = fixture()?;
+        let service = approval.boot.service_id;
+        credentials(&store, service)?;
+        store.record_approval(&approval, None)?;
+        let before = store.service(service)?.revision;
+        assert!(!store.pools()?[0].ready_for_tasks);
+        for action in [Action::Start, Action::Restart] {
+            assert!(
+                store
+                    .action(service, action, "too-early")
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("Broker")
+            );
+            assert_eq!(store.service(service)?.state, "stopped");
+            assert_eq!(store.service(service)?.revision, before);
+        }
+        let mut next = approval.boot.clone();
+        next.host_identity_sha256 = [52; 32];
+        store.rebind_fresh_test_pool(approval.boot.host_identity_sha256, &next)?;
+        report_ready(&store, &approval.boot)?;
+        assert!(!store.pools()?[0].ready_for_tasks);
+        report_ready(&store, &next)?;
+        assert!(store.pools()?[0].ready_for_tasks);
+        Ok(())
+    }
+
+    #[test]
+    fn lost_boot_cancels_only_an_unclaimed_start_from_stopped() -> Result<()> {
+        for action in [Action::Start, Action::Restart] {
+            let (_dir, store, approval) = fixture()?;
+            let service = approval.boot.service_id;
+            credentials(&store, service)?;
+            store.record_approval(&approval, None)?;
+            report_ready(&store, &approval.boot)?;
+            let op = store.action(service, action, "race")?;
+            let mut next = approval.clone();
+            next.boot.host_identity_sha256 = [74; 32];
+            next.release.generation += 1;
+            next.deployment.generation += 1;
+            next.deployment.release = next.release.digest()?;
+            store.record_approval(&next, None)?;
+            store.require_current_direct_test_approval(&next)?;
+            assert_eq!(store.operation(op.id)?.phase, Phase::Canceled);
+            assert_eq!(store.service(service)?.state, "stopped");
+            assert!(!store.pools()?[0].ready_for_tasks);
+        }
         Ok(())
     }
 
@@ -1046,6 +1117,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: true,
             },
         )?;
@@ -1130,6 +1202,7 @@ mod tests {
 
         store.register_fresh_test_pool(&approval.boot)?;
         store.record_approval(&approval, None)?;
+        report_ready(&store, &approval.boot)?;
 
         let delivered = store
             .poll_with_grants(
@@ -1205,6 +1278,7 @@ mod tests {
 
         // Even once the pool is registered, an unapproved task waits for approval.
         store.register_fresh_test_pool(&approval.boot)?;
+        report_ready(&store, &approval.boot)?;
         assert!(poll()?.is_none());
         let awaiting_approval = store.operation(operation.id)?;
         assert_eq!(awaiting_approval.phase, Phase::WaitingForAgent);
@@ -1255,6 +1329,7 @@ mod tests {
         store.register_fresh_test_pool(&approval.boot)?;
         store.record_approval(&approval, None)?;
 
+        report_ready(&store, &approval.boot)?;
         // Simulate recovery key rotation on the pool after approval was recorded so
         // `check_assignment` fails while `current_task_matches` remains true.
         store.tx(|tx| {
