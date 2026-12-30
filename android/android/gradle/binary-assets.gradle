@@ -1,4 +1,23 @@
 def actrProject = rootProject.project(":actr-kotlin")
+
+// The app packages arm64-v8a by default and adds the emulator slice on demand.
+// CI narrows this through actriumAndroidAbis so the unused slice is not built.
+def androidAbiProperty =
+        (rootProject.findProperty("actriumAndroidAbis") ?: "arm64-v8a,x86_64").toString()
+def androidAbis = androidAbiProperty.split(",").collect { it.trim() }.findAll { it }
+if (androidAbis.isEmpty()) {
+    androidAbis = ["arm64-v8a", "x86_64"]
+}
+def androidRustTargets = androidAbis.collect { abi ->
+    if (abi == "arm64-v8a") {
+        return "aarch64-linux-android"
+    }
+    if (abi == "x86_64") {
+        return "x86_64-linux-android"
+    }
+    throw new GradleException("unsupported Android ABI for Actr native libraries: ${abi}")
+}.join(" ")
+
 actrProject.plugins.withId("com.android.library") {
     actrProject.android.ndkVersion = rootProject.ext.ndkVersion
     def sdk = actrProject.extensions.getByName("androidComponents").sdkComponents
@@ -15,7 +34,7 @@ actrProject.plugins.withId("com.android.library") {
         // Let Cargo check all native inputs, including transitive workspace dependencies.
         outputs.upToDateWhen { false }
 
-        environment("ACTR_ANDROID_TARGETS", "aarch64-linux-android x86_64-linux-android")
+        environment("ACTR_ANDROID_TARGETS", androidRustTargets)
         environment("ACTR_BUILD_ANDROID_NATIVE", "true")
         environment("ACTR_BUILD_HOST_LIBRARY", "false")
         environment("ACTR_GENERATE_KOTLIN_BINDINGS", "false")
