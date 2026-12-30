@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace、Service 生命周期与快照恢复 · 方案概览 · Actrium v1</title>
+<style>
+  :root{
+    --paper:#F7F5EF;
+    --paper-2:#EFECE3;
+    --card:#FFFDF9;
+    --ink:#1D242B;
+    --ink-soft:#46525E;
+    --ink-faint:#717D89;
+    --line:#DDD8CB;
+    --line-strong:#C4BCAE;
+    --teal:#12566B;
+    --teal-wash:#E6F0F3;
+    --green:#246348;
+    --green-wash:#E8F2EC;
+    --brick:#9E382C;
+    --brick-wash:#F8E9E6;
+    --amber:#8F5B0C;
+    --amber-wash:#F8EEDB;
+    --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --serif:"Songti SC","Noto Serif SC","STSong",Georgia,serif;
+    --sans:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;scroll-padding-top:24px}
+  body{
+    margin:0;background:var(--paper);color:var(--ink);
+    font-family:var(--sans);font-size:15.5px;line-height:1.8;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+  .layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:44px;align-items:start}
+  main{max-width:900px;padding-bottom:88px}
+
+  header{padding:48px 0 28px;border-bottom:1.5px solid var(--line-strong)}
+  .doc-meta{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .badge{
+    font-family:var(--mono);font-size:11.5px;padding:3px 9px;border-radius:999px;
+    border:1px solid var(--line-strong);background:var(--card);color:var(--ink-soft);
+  }
+  .badge.teal{background:var(--teal-wash);border-color:#B4CFD7;color:var(--teal)}
+  h1{font-family:var(--serif);font-size:clamp(26px,3.6vw,36px);line-height:1.3;font-weight:700;margin:0 0 12px}
+  .standfirst{color:var(--ink-soft);font-size:16px;max-width:66ch;margin:0}
+
+  nav.toc{position:sticky;top:24px;padding-top:36px;font-size:13.5px}
+  nav.toc ol{list-style:none;margin:0;padding:0}
+  nav.toc li{margin-bottom:4px}
+  nav.toc a{
+    display:block;padding:5px 0 5px 12px;color:var(--ink-soft);text-decoration:none;
+    border-left:1.5px solid var(--line);line-height:1.45;
+  }
+  nav.toc a:hover{color:var(--teal);border-left-color:var(--teal)}
+
+  h2{
+    font-family:var(--serif);font-size:23px;font-weight:700;line-height:1.45;
+    margin:44px 0 10px;padding-top:18px;border-top:2px solid var(--ink);
+    display:flex;align-items:baseline;gap:10px;
+  }
+  h2 .num{
+    font-family:var(--mono);font-size:12px;font-weight:600;
+    color:var(--teal);background:var(--teal-wash);padding:2px 8px;border-radius:4px;
+  }
+  p{margin:8px 0}
+  ul{padding-left:20px;margin:10px 0 16px}
+  li{margin:5px 0}
+  strong{font-weight:600;color:var(--ink)}
+  code{
+    font-family:var(--mono);font-size:.86em;background:var(--paper-2);
+    border:1px solid var(--line);padding:1px 5px;border-radius:4px;
+  }
+  a{color:var(--teal)}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:16px 0 22px}
+  .card{
+    background:var(--card);border:1px solid var(--line-strong);border-radius:8px;
+    padding:14px 16px;font-size:14px;line-height:1.68;
+  }
+  .card h3{margin:0 0 6px;font-size:15px;font-weight:600;color:var(--teal)}
+  .card.green h3{color:var(--green)}
+  .card.brick h3{color:var(--brick)}
+  .card p{margin:0;color:var(--ink-soft)}
+
+  figure{margin:16px 0 24px}
+  .diagram{
+    border:1px solid var(--line-strong);border-radius:10px;
+    background:var(--card);padding:18px 14px 12px;
+  }
+  figure svg{display:block;width:100%;height:auto}
+  figcaption{
+    font-size:13px;color:var(--ink-faint);margin-top:10px;
+    padding-top:8px;border-top:1px dashed var(--line);
+  }
+
+  .svg-title{font-family:var(--sans);font-size:13px;font-weight:600;fill:var(--ink)}
+  .svg-label{font-family:var(--sans);font-size:12px;fill:var(--ink)}
+  .svg-small{font-family:var(--sans);font-size:11.5px;fill:var(--ink-faint)}
+  .svg-mono{font-family:var(--mono);font-size:11.5px;fill:var(--ink-soft)}
+
+  .table-wrap{overflow-x:auto;margin:16px 0;border:1px solid var(--line-strong);border-radius:8px;background:var(--card)}
+  table{border-collapse:collapse;width:100%;font-size:13.8px;line-height:1.65}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-weight:600;background:var(--paper-2);border-bottom:1px solid var(--line-strong);white-space:nowrap}
+  td:first-child{white-space:nowrap;font-family:var(--mono);font-size:12.5px;font-weight:600}
+  tbody tr:last-child td{border-bottom:none}
+
+  footer{
+    border-top:1.5px solid var(--line-strong);margin-top:48px;padding-top:18px;
+    font-size:13px;color:var(--ink-faint);line-height:1.8;
+  }
+  @media (max-width:900px){
+    .layout{grid-template-columns:minmax(0,1fr);gap:0}
+    nav.toc{position:static;padding:16px 0;border-bottom:1px solid var(--line)}
+    nav.toc ol{display:flex;flex-wrap:wrap;gap:6px 14px}
+    nav.toc a{border-left:none;padding:3px 0}
+    .wrap{padding:0 18px}
+  }
+  @media print{
+    body{background:#fff;font-size:10.5pt}
+    nav.toc{display:none}
+    .layout{display:block}
+    .diagram,.table-wrap,.card{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="doc-meta">
+    <span class="badge teal">Actrium v1 · 方案概览</span>
+    <span class="badge">核心原则: 程序 · 状态 · 用户数据解耦</span>
+  </div>
+  <h1>Workspace、Service 生命周期与快照恢复</h1>
+  <p class="standfirst">一份简洁的架构总览:用六张图说清实例资产归属、Workspace 隔离与单写排他、生命周期状态机、三类迁移边界、双轨密钥快照以及落地路径。</p>
+</header>
+
+<div class="layout">
+<nav class="toc" aria-label="目录">
+  <ol>
+    <li><a href="#s1">01 五条归属线</a></li>
+    <li><a href="#s2">02 Workspace 规则</a></li>
+    <li><a href="#s3">03 生命周期状态机</a></li>
+    <li><a href="#s4">04 三类迁移与防双宿主</a></li>
+    <li><a href="#s5">05 快照、密钥与导出</a></li>
+    <li><a href="#s6">06 存储布局与落地</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<!-- 01 -->
+<section id="s1">
+  <h2><span class="num">01</span>五条归属线</h2>
+  <p>每个 Service 实例背后有五类独立资产。<strong>彻底清除实例只终结前三条</strong>，用户数据与工作区密钥默认独立保留。</p>
+  <figure class="diagram">
+    <svg viewBox="0 0 880 356" role="img" aria-label="五类资产的存活区间">
+      <defs>
+        <marker id="arr-g" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0,0 L8,4 L0,8 z" fill="#246348"/>
+        </marker>
+      </defs>
+      <g class="svg-small" text-anchor="middle">
+        <text x="195" y="24">创建</text>
+        <text x="345" y="24">停止 / 挂起</text>
+        <text x="515" y="24">回收站 (30天)</text>
+        <text x="695" y="24">彻底清除 (Deleted)</text>
+      </g>
+      <g stroke="#EAE6DC">
+        <line x1="195" y1="34" x2="195" y2="314"/>
+        <line x1="345" y1="34" x2="345" y2="314"/>
+        <line x1="515" y1="34" x2="515" y2="314"/>
+        <line x1="695" y1="34" x2="695" y2="314"/>
+      </g>
+      <rect x="678" y="34" width="186" height="280" rx="5" fill="#F8E9E6"/>
+
+      <text x="16" y="68" class="svg-title">① 实例身份 (ActrId)</text>
+      <line x1="195" y1="64" x2="690" y2="64" stroke="#12566B" stroke-width="4.5" stroke-linecap="round"/>
+      <text x="220" y="54" class="svg-small">回收站期间可同 ID 恢复</text>
+      <text x="706" y="68" class="svg-small" fill="#9E382C">撤销凭据 · 留墓碑 · 永不复用</text>
+
+      <text x="16" y="124" class="svg-title">② 实例私有存储</text>
+      <line x1="195" y1="120" x2="690" y2="120" stroke="#7E8D99" stroke-width="4.5" stroke-linecap="round"/>
+      <text x="220" y="110" class="svg-small">actr-store / workload-state / 私有快照</text>
+      <text x="706" y="124" class="svg-small" fill="#9E382C">整树删除</text>
+
+      <text x="16" y="180" class="svg-title">③ 实例密钥</text>
+      <line x1="195" y1="176" x2="690" y2="176" stroke="#8F5B0C" stroke-width="4.5" stroke-linecap="round"/>
+      <text x="220" y="166" class="svg-small">身份私钥 / 实例 DEK (存 OS 安全存储)</text>
+      <text x="706" y="180" class="svg-small" fill="#9E382C">删除实例密钥 · 留审计</text>
+
+      <text x="16" y="236" class="svg-title" fill="#246348">④ Workspace 数据</text>
+      <line x1="195" y1="232" x2="812" y2="232" stroke="#246348" stroke-width="5" stroke-linecap="round"/>
+      <line x1="812" y1="232" x2="858" y2="232" stroke="#246348" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-g)"/>
+      <text x="220" y="222" class="svg-small" fill="#246348">用户文档与团队资料:默认始终保留,删除需独立二次确认</text>
+
+      <text x="16" y="292" class="svg-title" fill="#246348">⑤ Workspace 密钥</text>
+      <line x1="195" y1="288" x2="812" y2="288" stroke="#246348" stroke-width="4" stroke-linecap="round"/>
+      <line x1="812" y1="288" x2="858" y2="288" stroke="#246348" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-g)"/>
+      <text x="220" y="278" class="svg-small" fill="#246348">Workspace DEK 与 Provider 凭据独立存活,清除实例后数据依然可读</text>
+
+      <text x="16" y="342" class="svg-small">注:Tab(Front)与 Service 同样分离 —— 关闭 Tab 或 Front 崩溃只重建界面,不影响 Service 与 Workspace。</text>
+    </svg>
+  </figure>
+</section>
+
+<!-- 02 -->
+<section id="s2">
+  <h2><span class="num">02</span>Workspace:声明、隔离与单写排他</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>三层收窄 &amp; 准入门禁</h3>
+      <p>包签名声明上限 → 创建时用户/策略选择 → 宿主固化 <code>WorkspaceBinding</code>。权限只收窄不放宽;声明为 <code>required</code> 且未绑定时，在进入 <code>Running</code> 前拦截。</p>
+    </div>
+    <div class="card">
+      <h3>字段级可见性隔离</h3>
+      <p>Front 只连 Service，不可见路径、凭据和锁。Service 仅持 Broker 颁发的相对根句柄；真实令牌与密钥只存 OS Keychain/Keystore。</p>
+    </div>
+    <div class="card green">
+      <h3>两层单写排他</h3>
+      <p>默认 <code>exclusive-writer</code>：活跃写绑定存在时，新写者创建前即拒；回收站绑定需显式交接。运行期靠租约心跳与校验点拦截过期写者。</p>
+    </div>
+  </div>
+  <figure class="diagram">
+    <svg viewBox="0 0 880 236" role="img" aria-label="Front、Service、Workspace Broker、OS 安全存储的访问链路与两层排他">
+      <defs>
+        <marker id="arr-t" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0,0 L8,4 L0,8 z" fill="#7E8D99"/>
+        </marker>
+      </defs>
+      <g fill="#FFFDF9" stroke="#12566B" stroke-width="1.3">
+        <rect x="20"  y="20" width="176" height="62" rx="6"/>
+        <rect x="242" y="20" width="176" height="62" rx="6"/>
+      </g>
+      <rect x="464" y="20" width="200" height="62" rx="6" fill="#E8F2EC" stroke="#246348" stroke-width="1.4"/>
+      <rect x="706" y="20" width="154" height="62" rx="6" fill="#F8EEDB" stroke="#8F5B0C" stroke-width="1.3"/>
+      <g class="svg-title" text-anchor="middle">
+        <text x="108" y="46">Front (UI)</text>
+        <text x="330" y="46">Service (负载)</text>
+        <text x="564" y="46" fill="#246348">Workspace Broker</text>
+        <text x="783" y="46" fill="#8F5B0C">OS 安全存储</text>
+      </g>
+      <g class="svg-small" text-anchor="middle">
+        <text x="108" y="66">仅见 displayName / mode</text>
+        <text x="330" y="66">持相对根受控句柄</text>
+        <text x="564" y="66">路径 · 租约 · 配额 · 加密</text>
+        <text x="783" y="66">密钥 / OAuth / bookmark</text>
+      </g>
+      <g stroke="#7E8D99" stroke-width="1.2" marker-end="url(#arr-t)">
+        <line x1="198" y1="51" x2="236" y2="51"/>
+        <line x1="420" y1="51" x2="458" y2="51"/>
+        <line x1="666" y1="51" x2="700" y2="51"/>
+      </g>
+
+      <rect x="20" y="106" width="410" height="110" rx="6" fill="#E6F0F3" stroke="#12566B" stroke-width="1.1"/>
+      <text x="36" y="130" class="svg-title" fill="#12566B">静态绑定门禁(创建 / 重绑时)</text>
+      <text x="36" y="154" class="svg-small">• 已有活跃写绑定 → 创建前拒绝(或引导只读/迁移)</text>
+      <text x="36" y="176" class="svg-small">• 仅回收站/归档持有 → 显式解绑交接,不长期锁死</text>
+      <text x="36" y="198" class="svg-small">• 多个只读绑定可与唯一写者并存;禁止静默重绑</text>
+
+      <rect x="450" y="106" width="410" height="110" rx="6" fill="#F8EEDB" stroke="#8F5B0C" stroke-width="1.1"/>
+      <text x="466" y="130" class="svg-title" fill="#8F5B0C">运行期写租约与校验点边界</text>
+      <text x="466" y="154" class="svg-small">• 本机受控目录:宿主 Broker 校验并直接撤销旧句柄</text>
+      <text x="466" y="176" class="svg-small">• 支持 fencing 的远端 Provider:按单调代次拒旧写</text>
+      <text x="466" y="198" class="svg-small">• 普通云盘/无校验外部目录:禁止跨机自动接管写</text>
+    </svg>
+  </figure>
+</section>
+
+<!-- 03 -->
+<section id="s3">
+  <h2><span class="num">03</span>Service 生命周期状态机</h2>
+  <p>状态机只表达生命周期（11 个状态、19 条合法边，<code>Stopped</code> 为枢纽）；期望状态、可达性、健康度、连接占用、部署位置分字段独立存储。非 <code>Running</code> 一律拒绝 Attach。</p>
+  <figure class="diagram">
+    <svg viewBox="0 0 880 330" role="img" aria-label="Service 生命周期状态机">
+      <defs>
+        <marker id="m-a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#7E8D99"/></marker>
+        <marker id="m-r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#9E382C"/></marker>
+        <marker id="m-g" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#246348"/></marker>
+      </defs>
+      <g stroke="#7E8D99" stroke-width="1.3" fill="none" marker-end="url(#m-a)">
+        <path d="M148 158 L202 158"/>
+        <path d="M262 139 L262 92 L400 92 L400 72"/>
+        <path d="M476 48 L522 48"/>
+        <path d="M636 40 L682 40"/>
+        <path d="M686 58 L640 58"/>
+        <path d="M582 67 L582 133"/>
+        <path d="M742 67 L742 104 L612 104 L612 133"/>
+        <path d="M582 177 L582 200 L302 200 L302 181"/>
+        <path d="M318 152 L362 152"/>
+        <path d="M366 166 L322 166"/>
+        <path d="M208 152 L174 152 L174 260 L154 260"/>
+        <path d="M150 274 L162 274 L162 168 L204 168"/>
+        <path d="M274 177 L274 243"/>
+        <path d="M150 266 L202 266"/>
+        <path d="M318 266 L362 266"/>
+        <path d="M476 266 L522 266"/>
+      </g>
+      <path d="M442 67 L442 112 L282 112 L282 135" stroke="#9E382C" stroke-width="1.3" fill="none" marker-end="url(#m-r)"/>
+      <path d="M558 67 L558 84 L422 84 L422 133" stroke="#12566B" stroke-width="1.3" stroke-dasharray="4 3" fill="none" marker-end="url(#m-a)"/>
+      <path d="M242 247 L242 181" stroke="#246348" stroke-width="1.5" fill="none" marker-end="url(#m-g)"/>
+
+      <g fill="#FFFDF9" stroke="#12566B" stroke-width="1.3">
+        <rect x="366" y="29"  width="110" height="38" rx="6"/>
+        <rect x="526" y="29"  width="110" height="38" rx="6" fill="#E8F2EC" stroke="#246348" stroke-width="1.6"/>
+        <rect x="686" y="29"  width="110" height="38" rx="6"/>
+        <rect x="38"  y="139" width="110" height="38" rx="6"/>
+        <rect x="208" y="139" width="110" height="38" rx="6" stroke-width="2.2"/>
+        <rect x="366" y="139" width="110" height="38" rx="6"/>
+        <rect x="526" y="139" width="110" height="38" rx="6"/>
+        <rect x="38"  y="247" width="110" height="38" rx="6"/>
+        <rect x="208" y="247" width="110" height="38" rx="6" stroke="#8F5B0C" fill="#F8EEDB"/>
+        <rect x="366" y="247" width="110" height="38" rx="6"/>
+      </g>
+      <rect x="526" y="247" width="110" height="38" rx="6" fill="#F8E9E6" stroke="#9E382C" stroke-width="1.6"/>
+      <g class="svg-mono" text-anchor="middle" fill="#1D242B">
+        <text x="421" y="53">Starting</text>
+        <text x="581" y="53" fill="#246348">Running</text>
+        <text x="741" y="53">Suspended</text>
+        <text x="93"  y="163">Creating</text>
+        <text x="263" y="163">Stopped</text>
+        <text x="421" y="163">Migrating</text>
+        <text x="581" y="163">Stopping</text>
+        <text x="93"  y="271">Archived</text>
+        <text x="263" y="271">Trashed</text>
+        <text x="421" y="271">Deleting</text>
+        <text x="581" y="271" fill="#9E382C">Deleted</text>
+      </g>
+      <text x="308" y="88"  class="svg-small">启动</text>
+      <text x="296" y="126" class="svg-small" fill="#9E382C">失败回 Stopped (health=failed)</text>
+      <text x="662" y="22"  class="svg-small" text-anchor="middle">挂起 / 恢复</text>
+      <text x="430" y="80"  class="svg-small" fill="#12566B">quiesce (宿主迁移)</text>
+      <text x="234" y="220" class="svg-small" fill="#246348" text-anchor="end">同 ID 恢复</text>
+      <text x="282" y="220" class="svg-small">丢回收站</text>
+      <text x="342" y="258" class="svg-small" text-anchor="middle">purge</text>
+      <text x="20"  y="314" class="svg-small">Running 须同时满足:接受 Attach · ActrId 在线 · Workspace 租约有效 · 负载摘要固定 · 健康度可观测。</text>
+    </svg>
+  </figure>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>关键状态</th><th>身份与实例密钥</th><th>实例存储/快照</th><th>Workspace</th><th>可否 Attach / 恢复</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Creating</td><td>签发后不可假装回滚</td><td>留恢复记录/墓碑</td><td>按需绑定</td><td>不可 Attach；可幂等重入完成创建</td></tr>
+        <tr><td>Running</td><td>在线保留</td><td>保留</td><td>写租约有效</td><td>唯一允许普通 Attach 的状态</td></tr>
+        <tr><td>Stopped / Suspended</td><td>离线保留</td><td>保留</td><td>保留绑定</td><td>不可 Attach；本机可启动或恢复</td></tr>
+        <tr><td>Archived / Trashed</td><td>完整保留</td><td>完整保留</td><td>完整保留</td><td>不可 Attach；Trashed 默认 30 天同 ID 恢复</td></tr>
+        <tr><td>Deleted</td><td>撤销，永久留墓碑</td><td>整树删除</td><td><strong>数据与密钥默认保留</strong></td><td>终态，不可恢复，<code>ActrId</code> 永不复用</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- 04 -->
+<section id="s4">
+  <h2><span class="num">04</span>三类迁移与跨机防双宿主</h2>
+  <p>是否更换 <code>ActrId</code> 取决于迁移类型：<strong>同 Realm 同版本</strong>跨机接管保留原 ID，<strong>版本升级</strong>与<strong>跨 Realm 迁移</strong>必生新 ID。</p>
+  <div class="cards">
+    <div class="card green">
+      <h3>① 同 Realm 同版本跨机接管</h3>
+      <p>经 <code>Migrating</code>，<strong>保留 <code>ActrId</code></strong>，原 Realm 链接不变。本地 Workspace 目录不自动迁移，需单独同步或远程访问。</p>
+    </div>
+    <div class="card">
+      <h3>② 版本升级 (同 Realm 新版本)</h3>
+      <p>停旧实例 → <strong>新建 <code>ActrId</code></strong> + 导入状态 + 交接租约 + 升序重签 App Profile → 旧实例归档（失败可完整回滚）。</p>
+    </div>
+    <div class="card brick">
+      <h3>③ 跨 Realm / 换运营方迁移</h3>
+      <p>Realm 与运营方永久绑定，跨 Realm 或换运营方<strong>必生新 <code>ActrId</code></strong>，通过显式 <code>import</code> 迁移数据。</p>
+    </div>
+  </div>
+
+  <figure class="diagram">
+    <svg viewBox="0 0 880 286" role="img" aria-label="同 Realm 同版本跨机接管六步时序与 Realm 凭据代次防双宿主">
+      <defs>
+        <marker id="h-t" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#12566B"/></marker>
+        <marker id="h-r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#9E382C"/></marker>
+      </defs>
+      <g fill="#FFFDF9" stroke="#12566B" stroke-width="1.2">
+        <rect x="130" y="12" width="116" height="30" rx="5"/>
+        <rect x="392" y="12" width="146" height="30" rx="5" fill="#E6F0F3"/>
+        <rect x="684" y="12" width="116" height="30" rx="5" fill="#E8F2EC" stroke="#246348"/>
+      </g>
+      <g class="svg-title" text-anchor="middle">
+        <text x="188" y="32">旧宿主</text>
+        <text x="465" y="32" fill="#12566B">迁移协调 / Realm</text>
+        <text x="742" y="32" fill="#246348">新宿主</text>
+      </g>
+      <g stroke="#DDD8CB" stroke-dasharray="3 3">
+        <line x1="188" y1="42" x2="188" y2="236"/>
+        <line x1="465" y1="42" x2="465" y2="236"/>
+        <line x1="742" y1="42" x2="742" y2="236"/>
+      </g>
+      <g stroke="#12566B" stroke-width="1.3" marker-end="url(#h-t)">
+        <line x1="188" y1="68"  x2="458" y2="68"/>
+        <line x1="465" y1="100" x2="195" y2="100"/>
+        <line x1="188" y1="132" x2="735" y2="132"/>
+        <line x1="742" y1="164" x2="472" y2="164"/>
+        <line x1="465" y1="196" x2="735" y2="196"/>
+      </g>
+      <line x1="465" y1="226" x2="195" y2="226" stroke="#9E382C" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#h-r)"/>
+
+      <g class="svg-label">
+        <text x="16" y="72">① 申请迁移租约</text>
+        <text x="16" y="104">② 停止旧宿主写入</text>
+        <text x="16" y="136">③ 加密转移载荷</text>
+        <text x="16" y="168">④ 证明持有密钥</text>
+        <text x="16" y="200" fill="#246348">⑤ 升代次 + 切在线</text>
+        <text x="16" y="230" fill="#9E382C">⑥ 撤销旧宿主删钥</text>
+      </g>
+      <g class="svg-small">
+        <text x="210" y="62">排他接管权,防并发启动</text>
+        <text x="210" y="94">quiesce 停写并冻结新请求</text>
+        <text x="210" y="126">加密转移身份、store 与 Workspace capability</text>
+        <text x="484" y="158">新宿主证明设备与 Actr key</text>
+        <text x="484" y="190" fill="#246348">Realm 递增凭据代次并切 presence,原链接重连</text>
+        <text x="210" y="220" fill="#9E382C">即使旧宿主断网未删钥,旧代次也已被 Realm 硬拒</text>
+      </g>
+      <rect x="16" y="246" width="848" height="30" rx="5" fill="#F8EEDB"/>
+      <text x="30" y="266" class="svg-small" fill="#8F5B0C">旧设备丢失时:由新宿主直接向 Realm 申请接管,仅恢复已加密备份或远端宿主数据,不承诺恢复未备份的本地私钥。</text>
+    </svg>
+  </figure>
+</section>
+
+<!-- 05 -->
+<section id="s5">
+  <h2><span class="num">05</span>快照、双轨密钥与离线导出</h2>
+  <ul>
+    <li><strong>一致且原子</strong>：宿主先停写（带超时兜底与租约续期）使「负载状态 + Workspace」落在同一逻辑点，加密写临时目录后再原子提交；失败不留半快照、不覆盖现态。</li>
+    <li><strong>三段式配额防护</strong>：停写前预检（份数/余量）→ 写入时流式硬上限（超限即中止清临时文件）→ 原子提交前终检。</li>
+    <li><strong>双轨密钥</strong>：实例私有状态用实例 DEK，Workspace 用独立 Workspace DEK；跨身份导入或导出备份时显式重封装密钥（re-wrap），禁止未加密备份。</li>
+    <li><strong>离线导出</strong>：由宿主直接驱动、不依赖 Service 处于 <code>Running</code>，保证程序被紧急撤销隔离时仍可导出用户数据。</li>
+  </ul>
+  <figure class="diagram">
+    <svg viewBox="0 0 880 264" role="img" aria-label="快照流水线与 restore、import 双入口校验">
+      <!-- 顶部流水线 -->
+      <g fill="#FFFDF9" stroke="#12566B" stroke-width="1.2">
+        <rect x="20"  y="18" width="144" height="48" rx="6"/>
+        <rect x="190" y="18" width="144" height="48" rx="6"/>
+        <rect x="360" y="18" width="144" height="48" rx="6"/>
+        <rect x="530" y="18" width="144" height="48" rx="6"/>
+      </g>
+      <rect x="700" y="18" width="160" height="48" rx="6" fill="#E8F2EC" stroke="#246348" stroke-width="1.5"/>
+      <g class="svg-title" text-anchor="middle">
+        <text x="92"  y="40">① 预检 + 停写</text>
+        <text x="262" y="40">② 两层对齐导出</text>
+        <text x="432" y="40">③ 双轨 DEK 加密</text>
+        <text x="602" y="40">④ 流式写临时区</text>
+        <text x="780" y="40" fill="#246348">⑤ 终检原子提交</text>
+      </g>
+      <g class="svg-small" text-anchor="middle">
+        <text x="92"  y="57">超时兜底 · 续租约</text>
+        <text x="262" y="57">同一逻辑点 P</text>
+        <text x="432" y="57">实例域 / 工作区域</text>
+        <text x="602" y="57">触配额上限即中止</text>
+        <text x="780" y="57" fill="#246348">唯一有效切换点</text>
+      </g>
+      <g stroke="#7E8D99" stroke-width="1.2">
+        <line x1="166" y1="42" x2="186" y2="42"/>
+        <line x1="336" y1="42" x2="356" y2="42"/>
+        <line x1="506" y1="42" x2="526" y2="42"/>
+        <line x1="676" y1="42" x2="696" y2="42"/>
+      </g>
+
+      <!-- 恢复 vs 导入 -->
+      <rect x="20" y="90" width="410" height="114" rx="6" fill="#E8F2EC" stroke="#246348" stroke-width="1.3"/>
+      <text x="36" y="114" class="svg-title" fill="#246348">restore · 同身份恢复(六项全等)</text>
+      <text x="36" y="138" class="svg-small">校验:包摘要 · 快照 schema · Workspace 指纹 · ActrId · 密钥 · 完整性 hash</text>
+      <text x="36" y="160" class="svg-small">适用:崩溃回档、回收站恢复、同 Realm 同版本跨机接管</text>
+      <text x="36" y="182" class="svg-small">任一不符直接拒绝,绝不降级明文、绝不覆盖现态</text>
+
+      <rect x="450" y="90" width="410" height="114" rx="6" fill="#E6F0F3" stroke="#12566B" stroke-width="1.3"/>
+      <text x="466" y="114" class="svg-title" fill="#12566B">import · 换身份 / 换环境导入</text>
+      <text x="466" y="138" class="svg-small">适用:版本升级、跨 Realm 迁移、重绑 Workspace 后</text>
+      <text x="466" y="160" class="svg-small">流程:显式结构转换 + 密钥重封装(re-wrap) + 用户确认</text>
+      <text x="466" y="182" class="svg-small">升级失败时旧 ActrId、旧租约与旧 Tab 必须可回滚</text>
+
+      <rect x="20" y="218" width="840" height="34" rx="5" fill="#F8E9E6"/>
+      <text x="34" y="240" class="svg-small" fill="#9E382C">紧急撤销(quarantine):不加载程序代码,宿主凭独立 Workspace DEK 直接提供离线导出通道。</text>
+    </svg>
+  </figure>
+</section>
+
+<!-- 06 -->
+<section id="s6">
+  <h2><span class="num">06</span>存储布局与六步落地</h2>
+  <p>实例私有目录按 <code>sha256(actr_id)</code> 隔离，绝对宿主路径不落盘；Workspace 位于独立目录树，彻底清除实例时互不干扰。</p>
+  <figure class="diagram">
+    <svg viewBox="0 0 880 248" role="img" aria-label="目录隔离结构与六步落地顺序">
+      <!-- 左:目录树 -->
+      <rect x="20" y="16" width="410" height="214" rx="6" fill="#EFECE3" fill-opacity=".6" stroke="#C4BCAE"/>
+      <g class="svg-mono">
+        <text x="34" y="42">actrium-data/</text>
+        <text x="48" y="66">├── programs/sha256/&lt;digest&gt;/</text>
+        <text x="48" y="90">├── services/&lt;sha256(actr_id)&gt;/</text>
+        <text x="76" y="112">├── instance.json / tombstone.json</text>
+        <text x="76" y="134">├── actr-store/ · workload-state/</text>
+        <text x="76" y="156">├── snapshots/ · logs/ · identity/</text>
+        <text x="48" y="182" fill="#246348">├── workspaces/&lt;workspace-id&gt;/...</text>
+        <text x="48" y="206">└── db/actrium.sqlite <tspan fill="#717D89">(仅 opaque ref)</tspan></text>
+      </g>
+
+      <!-- 右:六步落地 -->
+      <text x="456" y="34" class="svg-title">六步落地依赖</text>
+      <g class="svg-small">
+        <rect x="456" y="46"  width="404" height="26" rx="4" fill="#E8F2EC" stroke="#246348"/>
+        <text x="468" y="63">① 契约、绑定结构与错误码</text>
+        <rect x="456" y="78"  width="404" height="26" rx="4" fill="#F8EEDB" stroke="#8F5B0C"/>
+        <text x="468" y="95">② 按 ActrId 隔离的存储(收口底层 KV 命名空间)</text>
+        <rect x="456" y="110" width="404" height="26" rx="4" fill="#E8F2EC" stroke="#246348"/>
+        <text x="468" y="127">③ 19 边生命周期状态机、六字段与崩溃恢复</text>
+        <rect x="456" y="142" width="404" height="26" rx="4" fill="#FFFDF9" stroke="#12566B"/>
+        <text x="468" y="159">④ Workspace Broker、两层排他与 required 门禁</text>
+        <rect x="456" y="174" width="404" height="26" rx="4" fill="#E8F2EC" stroke="#246348"/>
+        <text x="468" y="191">⑤ 回收站、同 ID 恢复、彻底清除与墓碑</text>
+        <rect x="456" y="206" width="404" height="26" rx="4" fill="#FFFDF9" stroke="#12566B"/>
+        <text x="468" y="223">⑥ 双层快照、import 重封装、升级回滚与离线导出</text>
+      </g>
+    </svg>
+    <figcaption>绿底为当前 <code>origin/main</code> 已有核心实现，黄底为部分完成，白底为待落地模块。</figcaption>
+  </figure>
+</section>
+
+<footer>
+  <p>对应 Actrium v1 文档:<a href="08-workspace-lifecycle-and-storage.zh.md">08. Workspace、生命周期与本地存储</a>、<a href="09-security-and-privacy.zh.md">09. 安全与隐私</a>、<a href="10-requirements-and-acceptance.zh.md">10. 需求与验收</a>；代码对照:<code>crates/actrium-runtime/src/lifecycle.rs</code>。</p>
+</footer>
+
+</main>
+</div>
+</div>
+</body>
+</html>

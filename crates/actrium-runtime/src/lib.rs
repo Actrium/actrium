@@ -9,9 +9,13 @@ mod crypto;
 mod error;
 mod guard;
 mod lifecycle;
+mod local_manager;
+mod local_realm;
 mod policy;
 mod registry;
 mod service;
+mod snapshot;
+mod workspace;
 
 pub use config::{AttachmentPolicy, ServiceConfig};
 pub use crypto::{
@@ -28,6 +32,15 @@ pub use lifecycle::{
     Placement, Reachability, ServiceInstance, TombstoneReason, UpgradeOutcome, WorkspaceBinding,
     actr_id_hash,
 };
+pub use local_manager::{
+    CreateLocalInstanceRequest, CreatedLocalInstance, LocalManagerError, LocalOpenOutcome,
+    LocalServiceLaunchSpec, LocalServiceManager, LocalSessionSpec, LocalWorkloadRunner,
+    NoopWorkloadRunner,
+};
+pub use local_realm::{
+    FileKeyStore, InMemoryKeyStore, LocalEmbeddedSignaling, LocalKeyStore, LocalRealmError,
+    LocalRealmRecord, LocalRealmStore,
+};
 pub use policy::{
     AttachQuotaContext, AuthorizeAttach, AuthorizeRequest, AuthorizeTakeover, Clock,
     MembershipProvider, Principal, PrivacyContext, PrivacyDecision, PrivacyPolicy, QuotaDecision,
@@ -38,6 +51,16 @@ pub use registry::{
     AttachOutcome, HeartbeatOutcome, InMemorySessionRegistry, RetentionStats, SessionSecret,
 };
 pub use service::InMemorySessionService;
+pub use snapshot::{
+    EncryptedLayerMeta, FileSnapshotKeyStore, ImportOutcome, ImportSnapshotRequest,
+    OfflineExportManifest, QuotaKind, RestoreOutcome, SNAPSHOT_SCHEMA_VERSION, SnapshotError,
+    SnapshotKeyStore, SnapshotManager, SnapshotManifest, SnapshotQuota, WrappedDekEnvelope,
+    instance_kek_id, workspace_fingerprint, workspace_kek_id,
+};
+pub use workspace::{
+    ActiveWorkspaceLease, GuestWorkspaceContext, PROVIDER_CLOUD_DRIVE, PROVIDER_LOCAL_FOLDER,
+    PROVIDER_MANAGED_STORE, WorkspaceBroker, WorkspaceError, WorkspaceLeasePolicy, WorkspaceRecord,
+};
 
 pub use actrium_core::session::{
     AttachErrorCode, AttachRequest, AttachResponse, AuthorizeAttach as AttachAuthorization,
