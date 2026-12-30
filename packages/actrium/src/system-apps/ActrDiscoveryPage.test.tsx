@@ -393,15 +393,82 @@ test('a late round from another source cannot color the current nodes', async ()
   expect(texts().filter(label => label === 'Uncontrolled')).toHaveLength(2);
 });
 
-test('expiry retracts color and closes open node details', async () => {
+test('the earliest signature renews in place without resetting the graph or inspector', async () => {
   jest.useFakeTimers();
-  await show(async scope => review(scope, 'PRECHECK_CONTROLLED', 1_000));
+  let finish!: () => void;
+  const scopes: string[] = [];
+  await show(async scope => {
+    scopes.push(scope.discoveryId);
+    if (queryCount === 2) await new Promise<void>(resolve => { finish = resolve; });
+    const result = graphReview(scope, []);
+    result.rows[0].validUntilMs = Date.now() + 300_000;
+    result.rows[1].validUntilMs = Date.now() + 40_000;
+    return { ...result, reviewId: 'round-' + queryCount };
+  });
+  await press('First app');
+  await tap('node-' + service);
+  await act(async () => { jest.advanceTimersByTime(29_999); });
+  expect(queryCount).toBe(1);
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(scopes).toEqual([scopes[0], scopes[0]]);
+  expect(node(service)).toBe(light);
+  expect(line('detail-status')).toBe(light);
+  expect(appColor()).toBe(light);
+  await act(async () => finish());
+  await act(async () => { jest.advanceTimersByTime(10_001); });
+  expect(node(service)).toBe(light);
+  expect(line('detail-status')).toBe(light);
+  expect(appColor()).toBe(light);
+  await act(async () => { jest.advanceTimersByTime(20_000); });
+  expect(queryCount).toBe(3);
+});
+
+test('transient verifier failures preserve the live color and retry before expiry', async () => {
+  jest.useFakeTimers();
+  await show(async scope => {
+    if (queryCount === 2) throw new Error('offline');
+    if (queryCount === 3) return {
+      ...signedReview(scope), rows: [], application: { status: 'UNKNOWN', unavailableCode: 'VERIFIER_UNAVAILABLE' },
+    };
+    return review(scope, queryCount === 1 ? 'PRECHECK_CONTROLLED' : 'UNCONTROLLED', 40_000);
+  });
+  await press('First app');
+  for (const elapsed of [30_000, 2_000]) {
+    await act(async () => { jest.advanceTimersByTime(elapsed); });
+    expect(node(front)).toBe(light);
+  }
+  await act(async () => { jest.advanceTimersByTime(4_000); });
+  expect(node(front)).toBe(red);
+});
+
+test('an expired node recovers without waiting for the other signatures to expire', async () => {
+  jest.useFakeTimers();
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    result.rows[0].validUntilMs = Date.now() + 300_000;
+    if (queryCount === 1) {
+      result.rows[1] = { actrId: service, status: 'UNKNOWN', unavailableCode: 'ASSURANCE_EXPIRED', findings: [] };
+    }
+    return result;
+  });
+  await press('First app');
+  expect(node(service)).toBeUndefined();
+  await act(async () => { jest.advanceTimersByTime(2_000); });
+  expect(node(service)).toBe(light);
+  expect(appColor()).toBe(light);
+});
+
+test('expiry retracts color and closes open node details if the signature is unchanged', async () => {
+  jest.useFakeTimers();
+  const deadline = Date.now() + 5_000;
+  await show(async scope => review(scope, 'PRECHECK_CONTROLLED', deadline - Date.now()));
   await press('First app');
   await tap('node-' + front);
   expect(texts()).toContain('Actr details');
-  await act(async () => {
-    jest.advanceTimersByTime(1_000);
-  });
+  await act(async () => { jest.advanceTimersByTime(4_000); });
+  expect(queryCount).toBe(2);
+  expect(node(front)).toBe(light);
+  await act(async () => { jest.advanceTimersByTime(1_000); });
   expect(line('detail-status')).toBeUndefined();
   expect(texts()).not.toContain('Actr details');
   expect(node(front)).toBeUndefined();
@@ -409,9 +476,10 @@ test('expiry retracts color and closes open node details', async () => {
   expect(texts()).toContain('Verification check expired. Refresh to check again.');
 });
 
-test('each node expires at its own signed deadline without another request', async () => {
+test('each node expires at its own signed deadline while a refresh is stalled', async () => {
   jest.useFakeTimers();
   await show(async scope => {
+    if (queryCount > 1) return new Promise<AssuranceReview>(() => {});
     const result = graphReview(scope, []);
     result.rows[0].validUntilMs = Date.now() + 32_000;
     result.rows[1].validUntilMs = Date.now() + 75_000;
@@ -424,7 +492,7 @@ test('each node expires at its own signed deadline without another request', asy
   expect(appColor()).toBeUndefined();
   await act(async () => { jest.advanceTimersByTime(43_000); });
   expect(node(service)).toBeUndefined();
-  expect(queryCount).toBe(1);
+  expect(queryCount).toBe(2);
 });
 
 test('signed findings stay visible after raw evidence is denied', async () => {
@@ -1276,7 +1344,7 @@ const validEvidence: typeof detail = async input => ({
     workloadProfile: 'keel', findings: [], requestedCapabilities: [], components: [] },
 });
 
-test('idle discovery does not poll and evidence expires at its own deadline', async () => {
+test('discovery waits for the renewal window and evidence expires at its own deadline', async () => {
   jest.useFakeTimers();
   detail = validEvidence;
   await show(async scope => signedReview(scope));
@@ -1335,7 +1403,7 @@ test('a changed digest closes the inspector even with unexpired evidence', async
   expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(false);
 });
 
-test('only the current topology, page re-entry and manual refresh query again', async () => {
+test('topology, page re-entry and manual refresh replace the scheduled renewal', async () => {
   jest.useFakeTimers();
   await show(async scope => signedReview(scope));
   expect(queryCount).toBe(0);
@@ -1351,12 +1419,14 @@ test('only the current topology, page re-entry and manual refresh query again', 
   await press('Refresh');
   expect(queryCount).toBe(4);
   await act(async () => visibility('background'));
-  await act(async () => visibility('active'));
-  await act(async () => visibility('active'));
-  expect(queryCount).toBe(5);
   await act(async () => { jest.advanceTimersByTime(60_000); });
-  expect(node(front)).toBeUndefined();
+  expect(queryCount).toBe(4);
+  await act(async () => visibility('active'));
+  await act(async () => visibility('active'));
   expect(queryCount).toBe(5);
+  await act(async () => { jest.advanceTimersByTime(30_000); });
+  expect(node(front)).toBe(light);
+  expect(queryCount).toBe(6);
 });
 
 test('a pending evidence request cannot keep an expired conclusion alive', async () => {
@@ -1366,7 +1436,10 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
     await new Promise<void>(resolve => { release = resolve; });
     return validEvidence(input);
   };
-  await show(async scope => signedReview(scope));
+  await show(async scope => {
+    if (queryCount > 1) throw new Error('offline');
+    return signedReview(scope);
+  });
   await press('First app');
   await tap('node-' + front);
   const button = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'))!;
@@ -1376,7 +1449,7 @@ test('a pending evidence request cannot keep an expired conclusion alive', async
   expect(texts()).not.toContain('Actr details');
   await act(async () => release());
   expect(texts().some(text => text.includes('keel'))).toBe(false);
-  expect(queryCount).toBe(1);
+  expect(queryCount).toBe(2);
 });
 
 test('selection, re-entry and Refresh use the latest binding even when replacement events are lost', async () => {

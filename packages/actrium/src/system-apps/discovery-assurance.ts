@@ -124,6 +124,11 @@ export function assuranceError(error: unknown): string {
   return typeof code === 'string' && Object.hasOwn(assuranceReasons, code) ? code : 'VERIFIER_UNAVAILABLE';
 }
 
+function nextExpiry(review: AssuranceReview, now: number) {
+  return Math.min(...[review.application, ...review.rows]
+    .flatMap(item => typeof item?.validUntilMs === 'number' && item.validUntilMs > now ? [item.validUntilMs] : []));
+}
+
 export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<AssuranceBridge> | undefined) {
   const [review, setReview] = useState<AssuranceReview | null>(null);
   const [error, setError] = useState<string | undefined>();
@@ -134,26 +139,56 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
     if (!scope || !bridge?.getApplicationAssurance) return;
 
     let active = true;
-    void bridge.getApplicationAssurance(scope).then(result => {
-      if (!active) return;
-      if (!result || !sameScope(result.source, scope)) {
-        setError('ASSURANCE_INVALID');
-        return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retryMs = 2_000;
+    const schedule = (delay: number, retry: boolean) => {
+      if (retry) delay = Math.min(delay, retryMs);
+      retryMs = retry ? Math.min(30_000, retryMs * 2) : 2_000;
+      if (Number.isFinite(delay)) timer = setTimeout(() => update(true), Math.min(2_147_483_647, delay));
+    };
+    const update = async (refresh: boolean) => {
+      const fail = (code: string) => {
+        if (refresh && code === 'VERIFIER_UNAVAILABLE') {
+          schedule(Infinity, true);
+          return;
+        }
+        setReview(null);
+        setError(code);
+      };
+      try {
+        const result = await bridge.getApplicationAssurance!(scope);
+        if (!active) return;
+        if (!result || !sameScope(result.source, scope)) return fail('ASSURANCE_INVALID');
+        if (!result.rows.length && result.application?.unavailableCode === 'VERIFIER_UNAVAILABLE') {
+          return fail('VERIFIER_UNAVAILABLE');
+        }
+
+        const time = Date.now();
+        setReview(result);
+        setNow(time);
+        setError(undefined);
+        // The runtime normally renews in the last third of the lifetime.
+        // Leave time for a retry, and bound requests if the deadline hasn't moved.
+        const remaining = nextExpiry(result, time) - time;
+        const delay = Math.max(1_000, remaining - Math.min(10_000, remaining / 4));
+        schedule(delay, result.rows.some(row => row.unavailableCode === 'ASSURANCE_EXPIRED'));
+      } catch (failure) {
+        if (active) fail(assuranceError(failure));
       }
-      setReview(result);
-      setNow(Date.now());
-    }, failure => {
-      if (active) setError(assuranceError(failure));
-    });
-    return () => { active = false; };
+    };
+    void update(false);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [scope, bridge]);
 
   const current = scope && review && sameScope(review.source, scope) ? review : null;
   useEffect(() => {
-    const deadlines = [current?.application, ...(current?.rows ?? [])]
-      .flatMap(item => typeof item?.validUntilMs === 'number' && item.validUntilMs > now ? [item.validUntilMs] : []);
-    if (!deadlines.length) return;
-    const next = Math.min(...deadlines);
+    // Enforce the signed deadline even if a background request stalls.
+    if (!current) return;
+    const next = nextExpiry(current, now);
+    if (!Number.isFinite(next)) return;
     const delay = Math.min(2_147_483_647, Math.max(0, next - Date.now()));
     const timer = setTimeout(() => setNow(Date.now()), delay);
     return () => clearTimeout(timer);
