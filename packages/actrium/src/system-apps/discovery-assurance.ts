@@ -59,7 +59,7 @@ export const assuranceReasons: Record<string, string> = {
   UNKNOWN_PROFILE: 'Uses an unrecognized runtime type, so its permissions cannot be verified.',
   UNKNOWN_HOST_CAPABILITY_CATALOG: 'The permissions available on this device or server could not be verified.',
   UNKNOWN_HOST_COMPONENT: 'Uses an interface component not recognized by the verifier.',
-  UNIMPLEMENTED_HOST_CAPABILITY: 'Requests a device permission that is not supported',
+  UNIMPLEMENTED_HOST_CAPABILITY: 'This device does not support the requested capability',
   POSSIBLE_EGRESS: 'Can send or save your data outside this app',
   UI_OUTPUT: 'Displays user interface on your screen.',
   UNCLASSIFIED_CAPABILITY: 'Requests a permission with unknown privacy impact',

@@ -121,6 +121,8 @@ function Verdict({
   let visibleFindings: Finding[] = [];
   if (health.status === 'UNCONTROLLED') {
     visibleFindings = findings.filter(finding => finding.result === 'UNCONTROLLED');
+  } else if (health.status === 'PRECHECK_CONTROLLED') {
+    visibleFindings = findings.filter(finding => finding.code === 'UNIMPLEMENTED_HOST_CAPABILITY');
   } else if (health.status === 'UNKNOWN') {
     const reason = code ?? health.unavailableCode;
     if (reason) summary = assuranceReasons[reason] ?? reason;

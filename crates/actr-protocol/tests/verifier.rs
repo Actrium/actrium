@@ -346,7 +346,12 @@ fn check_package_policy(profile: &str, isolation: &str) {
     let manifest = HostManifest {
         workload_profile: profile.into(),
         catalog: HostCapabilityCatalog {
-            capabilities: [("actr.receive".into(), true), ("net.https".into(), true)].into(),
+            capabilities: [
+                ("actr.receive".into(), true),
+                ("net.https".into(), true),
+                ("missing".into(), false),
+            ]
+            .into(),
             aliases: Default::default(),
             components: vec![],
         },
@@ -359,6 +364,10 @@ fn check_package_policy(profile: &str, isolation: &str) {
             capability_classes: [
                 ("actr.receive".into(), CapabilityClass::NoEgress),
                 ("net.https".into(), CapabilityClass::PossibleEgress),
+                (
+                    "missing".into(),
+                    CapabilityClass::UnimplementedHostCapabilityPrecheck,
+                ),
             ]
             .into(),
         }],
@@ -430,6 +439,26 @@ fn check_package_policy(profile: &str, isolation: &str) {
         findings
             .iter()
             .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
+    );
+
+    let mut mixed = red.clone();
+    mixed
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .requested_capabilities
+        .push(RequestedCapability {
+            capability_id: "missing".into(),
+            optional_request: false,
+        });
+    let (result, findings) = loaded.evaluate(&mixed, true, true);
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "UNIMPLEMENTED_HOST_CAPABILITY"
+                && f.result() == AssuranceResult::PrecheckControlled)
     );
 
     // V1 clients can still sign the legacy field. It does not select a policy.

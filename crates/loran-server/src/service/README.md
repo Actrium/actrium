@@ -20,14 +20,25 @@ See architecture and lifecycle in
 
 An enabled Realm publishes the Verifier HTTPS URL, Ed25519 public key and policy digest in its signed App Profile. The Issuer obtains a Realm-specific key from Signer when drafting or publishing the Profile. The Verifier uses that key to sign Actr conclusions.
 
-The Loran binary includes the [bundled-v1 rules and Host manifests](../../../loran-platform/verifier/v1/).
+The Loran binary includes two policy versions based on the same [rules and Host manifests](../../../loran-platform/verifier/v1/).
 On an HTTPS Authority with the Issuer enabled and Signer reachable, select them
 for new Realms without uploading files or exporting a client build:
 
 ```toml
 [services.verifier]
-default_policy = "bundled-v1"
+default_policy = "bundled-v2"
 ```
+
+With `bundled-v2`, a method explicitly unavailable in the matching Host catalog
+produces an `UNIMPLEMENTED_HOST_CAPABILITY` finding and limits the verdict to
+`PRECHECK_CONTROLLED`. This applies to required and optional declarations.
+Possible egress and unknown catalogs still produce `UNCONTROLLED`. Host access
+checks are unchanged.
+
+`bundled-v1` keeps its original digest and red verdict for unavailable methods.
+Existing Realms need a new policy binding and a republished signed Profile to
+adopt v2. Custom policies can select `UNIMPLEMENTED_HOST_CAPABILITY_PRECHECK`
+for unavailable methods in a new version.
 
 The Verifier matches the workload profile and capability catalog digest. Rebuilding
 or re-signing a client does not change the match. Android uses the default Keel
@@ -78,7 +89,7 @@ Profiles before upgrading. Changing the default only affects new Realms.
 
 Custom policies still use paths relative to the directory containing `loran.toml`.
 Use a distinct version for each change. Include one manifest for every
-`(workload_profile, catalog_digest)` pair. An explicit policy named `bundled-v1`
+`(workload_profile, catalog_digest)` pair. An explicit policy with a bundled version name
 overrides the embedded files, even if it fails validation.
 
 ```toml
