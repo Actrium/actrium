@@ -939,7 +939,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                         (
                             name.clone(),
                             if !*implemented {
-                                CapabilityClass::UnimplementedHostCapability
+                                CapabilityClass::UnimplementedHostCapabilityPrecheck
                             } else if name == "net.https" {
                                 CapabilityClass::PossibleEgress
                             } else {
@@ -2000,7 +2000,7 @@ scope = "app_binding"
             "host:service.tell",
             vec![],
             KEEL_PROFILE,
-            AssuranceResult::Uncontrolled,
+            AssuranceResult::PrecheckControlled,
             "UNIMPLEMENTED_HOST_CAPABILITY",
         ),
         (

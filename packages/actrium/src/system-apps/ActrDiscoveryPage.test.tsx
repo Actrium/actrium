@@ -1658,7 +1658,23 @@ test('node details show friendly capability descriptions and move raw metadata a
   expect(texts().some(text => text.includes('"package": "search"'))).toBe(true);
 });
 
-test('an unsupported host permission as the sole finding explains the policy failure without claiming egress', async () => {
+test('a Windows speech limitation stays visible without turning a precheck red', async () => {
+  await show(async scope => {
+    const result = graphReview(scope, []);
+    result.rows[0].findings = [{
+      code: 'UNIMPLEMENTED_HOST_CAPABILITY', capabilityId: 'host:speech.recognize', result: 'PRECHECK_CONTROLLED',
+    }];
+    return result;
+  });
+  await press('First app');
+  expect(node(front)).toBe(light);
+  expect(appColor()).toBe(light);
+  await tap('node-' + front);
+  expect(texts()).toContain('• This device does not support the requested capability');
+  expect(texts()).toContain('host:speech.recognize');
+});
+
+test('a legacy signed red verdict for an unsupported host permission stays red', async () => {
   await show(async scope => ({
     source: scope,
     reviewId: 'review-' + scope.discoveryId,
@@ -1686,7 +1702,7 @@ test('an unsupported host permission as the sole finding explains the policy fai
   await tap('node-' + front);
   expect(texts()).toContain('Actr details');
   expect(texts()).toContain('One or more permissions or runtime conditions go beyond keeping your data inside this app.');
-  expect(texts()).toContain('• Requests a device permission that is not supported');
+  expect(texts()).toContain('• This device does not support the requested capability');
   expect(texts()).toContain('service.tell');
   expect(texts().some(text => /external networks|retained/i.test(text))).toBe(false);
 });

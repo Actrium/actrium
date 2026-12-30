@@ -91,6 +91,8 @@ pub enum CapabilityClass {
     NoEgress,
     PossibleEgress,
     UnimplementedHostCapability,
+    // Distinct wire value keeps the new verdict bound to a different policy digest.
+    UnimplementedHostCapabilityPrecheck,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -203,7 +205,12 @@ impl LoadedPolicy {
                     .capabilities
                     .get(name)
                     .ok_or("policy classifies a capability absent from the Host catalog")?;
-                if *implemented == (*class == CapabilityClass::UnimplementedHostCapability) {
+                let unavailable = matches!(
+                    class,
+                    CapabilityClass::UnimplementedHostCapability
+                        | CapabilityClass::UnimplementedHostCapabilityPrecheck
+                );
+                if *implemented == unavailable {
                     return Err("policy contradicts a capability implementation status".into());
                 }
             }
@@ -284,6 +291,9 @@ impl LoadedPolicy {
                 Some(CapabilityClass::PossibleEgress) => ("POSSIBLE_EGRESS", Uncontrolled),
                 Some(CapabilityClass::UnimplementedHostCapability) => {
                     ("UNIMPLEMENTED_HOST_CAPABILITY", Uncontrolled)
+                }
+                Some(CapabilityClass::UnimplementedHostCapabilityPrecheck) => {
+                    ("UNIMPLEMENTED_HOST_CAPABILITY", PrecheckControlled)
                 }
                 None => ("UNCLASSIFIED_CAPABILITY", PrecheckControlled),
             };
