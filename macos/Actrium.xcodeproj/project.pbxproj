@@ -237,6 +237,7 @@
 			buildPhases = (
 				2E9082A2A7BE1102B2074EAE /* [CP] Check Pods Manifest.lock */,
 				B3AAAA002F4800000000AAAA /* Bundle Actrium Runtime */,
+				687E59D538517225044FD55C /* [CP-User] Build and embed SVG renderer */,
 				B3312B172F066DB70018A0B4 /* Sources */,
 				B3312B182F066DB70018A0B4 /* Frameworks */,
 				B3312B192F066DB70018A0B4 /* Resources */,
@@ -498,6 +499,16 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-ActriumRenderer/Pods-ActriumRenderer-resources.sh\"\n";
 			showEnvVarsInLog = 0;
+		};
+		687E59D538517225044FD55C /* [CP-User] Build and embed SVG renderer */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "[CP-User] Build and embed SVG renderer";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "bash \"${SRCROOT}/../crates/actrium-svg/build-apple.sh\"";
 		};
 		95B2392C6AAB1352492B0B57 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;

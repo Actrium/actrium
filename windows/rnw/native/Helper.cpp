@@ -271,6 +271,7 @@ struct PackageProvider : winrt::implements<PackageProvider, rn::IReactPackagePro
   void CreatePackage(rn::IReactPackageBuilder const& builder) noexcept {
     AddAttributedModules(builder, true);
     RegisterGuestSvgProvider(builder);
+    RegisterDiagramImageProvider(builder);
   }
 };
 

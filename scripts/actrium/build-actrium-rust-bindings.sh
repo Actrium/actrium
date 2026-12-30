@@ -79,6 +79,7 @@ build_android() {
         "$REPO_ROOT/android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt"
     "$REPO_ROOT/crates/actrium-core/build-android.sh" ${ANDROID_ABIS[@]+"${ANDROID_ABIS[@]}"}
     "$REPO_ROOT/crates/actrium-vault/build-android.sh" ${ANDROID_ABIS[@]+"${ANDROID_ABIS[@]}"}
+    "$REPO_ROOT/crates/actrium-svg/build-android.sh" ${ANDROID_ABIS[@]+"${ANDROID_ABIS[@]}"}
 }
 
 build_windows() {
