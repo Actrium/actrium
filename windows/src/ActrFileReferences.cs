@@ -22,7 +22,12 @@ internal sealed class ActrFileReferences : IDisposable
     private int operations;
     private bool disposed;
 
-    internal sealed record Metadata(Guid FileId, string Name, long Size, string Type);
+    internal sealed record Metadata(Guid FileId, string Name, long Size, string Type)
+    {
+        internal required Guid Version { get; init; }
+    }
+
+    internal enum Source { Picker, Photos, Stored }
 
     public static Guid ReadId(JsonElement input)
     {
@@ -34,26 +39,24 @@ internal sealed class ActrFileReferences : IDisposable
 
     internal bool IsStored(Guid id)
     {
-        lock (gate) return files.TryGetValue(id, out var item) && item.Stored;
+        lock (gate) return files.TryGetValue(id, out var item) && item.Kind == Source.Stored;
     }
 
     internal Guid RegisterStored(string path)
     {
-        lock (gate)
-        {
-            var info = Select([path])[0];
-            files[info.FileId].Stored = true;
-            return info.FileId;
-        }
+        return Register([path], Source.Stored)[0].FileId;
     }
 
-    public Metadata[] Select(string[] paths)
+    public Metadata[] Select(string[] paths, bool photos = false) =>
+        Register(paths, photos ? Source.Photos : Source.Picker);
+
+    private Metadata[] Register(string[] paths, Source kind)
     {
         var selected = new List<SelectedFile>(paths.Length);
         try
         {
             foreach (var path in paths)
-                selected.Add(Open(path));
+                selected.Add(Open(path, kind));
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
@@ -87,13 +90,13 @@ internal sealed class ActrFileReferences : IDisposable
         }
     }
 
-    public void RequireCurrent(Guid id)
+    private void RequireCurrent(SelectedFile selected)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!files.ContainsKey(id))
-                throw new FileNotFoundException("This ACTR document no longer owns the selected file.");
+            if (files.GetValueOrDefault(selected.Info.FileId) != selected)
+                throw new IOException("The selected file changed or was released.");
         }
     }
 
@@ -117,7 +120,7 @@ internal sealed class ActrFileReferences : IDisposable
         }
     }
 
-    private static SelectedFile Open(string path)
+    private static SelectedFile Open(string path, Source kind, Guid? id = null)
     {
         SafeFileHandle? handle = null;
         var opened = false;
@@ -139,8 +142,10 @@ internal sealed class ActrFileReferences : IDisposable
             var size = RandomAccess.GetLength(handle);
             if (size is < 0 or > MaximumFileSize)
                 throw new IOException("The selected ACTR file size is unavailable.");
-            var info = new Metadata(Guid.NewGuid(), Path.GetFileName(path), size, MediaType(path));
-            var selected = new SelectedFile(handle, info, File.GetLastWriteTimeUtc(handle), Path.GetFullPath(path));
+            // A picker ID is also the initial read version. Only the ID survives a save.
+            var version = Guid.NewGuid();
+            var info = new Metadata(id ?? version, Path.GetFileName(path), size, MediaType(path)) { Version = version };
+            var selected = new SelectedFile(handle, info, File.GetLastWriteTimeUtc(handle), Path.GetFullPath(path), kind);
             opened = true;
             return selected;
         }
@@ -259,14 +264,14 @@ internal sealed class ActrFileReferences : IDisposable
         _ => "",
     };
 
-    internal sealed class SelectedFile(SafeFileHandle handle, Metadata info, DateTime lastWrite, string path)
+    internal sealed class SelectedFile(SafeFileHandle handle, Metadata info, DateTime lastWrite, string path, Source kind)
     {
         internal SafeFileHandle Handle { get; } = handle;
         internal Metadata Info { get; } = info;
         internal string OriginalPath { get; } = path;
         internal int Uses { get; set; }
         internal bool Removed { get; set; }
-        internal bool Stored { get; set; }
+        internal Source Kind { get; } = kind;
 
         internal void CheckUnchanged()
         {
@@ -279,6 +284,10 @@ internal sealed class ActrFileReferences : IDisposable
     {
         private SelectedFile? file = selected;
         public long Size => Current.Info.Size;
+        internal Guid Version => Current.Info.Version;
+        internal bool IsOriginal => Current.Kind == Source.Picker;
+        private const int PageBytes = 1024 * 1024;
+        internal int PageCount => (int)Math.Max(1, (Size + PageBytes - 1) / PageBytes);
         public string Name => Current.Info.Name;
 
         private SelectedFile Current => file ?? throw new ObjectDisposedException(nameof(Lease));
@@ -286,6 +295,38 @@ internal sealed class ActrFileReferences : IDisposable
         public Stream OpenReadStream(CancellationToken cancellation) => new SelectedFileStream(Current, cancellation);
 
         public void CheckUnchanged() => Current.CheckUnchanged();
+
+        internal void RequireCurrent() => owner.RequireCurrent(Current);
+
+        internal SafeFileHandle LockEditPath(out string path)
+        {
+            if (!IsOriginal) throw new InvalidOperationException("Only picked files can be edited.");
+            RequireCurrent();
+            return LockPreviewPath(out path);
+        }
+
+        internal Metadata Commit(string staged, CancellationToken cancellation = default)
+        {
+            lock (owner.gate)
+            {
+                // Release the no-delete guard immediately before the same-volume replacement.
+                LockEditPath(out var path).Dispose();
+                cancellation.ThrowIfCancellationRequested();
+                File.Replace(staged, path, null);
+                var id = Current.Info.FileId;
+                owner.Release(id);
+                try
+                {
+                    var updated = Open(path, Source.Picker, id);
+                    owner.files.Add(id, updated);
+                    return updated.Info;
+                }
+                catch (IOException error)
+                {
+                    throw new InvalidOperationException("The original was saved but could not be reopened. Select it again.", error);
+                }
+            }
+        }
 
         // Pin the original file against rename/delete until the shell accepts the request.
         internal SafeFileHandle LockPreviewPath(out string path)
@@ -311,10 +352,38 @@ internal sealed class ActrFileReferences : IDisposable
             }
         }
 
-        public async Task<byte[]> ReadAsync(long offset, int count, CancellationToken cancellation)
+        internal async Task<string?> ReadTextPreviewAsync(int index, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            CheckUnchanged();
+            if (Size > 16 * PageBytes) return null;
+            if (index < 0 || index >= PageCount) throw new InvalidDataException("Invalid text preview page.");
+            var start = index * PageBytes;
+            var end = (int)Math.Min(start + PageBytes, Size);
+            var offset = Math.Max(0, start - 3);
+            var bytes = await ReadRangeAsync(offset, end - offset + 1, cancellation).ConfigureAwait(false);
+            // Both pages move their boundary back to the same UTF-8 leading byte.
+            int Boundary(int position)
+            {
+                var i = position - offset;
+                if (position != Size)
+                    while (i > Math.Max(0, position - offset - 3) && (bytes[i] & 0xc0) == 0x80) i--;
+                return i;
+            }
+            var first = Boundary(start);
+            return System.Text.Encoding.UTF8.GetString(bytes, first, Boundary(end) - first);
+        }
+
+        public Task<byte[]> ReadAsync(long offset, int count, CancellationToken cancellation)
+        {
+            if (count is < 0 or > ReadChunkBytes) throw new InvalidDataException("Invalid selected ACTR file read range.");
+            return ReadRangeAsync(offset, count, cancellation);
+        }
+
+        private async Task<byte[]> ReadRangeAsync(long offset, int count, CancellationToken cancellation)
         {
             var source = Current;
-            if (offset < 0 || offset > source.Info.Size || count is < 0 or > ReadChunkBytes)
+            if (offset < 0 || offset > source.Info.Size)
                 throw new InvalidDataException("Invalid selected ACTR file read range.");
             cancellation.ThrowIfCancellationRequested();
             source.CheckUnchanged();

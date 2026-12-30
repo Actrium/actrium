@@ -44,10 +44,11 @@ struct StartPageView: View {
 /// Compact view shown in Overview mode or small containers
 private struct CompactStartPageView: View {
     let bookmarkCount: Int
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
-            StartPageColors.background
+            StartPageColors.background(for: colorScheme)
 
             VStack(spacing: 8) {
                 Text("🏠")
@@ -81,10 +82,11 @@ private struct FullStartPageView: View {
     let onOpenInTabGroup: ((URL, UUID) -> Void)?
     let onDeleteFavorite: ((Bookmark) -> Void)?
     let onDeleteHistory: ((HistoryItem) -> Void)?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            StartPageColors.background
+            StartPageColors.background(for: colorScheme)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {

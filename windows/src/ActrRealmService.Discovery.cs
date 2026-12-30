@@ -105,15 +105,16 @@ internal sealed partial class ActrRealmService
 
     // Never prepare or retarget a peer for a badge refresh.
     internal async Task<(ActrDiscoveryConnection, ActrDiscoveryAssurance)> BadgeAsync(
-        ActrDiscoveryInstances[] instances, bool unambiguous, CancellationToken cancellation)
+        ActrDiscoveryInstances[] instances, string frontType, bool serviceActive, bool unambiguous, CancellationToken cancellation)
     {
         var pair = DiscoveryConnection();
-        var ids = instances.SelectMany(item => item.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
+        var ids = instances.SelectMany(item => item.ActrIds).Where(id => id != pair.FrontId && id != pair.ServiceId)
+            .Distinct(StringComparer.Ordinal).ToArray();
         var complete = unambiguous && instances.All(item => !item.LimitReached && item.ErrorMessage is null &&
-            item.ActrIds.Any(id => id != pair.FrontId && id != pair.ServiceId));
+            (item.ActrType == frontType || item.ActrIds.Any(id => id != pair.FrontId && id != pair.ServiceId)));
         var result = await QueryAssuranceAsync(pair, ids, cancellation).ConfigureAwait(false);
         if (pair != DiscoveryConnection()) throw DiscoveryConnectionChanged();
-        return (pair, result with { BadgeDependencies = ids, Complete = complete });
+        return (pair, result with { BadgeDependencies = ids, Complete = complete, ServiceActive = serviceActive });
     }
 
     internal async Task<ActrDiscoveryAssurance> DiscoverEvidenceAsync(

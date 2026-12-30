@@ -79,11 +79,7 @@ nonisolated struct RealmAssurance: Sendable {
         let payload = try JSONDecoder().decode(Payload.self, from: Data(json.utf8))
         application = payload.application
         rows = payload.rows
-        endpoints = payload.rows.filter { row in
-            guard active.contains(row.actrId) else { return false }
-            if connected.contains(row.actrId) { return true }
-            return !row.findings.contains { $0.code == "UNVERIFIED_PACKAGE_ARTIFACT" || $0.code == "NATIVE_RUNTIME" }
-        }
+        endpoints = payload.rows.filter { active.contains($0.actrId) }
         self.complete = complete && !active.isEmpty && active.isSubset(of: endpoints.map(\.actrId))
     }
 

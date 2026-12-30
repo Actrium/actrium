@@ -65,12 +65,13 @@ internal sealed partial class ActrTabService
         var edges = System.Text.Json.JsonSerializer.Deserialize<string[][]>(topology.Value.ActiveEdges())
             ?? throw new InvalidDataException("Missing active topology.");
         var active = ActrBadge.Reachable(frontType, edges);
-        var dependencies = snapshot.Packages.Where(p => p.Reference != snapshot.FrontPackage &&
-            p.Reference != snapshot.PrimaryPackage && active.Contains(p.ActrType.Split('@')[0])).ToArray();
+        var members = snapshot.Packages.Where(p => active.Contains(p.ActrType.Split('@')[0])).ToArray();
+        var serviceActive = members.Any(p => p.Reference == snapshot.PrimaryPackage);
+        var dependencies = members.Where(p => p.Reference != snapshot.PrimaryPackage).ToArray();
         var instances = await ActrDiscoveryGraph.DiscoverInstancesAsync(dependencies, service.DiscoverProfileInstancesAsync,
             _ => Task.CompletedTask, cancellation).ConfigureAwait(false);
         var unambiguous = dependencies.All(dep => snapshot.Packages.Count(p => p.ActrType == dep.ActrType) == 1);
-        var result = await service.BadgeAsync(instances, unambiguous, cancellation).ConfigureAwait(false);
+        var result = await service.BadgeAsync(instances, frontType, serviceActive, unambiguous, cancellation).ConfigureAwait(false);
         RequireCurrentTrust();
         return result;
     }

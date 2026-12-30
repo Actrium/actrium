@@ -55,7 +55,7 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
     '../../../../crates/loran-platform/verifier/v1/rules.json', import.meta.url,
   ), 'utf8'));
   for (const [platform, name] of [
-    ['macos', 'keel-macos-reference-host'], ['windows', 'keel-windows-host'],
+    ['macos', 'keel-macos-reference-host'], ['windows', 'keel-windows-reference-host'],
     ['android', 'keel-host'], ['ios', 'keel-ios-host'],
   ]) {
     const manifest = JSON.parse(readFileSync(new URL(
@@ -63,21 +63,37 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
     ), 'utf8'));
     const catalog = JSON.parse(execFileSync('node', [generator, `--${platform}`], { encoding: 'utf8' }));
     expect(catalog.capabilities['host:tab.setActiveTopology']).toBe(true);
+    const desktop = platform === 'macos' || platform === 'windows';
     for (const method of ['host:fs.write', 'host:fs.edit']) {
-      expect(catalog.capabilities[method]).toBe(platform === 'macos');
+      expect(catalog.capabilities[method]).toBe(desktop);
     }
-    expect(catalog.capabilities['host:file-reference.write']).toBe(platform === 'macos' ? true : undefined);
+    expect(catalog.capabilities['host:file-reference.write']).toBe(desktop ? true : undefined);
     expect(manifest).toEqual({ workload_profile: 'keel.guest/1', catalog });
     const digest = hash('actrium/host-catalog/1', [manifest.workload_profile, catalog]);
     const rule = rules.host_catalogs.find((entry: { catalog_digest: string }) => entry.catalog_digest === digest);
     expect(rule).toBeDefined();
     expect(rule.capability_classes['host:tab.setActiveTopology']).toBe('NO_EGRESS');
-    const editing = platform === 'macos' ? 'POSSIBLE_EGRESS' : 'UNIMPLEMENTED_HOST_CAPABILITY';
+    const editing = desktop ? 'NO_EGRESS' : 'UNIMPLEMENTED_HOST_CAPABILITY';
     expect(rule.capability_classes['host:fs.write']).toBe(editing);
     expect(rule.capability_classes['host:fs.edit']).toBe(editing);
     expect(rule.capability_classes['host:file-storage.get']).toBe('NO_EGRESS');
     expect(rule.capability_classes['host:file-storage.remove']).toBe('NO_EGRESS');
-    expect(rule.capability_classes['host:file-storage.save']).toBe('POSSIBLE_EGRESS');
+    expect(rule.capability_classes['host:file-storage.save']).toBe('NO_EGRESS');
+    for (const method of [
+      'host:clipboard.writeText',
+      'host:file-export.save',
+      'host:file-import.openPreview',
+      'host:local-storage.setItem',
+      'host:local-storage.replaceItems',
+    ]) {
+      expect(rule.capability_classes[method]).toBe('NO_EGRESS');
+    }
+    const speech = platform === 'windows' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'NO_EGRESS';
+    expect(rule.capability_classes['host:speech.recognize']).toBe(speech);
+    expect(rule.capability_classes['host:tts.speak']).toBe(speech);
+    expect(rule.capability_classes['host:tab.setTitle']).toBe(
+      platform === 'ios' ? 'UNIMPLEMENTED_HOST_CAPABILITY' : 'NO_EGRESS',
+    );
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
     for (const [method, available] of Object.entries(catalog.capabilities)) {
       expect(rule.capability_classes[method] === 'UNIMPLEMENTED_HOST_CAPABILITY').toBe(!available);
@@ -85,18 +101,18 @@ test('Bundled Keel catalogs match each client generator and its risk policy', ()
   }
 });
 
-test('the bundled policy covers both macOS catalogs and classifies original writes as possible egress', () => {
+test('the bundled policy covers old and new desktop catalogs and classifies original writes as NO_EGRESS', () => {
   const base = new URL('../../../../crates/loran-platform/verifier/v1/', import.meta.url);
   const load = (name: string) => JSON.parse(readFileSync(new URL(name + '.json', base), 'utf8'));
   const rules = load('rules').host_catalogs;
-  for (const name of ['keel-macos-host', 'keel-macos-reference-host']) {
+  for (const name of ['keel-macos-host', 'keel-macos-reference-host', 'keel-windows-host', 'keel-windows-reference-host']) {
     const { workload_profile, catalog } = load(name);
     const digest = hash('actrium/host-catalog/1', [workload_profile, catalog]);
     const rule = rules.find((item: { catalog_digest: string }) => item.catalog_digest === digest);
     expect(rule?.workload_profile).toBe(workload_profile);
     expect(Object.keys(rule.capability_classes).sort()).toEqual(Object.keys(catalog.capabilities).sort());
-    if (name === 'keel-macos-reference-host') {
-      expect(rule.capability_classes['host:file-reference.write']).toBe('POSSIBLE_EGRESS');
+    if (name.endsWith('-reference-host')) {
+      expect(rule.capability_classes['host:file-reference.write']).toBe('NO_EGRESS');
     }
   }
 });

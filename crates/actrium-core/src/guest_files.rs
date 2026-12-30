@@ -32,10 +32,12 @@ type Result<T> = std::result::Result<T, Error>;
 
 const CHUNK: usize = 256 * 1024;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod text;
+#[cfg(windows)]
+mod windows_commit;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum InsertAt {
@@ -45,7 +47,7 @@ enum InsertAt {
     After(std::num::NonZeroUsize),
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
 enum EditTarget {
@@ -66,13 +68,13 @@ enum EditTarget {
     rename_all_fields = "camelCase"
 )]
 enum Request {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     WriteText {
         file_id: Option<Uuid>,
         name: Option<String>,
         content: String,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     EditText {
         file_id: Uuid,
         new_string: String,
@@ -185,9 +187,9 @@ struct Files<'a> {
     usage: &'a UsageCache,
 }
 
-fn lock_options() -> OpenOptions {
+fn regular_file_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.read(true).write(true);
+    options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -203,7 +205,11 @@ fn lock_options() -> OpenOptions {
 }
 
 fn open_lock(path: &Path) -> Result<File> {
-    let lock = lock_options().create(true).truncate(false).open(path)?;
+    let lock = regular_file_options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
     let info = lock.metadata()?;
     if !info.is_file() {
         return Err(Error::Invalid);
@@ -275,13 +281,13 @@ impl Files<'_> {
             self.invalidate_usage()?;
         }
         match op {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Request::WriteText {
                 file_id: None,
                 name: Some(name),
                 content,
             } => return self.create_text(name, content),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             change @ (Request::WriteText { .. } | Request::EditText { .. }) => {
                 return self.replace_text(change);
             }
@@ -329,7 +335,10 @@ impl Files<'_> {
             return Err(Error::Invalid);
         }
         let path = content.join(&meta.name);
-        if regular(&path)?.len() != meta.size {
+        let size = regular(&path)?.len();
+        #[cfg(windows)]
+        let meta = windows_commit::recover(&dir, meta, size)?;
+        if size != meta.size {
             return Err(Error::Invalid);
         }
         Ok((meta, path))
@@ -493,14 +502,13 @@ fn discard(path: &Path) -> Result<()> {
 
 // This entry point is separate from file_operation. Both paths are supplied
 // by the native picker broker, never decoded from a Guest request.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn stage_reference_text(
     source_path: String,
     output_path: String,
     request: String,
     remaining_millis: u64,
 ) -> Result<u64> {
-    use std::os::unix::fs::OpenOptionsExt;
     let deadline = std::time::Instant::now()
         .checked_add(Duration::from_millis(remaining_millis))
         .ok_or(Error::Invalid)?;
@@ -511,31 +519,31 @@ pub fn stage_reference_text(
     }
     let change: Request = serde_json::from_str(&request).map_err(|_| Error::Invalid)?;
     change.target_id()?;
-    let mut source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(source_path)?;
+    let mut source = regular_file_options().open(source_path)?;
     let info = source.metadata()?;
     if !info.is_file() {
         return Err(Error::Invalid);
     }
-    let output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(output_path)?;
-    let mut out = text::Output::new(output, policy);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let path = Path::new(&output_path);
+    let mut out = text::Output::new(options.open(path)?, policy, path)?;
     let count = change.transform(&mut source, info.len(), &mut out)?;
     out.finish()?;
     Ok(count.unwrap_or_default() as u64)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn stage_reference_text(_: String, _: String, _: String, _: u64) -> Result<u64> {
     Err(Error::Invalid)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Request {
     fn target_id(&self) -> Result<Uuid> {
         match self {
@@ -580,7 +588,7 @@ impl Request {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Files<'_> {
     fn create_text(&self, name: String, text: String) -> Result<Value> {
         if text.contains('\0') {
@@ -596,7 +604,6 @@ impl Files<'_> {
 
     fn replace_text(&self, change: Request) -> Result<Value> {
         let id = change.target_id()?;
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
         let (mut meta, path) = self.resolve(id)?;
         if meta.size > MAX_FILE {
             return Err(Error::QuotaExceeded);
@@ -613,22 +620,28 @@ impl Files<'_> {
         let dir = self.tmp.join(format!("{TEXT_STAGE}{id}"));
         fs::create_dir(&dir)?;
         let commit = || -> Result<Value> {
-            let mut out = text::Output::new(
-                File::create_new(dir.join("part"))?,
-                text::Policy::Stored(limit),
-            );
+            let part = dir.join("part");
+            let mut out =
+                text::Output::new(File::create_new(&part)?, text::Policy::Stored(limit), &part)?;
             let replacements = change.transform(&mut source, meta.size, &mut out)?;
+            drop(source);
             meta.size = out.finish()?;
             let mut result = Self::stage(&dir, &meta)?;
             if let Some(count) = replacements {
                 result["replacements"] = count.into();
             }
-            renameat_with(CWD, &dir, CWD, target, RenameFlags::EXCHANGE)
-                .map_err(io::Error::from)?;
+            #[cfg(target_os = "macos")]
+            {
+                use rustix::fs::{CWD, RenameFlags, renameat_with};
+                renameat_with(CWD, &dir, CWD, target, RenameFlags::EXCHANGE)
+                    .map_err(io::Error::from)?;
+            }
+            #[cfg(windows)]
+            windows_commit::publish(&dir, &target, &meta.name, &mut result)?;
             Ok(result)
         };
         let mut result = commit();
-        // Before exchange the stage holds partial output, afterwards it holds the old copy.
+        // A cleanup failure after publication must not prompt a retry.
         if let Err(cleanup) = discard(&dir) {
             match &mut result {
                 Ok(value) => value["cleanupWarning"] = cleanup.to_string().into(),
@@ -749,7 +762,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn text_growth_cannot_overcommit_another_stores_upload() {
         let dir = tempfile::tempdir().unwrap();
@@ -784,7 +797,7 @@ mod tests {
         assert_eq!(fs::read(active.join("part")).unwrap(), b"x");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn shrinking_text_releases_space_for_a_continuation() {
         let dir = tempfile::tempdir().unwrap();

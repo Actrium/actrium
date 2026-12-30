@@ -203,7 +203,7 @@ internal sealed class ActrTabSession : IDisposable
             return null;
         }
         if (method == "storage.perform" && storage is not null)
-            return storage.Perform(request.GetProperty("payload"));
+            return await storage.PerformAsync(request.GetProperty("payload"), linked.Token).ConfigureAwait(false);
         if (broker is null)
             throw new InvalidOperationException("The ACTR tab does not have a Host capability broker.");
         return await broker(request, linked.Token).ConfigureAwait(false);

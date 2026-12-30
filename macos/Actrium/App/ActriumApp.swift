@@ -217,17 +217,21 @@ struct ActriumApp: App {
     @ObservedObject private var devTools = DevToolsManager.shared
     @Environment(\.openWindow) private var openWindow
 
+    private var activeAppDelegate: AppDelegate {
+        AppDelegate.shared ?? appDelegate
+    }
+
     // Access focused viewModel via AppDelegate
     private var focusedViewModel: BrowserViewModel? {
-        appDelegate.focusedViewModel
+        activeAppDelegate.focusedViewModel
     }
 
     private var historyVM: HistoryViewModel {
-        appDelegate.historyVM
+        activeAppDelegate.historyVM
     }
 
     private var bookmarkVM: BookmarkViewModel {
-        appDelegate.bookmarkVM
+        activeAppDelegate.bookmarkVM
     }
 
     /// Start of the resolution from the command line parameter URL
@@ -421,18 +425,20 @@ struct ActriumApp: App {
                 Button("New Tab") {
                     // The tab strip animates insertion. A global transaction also
                     // animates the renderer and address editor, stalling ⌘T.
-                    _ = focusedViewModel?.addNewTab()
+                    _ = activeAppDelegate.handleNewTabCommand()
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
                 Button("Close the current tab") {
-                    // If a utility/panel window (e.g. Settings) is key, close it via standard ⌘W
+                    // If a utility/panel window (e.g. Settings) or sheet is key, close it via
+                    // standard ⌘W so AppKit enforces close-button and sheet dismissal rules.
                     if let keyWindow = NSApp.keyWindow, keyWindow != NSApp.mainWindow {
                         keyWindow.performClose(nil)
                     } else {
-                        withAnimation {
-                            focusedViewModel?.closeCurrentTab()
-                        }
+                        // Match the tab close button (no global SwiftUI transaction).
+                        // Wrapping tab removal in a global withAnimation cross-fades the
+                        // content surface and flashes white in dark mode.
+                        focusedViewModel?.closeCurrentTab()
                     }
                 }
                 .keyboardShortcut("w", modifiers: .command)
@@ -495,7 +501,7 @@ struct ActriumApp: App {
     }
 
     private func openNewWindow() {
-        appDelegate.createNewWindow()
+        activeAppDelegate.createNewWindow()
     }
 
     private func switchToTab(at index: Int) {

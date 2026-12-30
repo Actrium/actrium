@@ -28,6 +28,7 @@ internal static class ActrFileReferenceTests
                 Check(ActrFileReferences.AllowsExternalPreview(name));
             foreach (var name in new[] { "setup.msi", "run.exe", "doc.pdf.bat", "run.ps1", "link.lnk", "a.html", "unknown" })
                 Check(!ActrFileReferences.AllowsExternalPreview(name));
+            await VerifyTextPreviewAsync(root.FullName);
             var path = Path.Combine(root.FullName, "attachment.txt");
             const int size = 16 * 1024 * 1024;
             await using (var file = File.Create(path))
@@ -93,6 +94,52 @@ internal static class ActrFileReferenceTests
         }
     }
 
+    private static async Task VerifyTextPreviewAsync(string root)
+    {
+        var path = Path.Combine(root, "large.txt");
+        const int page = 1024 * 1024;
+        var text = new string('a', page - 2) + "\U0001F600" + new string('b', 15 * page - 2);
+        await File.WriteAllTextAsync(path, text);
+        using var files = new ActrFileReferences();
+        using var selected = files.Acquire(files.RegisterStored(path));
+        Check(selected.PageCount == 16);
+        var first = await selected.ReadTextPreviewAsync(0, default);
+        var second = await selected.ReadTextPreviewAsync(1, default);
+        Check(first == text[..(page - 2)] && second == text[(page - 2)..(2 * page - 2)]);
+        Check((await selected.ReadTextPreviewAsync(15, default))?.Length == page);
+        await RejectAsync<InvalidDataException>(() => selected.ReadTextPreviewAsync(16, default));
+        await RejectAsync<OperationCanceledException>(() => selected.ReadTextPreviewAsync(0, new CancellationToken(true)));
+        var large = Path.Combine(root, "too-large.txt");
+        using (var stream = File.Create(large)) stream.SetLength(16 * page + 1);
+        using var oversized = files.Acquire(files.Select([large]).Single().FileId);
+        Check(await oversized.ReadTextPreviewAsync(0, default) is null);
+        if (OperatingSystem.IsWindows()) VerifyReferenceEdits(root);
+    }
+
+    private static void VerifyReferenceEdits(string root)
+    {
+        var path = Path.Combine(root, "original.txt");
+        File.WriteAllText(path, "old");
+        using var files = new ActrFileReferences();
+        var id = files.Select([path]).Single().FileId;
+        using var original = files.Acquire(id);
+        Check(original.Version == id);
+        var stage = Path.Combine(root, "stage");
+        File.WriteAllText(stage, "new");
+        var updated = original.Commit(stage);
+        using var next = files.Acquire(id);
+        Check(updated.FileId == id && next.Version != id && File.ReadAllText(path) == "new");
+        Reject<IOException>(original.RequireCurrent);
+        using var stored = files.Acquire(files.RegisterStored(path));
+        using var photo = files.Acquire(files.Select([path], photos: true).Single().FileId);
+        Reject<InvalidOperationException>(() => stored.LockEditPath(out _));
+        Reject<InvalidOperationException>(() => photo.LockEditPath(out _));
+        files.Release(id);
+        File.WriteAllText(stage, "stale");
+        Reject<IOException>(() => next.Commit(stage));
+        Check(File.ReadAllText(path) == "new");
+    }
+
     private static void RejectFileSymlink(ActrFileReferences document, string target, string link)
     {
         try
@@ -127,7 +174,7 @@ internal static class ActrFileReferenceTests
         throw new InvalidOperationException($"Expected {typeof(T).Name}.");
     }
 
-    private static async Task RejectAsync<T>(Func<Task<byte[]>> action) where T : Exception
+    private static async Task RejectAsync<T>(Func<Task> action) where T : Exception
     {
         try { await action(); }
         catch (T) { return; }

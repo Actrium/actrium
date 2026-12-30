@@ -68,7 +68,6 @@ struct Current {
     subject: ActrStateRef,
     scope: [u8; 32],
     not_after_ms: u64,
-    warnings: Vec<String>,
     controlled: bool,
 }
 
@@ -249,7 +248,6 @@ impl Source {
             authority_digest,
             not_after_ms,
             controlled,
-            warnings: grant.assessment.warnings,
         })
     }
 
@@ -723,7 +721,7 @@ fn closed_report(policy: &LoadedPolicy, evidence: &SubmitActrStateEvidenceReques
     let (result, findings) = policy.evaluate(evidence, true, true);
     match result {
         AssuranceResult::Controlled => findings.is_empty(),
-        AssuranceResult::Unknown => {
+        AssuranceResult::PrecheckControlled => {
             findings.len() == 1
                 && findings[0].code == "UNCLASSIFIED_CAPABILITY"
                 && findings[0].capability_id.as_deref() == Some("gpu.cuda")
@@ -792,6 +790,7 @@ pub(super) async fn project(
     actor: &ActrId,
     identity: &Identity,
     auth: super::query::TargetAuthorization<'_>,
+    reported: Option<&ActrStateRef>,
 ) -> Result<ActrAssurance> {
     let source = server
         .runtime_assurance
@@ -800,12 +799,16 @@ pub(super) async fn project(
         .ok_or(Error::Missing)?;
     let now = now_ms();
     let current = source.read(server, context, actor, identity, now).await?;
-    let result = if current.controlled {
-        AssuranceResult::Controlled
-    } else {
-        AssuranceResult::Unknown
-    };
-    let mut findings = vec![
+    if reported.is_some_and(|subject| *subject != current.subject) {
+        return Err(Error::Changed);
+    }
+    // Only a full runtime proof can supersede a precheck. Otherwise the
+    // caller keeps the reported verdict, or has no current verdict.
+    if !current.controlled {
+        return Err(Error::Missing);
+    }
+    let result = AssuranceResult::Controlled;
+    let findings = vec![
         Finding {
             code: "CONFIDENTIAL_RUNTIME_VERIFIED".into(),
             result: result as i32,
@@ -816,19 +819,12 @@ pub(super) async fn project(
             result: result as i32,
             capability_id: Some(hex::encode(current.scope)),
         },
-    ];
-    findings.extend(current.warnings.into_iter().map(|code| Finding {
-        code,
-        result: AssuranceResult::Unknown as i32,
-        capability_id: None,
-    }));
-    if current.controlled {
-        findings.push(Finding {
+        Finding {
             code: "CONFIDENTIAL_OCI_EGRESS_CLOSED".into(),
-            result: AssuranceResult::Controlled as i32,
+            result: result as i32,
             capability_id: None,
-        });
-    }
+        },
+    ];
     let claims = AssuranceClaims {
         layout_version: LAYOUT_VERSION,
         subject: Some(current.subject.clone()),

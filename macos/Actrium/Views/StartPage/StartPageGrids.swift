@@ -54,6 +54,7 @@ private struct StartPageSiteIcon: View {
     let size: CGFloat
     let cornerRadius: CGFloat
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var icon: NSImage?
     /// Whether the fetched icon carries its own background. A transparent
     /// icon gets a light plate behind it; one with a background keeps it.
@@ -70,7 +71,7 @@ private struct StartPageSiteIcon: View {
             // it readable. An icon that brings its own background keeps it.
             if icon == nil || iconIsTransparent {
                 RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(lightPlate)
+                    .fill(StartPageColors.iconPlate(for: colorScheme))
             }
 
             if let icon {
@@ -98,13 +99,6 @@ private struct StartPageSiteIcon: View {
                 iconIsTransparent = Self.hasTransparentBackground(icon)
             }
         }
-    }
-
-    /// The light grey field behind transparent artwork, per appearance.
-    private var lightPlate: Color {
-        AppColors.usesDarkAppearance
-            ? Color(nsColor: NSColor(calibratedWhite: 0.20, alpha: 1))
-            : Color(nsColor: NSColor(calibratedWhite: 0.95, alpha: 1))
     }
 
     /// Samples the icon and reports whether a meaningful share of it is

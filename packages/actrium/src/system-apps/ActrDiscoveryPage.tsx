@@ -227,7 +227,7 @@ function useGraph(props: DiscoveryProps) {
     return review?.instances ? { ...graph.snapshot, instances: review.instances } : graph.snapshot;
   }, [graph, graphInvalidated, review?.instances]);
   const packages = useMemo(() => snapshot ? discoveredPackages(snapshot) : [], [snapshot]);
-  const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now);
+  const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now, loading || assurance.checking);
   return { state, reload, loading, error, scope, assurance, application, applicationReason,
     graphInvalidated, snapshot, packages, summary };
 }
@@ -266,7 +266,7 @@ function DiscoveryView(props: DiscoveryProps) {
         {snapshot ? (
           <Pressable accessibilityRole="button" accessibilityLabel={title + ', application details'}
             testID="inspect-app" onPress={() => inspect({ kind: 'Overview' })} style={styles.heading}>
-            <Indicator id="application-status" health={summary.health} />
+            <Indicator id="application-status" health={summary.health} checking={summary.checking} />
             <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{title}</Text>
           </Pressable>
         ) : <Text accessibilityRole="header" style={styles.title}>ACTR Discovery</Text>}

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 use actrium_core::{GuestFileError, GuestLocalStorage};
 use serde_json::{Value, json};
@@ -401,4 +401,52 @@ fn insertion_respects_bom_crlf_and_rejects_ambiguous_edits() {
         std::fs::read_to_string(path).unwrap(),
         "\u{feff}add\r\none\r\nadd\r\ntwo\r\nadd\r\n"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_destination_rejects_edits_without_publishing_new_metadata() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let meta = import_bytes(&db, b"old");
+    let path = stored_path(&db, &meta);
+    let locked = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let edit = json!({"action":"editText","fileId":meta["fileId"],"oldString":"old","newString":"updated"});
+    assert!(call(&db, "a", edit.clone()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_eq!(
+        call(&db, "a", json!({"action":"get","fileId":meta["fileId"]})).unwrap(),
+        meta
+    );
+    drop(locked);
+    assert_eq!(call(&db, "a", edit).unwrap()["size"], 7);
+    assert_eq!(std::fs::read(path).unwrap(), b"updated");
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_metadata_update_recovers_only_the_committed_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store(&dir);
+    let meta = import_bytes(&db, b"old");
+    let path = stored_path(&db, &meta);
+    let folder = path.parent().unwrap().parent().unwrap();
+    let pending = folder.join("metadata.pending");
+    let mut updated = meta.clone();
+    updated["size"] = json!(7);
+    let get = json!({"action":"get","fileId":meta["fileId"]});
+    std::fs::write(&pending, updated.to_string()).unwrap();
+    assert_eq!(call(&db, "a", get.clone()).unwrap(), meta);
+    assert!(!pending.exists());
+    std::fs::write(&pending, updated.to_string()).unwrap();
+    std::fs::write(&path, b"updated").unwrap();
+    assert_eq!(call(&db, "a", get.clone()).unwrap(), updated);
+    assert!(!pending.exists());
+    std::fs::write(&path, b"unexpected").unwrap();
+    assert!(call(&db, "a", get).is_err());
 }

@@ -501,7 +501,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       const url = tab.serviceCallUrl;
       return runActivity(() => callHttpService(url, request));
     };
-    if (requiresModule('host:fs') && Platform.OS !== 'macos') {
+    if (requiresModule('host:fs') && Platform.OS !== 'macos' && Platform.OS !== 'windows') {
       failMissingFeature('Workspace text editing is unavailable.');
       return;
     }
@@ -708,7 +708,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           const result = await accessReferencedFile('preview', fileId, 0);
           if (result == null) return;
-          const loadPage = Platform.OS === 'macos' ? (index: number) => access('preview', index) : undefined;
+          const loadPage = Platform.OS === 'macos' || Platform.OS === 'windows'
+            ? (index: number) => access('preview', index) : undefined;
           return { fileId, ...textPreview(result, loadPage), openExternal };
         });
       },

@@ -262,15 +262,15 @@ const policies = {
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-reference.write': {
-    platforms: ['macos'], grantOnly: true, audience: 'third_party', requiresGrant: 'user',
+    platforms: ['macos', 'windows'], grantOnly: true, audience: 'third_party', requiresGrant: 'user',
     requiresBroker: true, requiresSandbox: true, implemented: true,
   },
   'host:fs.edit': {
-    platforms: ['macos'], audience: 'third_party', requiresGrant: 'none',
+    platforms: ['macos', 'windows'], audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:fs.write': {
-    platforms: ['macos'], audience: 'third_party', requiresGrant: 'none',
+    platforms: ['macos', 'windows'], audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-storage.get': {

@@ -6,8 +6,10 @@ import Testing
 @MainActor
 struct RealmAssuranceTests {
     private func topology(
-        ids: [String] = ["dependency"], active: Bool = false, complete: Bool = true
+        ids: [String] = ["dependency"], active: Bool = false, complete: Bool = true, serviceActive: Bool = true
     ) -> RealmServiceBinding.DiscoveryResult {
+        var edges = serviceActive ? [["front", "service"]] : []
+        if active { edges.append([serviceActive ? "service" : "front", "worker"]) }
         let snapshot = RealmDiscoverySnapshot(
             realm: "app", frontPackage: "front", primaryPackage: "service",
             packages: ["front", "service", "worker"].map { .init(reference: $0, actrType: $0, dependencies: []) },
@@ -17,7 +19,7 @@ struct RealmAssuranceTests {
                 .init(actrType: "service", actrIds: ["service"], limitReached: !complete),
                 .init(actrType: "worker", actrIds: ids),
             ],
-            activeEdges: active ? [["front", "service"], ["service", "worker"]] : [["front", "service"]]
+            activeEdges: edges
         )
         return .init(snapshot: snapshot, validate: {})
     }
@@ -32,10 +34,11 @@ struct RealmAssuranceTests {
         """
     }
 
-    private func result(_ front: String, _ service: String, until: UInt64 = 100, ids: Set<String> = [], complete: Bool = true) throws -> RealmAssurance {
+    private func result(_ front: String, _ service: String, until: UInt64 = 100, ids: Set<String> = [], complete: Bool = true,
+                        serviceActive: Bool = true) throws -> RealmAssurance {
         try RealmAssurance(
             json: payload(front, service, until: until),
-            discovery: topology(ids: Array(ids), active: !ids.isEmpty, complete: complete)
+            discovery: topology(ids: Array(ids), active: !ids.isEmpty, complete: complete, serviceActive: serviceActive)
         )
     }
 
@@ -114,7 +117,7 @@ struct RealmAssuranceTests {
               {"actrId":"front","status":"CONTROLLED","stateDigestHex":"f","validUntilMs":300,"findings":[]},
               {"actrId":"service","status":"CONTROLLED","stateDigestHex":"s","validUntilMs":300,"findings":[]},
               {"actrId":"other","status":"\(other)","stateDigestHex":"o","validUntilMs":300,"findings":[]},
-              {"actrId":"a","status":"\(search)","stateDigestHex":"a","validUntilMs":\(expiry),"findings":[]},
+              {"actrId":"a","status":"\(search)","stateDigestHex":"a","validUntilMs":\(expiry),"findings":[{"code":"UNVERIFIED_PACKAGE_ARTIFACT","result":"PRECHECK_CONTROLLED"}]},
               {"actrId":"idle","status":"UNCONTROLLED","stateDigestHex":"i","validUntilMs":300,"findings":[]}
             ]}
             """
@@ -141,6 +144,8 @@ struct RealmAssuranceTests {
     }
 
     @Test func inactiveDependenciesDoNotAffectTheBadge() throws {
+        #expect(try result("PRECHECK_CONTROLLED", "UNCONTROLLED", serviceActive: false).state(at: 0) == .fair)
+        #expect(try result("CONTROLLED", "CONTROLLED", ids: ["dependency"], serviceActive: false).state(at: 0) == .danger)
         #expect(try result("CONTROLLED", "CONTROLLED").state(at: 0) == .trusted)
         #expect(try result("PRECHECK_CONTROLLED", "CONTROLLED").state(at: 0) == .fair)
         #expect(try result("CONTROLLED", "UNKNOWN").state(at: 0) == .unknown)
