@@ -10,6 +10,8 @@ use crate::{ActrPackageManifest, PackError, egress};
 mod archive;
 #[cfg(all(feature = "legacy-test-fixtures", not(target_arch = "wasm32")))]
 pub use archive::fixtures::image_fixture;
+#[cfg(target_os = "linux")]
+pub use archive::verity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod delta;
 
