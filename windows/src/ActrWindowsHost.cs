@@ -85,7 +85,11 @@ internal sealed class ActrWindowsHost(
                 {
                     RequireActiveGrant("host:file-export.save");
                     if (input.GetProperty("action").GetString() == "reference")
-                        RequirePreview(ActrFileReferences.ReadId(input));
+                    {
+                        var id = ActrFileReferences.ReadId(input);
+                        if (FileReferences.IsStored(id)) RequireCapability("host:file-storage.get");
+                        else RequireGrant("host:file-import.pick");
+                    }
                 }, cancellation);
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
@@ -222,9 +226,13 @@ internal sealed class ActrWindowsHost(
     private object? CachedFile(JsonElement input)
     {
         var action = ReadString(input, "action", 8);
-        RequireGrant("host:file-import.pick");
         if (action == "preview") RequireCapability("host:file-import.openPreview");
-        if (action == "release") RequireCapability("host:file-import.release");
+        else if (action == "release")
+        {
+            RequireGrant("host:file-import.pick");
+            RequireCapability("host:file-import.release");
+        }
+        else throw new InvalidDataException("Invalid cached file action.");
         return files.Cached(action, ReadString(input, "fileId", 40));
     }
 
@@ -232,7 +240,6 @@ internal sealed class ActrWindowsHost(
     {
         RequireActive();
         if (FileReferences.IsStored(id)) RequireCapability("host:file-storage.get");
-        else RequireGrant("host:file-import.pick");
     }
 
 #if ACTRIUM_CORE_BINDINGS

@@ -295,6 +295,32 @@ struct RendererFileImportLifecycleTests {
         #expect(read.data?.count == GuestFileAccessCall.chunkBytes)
     }
 
+    @Test func storedFilePreviewNeedsNoPickerGrant() async throws {
+        let tab = Tab(title: "Preview", capabilityManifestJSON: #"{"hostModules":{"file-import":{"rpc":["openPreview"]}}}"#,
+                      permissions: [GuestFileImportCall.previewCapability])
+        let delegate = AppDelegate()
+        let model = BrowserViewModel(saveBrowserSession: { _, _ in })
+        model.tabs = [tab]
+        model.currentTabId = tab.id
+        model.actriumMode = .focus(tabId: tab.id)
+        let controller = MainWindowController(viewModel: model, historyVM: delegate.historyVM, bookmarkVM: delegate.bookmarkVM)
+        delegate.registerWindowController(controller)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        let content = Data("Guest document".utf8)
+        try content.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let broker = RendererFileImport()
+        broker.previewWindow = delegate.guestPreviewWindow
+        let id = try #require(UUID(uuidString: broker.registerStored(url, tabId: tab.id, reloadKey: tab.reloadNonce)))
+        let call = GuestFileAccessCall(reloadKey: tab.reloadNonce, fileId: id, operation: .preview)
+        let reply = await access(broker, call, tabId: tab.id)
+        #expect(reply.error == nil)
+        #expect(reply.data == content)
+        broker.close(tabId: tab.id)
+        #expect(await access(broker, call, tabId: tab.id).error != nil)
+    }
+
     @Test func inactiveAndRevokedPreviewsDoNotReportAStaleFile() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
         try Data([1]).write(to: url)

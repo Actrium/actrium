@@ -190,20 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             )
         }
         RendererProcessPool.shared.filePreviewWindow = { [weak self] tabId, reloadKey in
-            guard let controller = self?.documentController(tabId: tabId, reloadKey: reloadKey),
-                  controller.viewModel.currentTabId == tabId,
-                  controller.viewModel.actriumMode == .focus(tabId: tabId),
-                  let tab = controller.viewModel.currentTab, let window = controller.window else {
-                throw RendererFileImport.PreviewFailure.inactive
-            }
-            guard RendererFileImport.declaresPreview(manifest: tab.capabilityManifestJSON, permissions: tab.permissions) else {
-                throw RendererFileImport.PreviewFailure.undeclared
-            }
-            // Preview is declaration-only. Revoking the picker grant also revokes external access to its references.
-            guard CapabilityPermissionStore.shared.hasGrant(
-                tabId: tabId, appId: tab.appId, capability: GuestFileImportCall.capability
-            ) else { throw RendererFileImport.PreviewFailure.revoked }
-            return window
+            guard let self else { throw RendererFileImport.PreviewFailure.inactive }
+            return try self.guestPreviewWindow(tabId: tabId, reloadKey: reloadKey)
         }
         RendererProcessPool.shared.fileExportWindow = { [weak self] tabId, reloadKey in
             self?.guestFileWindow(
@@ -211,6 +199,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 isDeclared: RendererFileExport.isDeclared
             )
         }
+    }
+
+    func guestPreviewWindow(tabId: UUID, reloadKey: Int) throws -> NSWindow {
+        guard let controller = documentController(tabId: tabId, reloadKey: reloadKey),
+              controller.viewModel.currentTabId == tabId,
+              controller.viewModel.actriumMode == .focus(tabId: tabId),
+              let tab = controller.viewModel.currentTab, let window = controller.window else {
+            throw RendererFileImport.PreviewFailure.inactive
+        }
+        guard RendererFileImport.declaresPreview(manifest: tab.capabilityManifestJSON, permissions: tab.permissions) else {
+            throw RendererFileImport.PreviewFailure.undeclared
+        }
+        return window
     }
 
     private func documentController(tabId: UUID, reloadKey: Int) -> MainWindowController? {

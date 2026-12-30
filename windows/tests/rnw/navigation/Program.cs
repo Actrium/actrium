@@ -46,13 +46,13 @@ internal static partial class Program
         return RunNavigationProbe(assembly, firstPage, async form =>
         {
             await VerifyWebTabSwitchAsync(form, firstPage, nextPage);
+            await SelectedFileCapabilityProbe.RunAsync(form, profile);
             if (webTabsOnly)
             {
                 await VerifyPendingReloadAsync(form);
                 await VerifyInitializationFailureAsync(form, firstPage, nextPage);
                 return;
             }
-            await SelectedFileCapabilityProbe.RunAsync(form, profile);
             await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
             Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
         }, nextPage);
