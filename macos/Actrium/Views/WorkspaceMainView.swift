@@ -829,26 +829,7 @@ struct WorkspaceMainView: View {
             mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
                 guard event.window === hostingWindow else { return event }
                 // Announcements LiquidGlassToolbar Unfocus (for native titlebar)
-                let shouldNotifyDismiss: Bool = {
-                    if useNativeToolbar {
-                        guard let window = event.window,
-                              let contentView = window.contentView else {
-                            return false
-                        }
-                        let hitPoint = contentView.superview?.convert(event.locationInWindow, from: nil)
-                            ?? event.locationInWindow
-                        if let hitView = contentView.hitTest(hitPoint),
-                           sequence(first: hitView, next: \.superview).contains(where: {
-                               $0.accessibilityIdentifier() == "compactTabStrip"
-                           }) {
-                            return false
-                        }
-                        let pointInContent = contentView.convert(event.locationInWindow, from: nil)
-                        return contentView.bounds.contains(pointInContent)
-                    } else {
-                        return true
-                    }
-                }()
+                let shouldNotifyDismiss = shouldDismissAddressBarOnClick(event)
 
                 if shouldNotifyDismiss {
                     NotificationCenter.default.post(
@@ -956,6 +937,26 @@ struct WorkspaceMainView: View {
             )
             .interactiveDismissDisabled()
         }
+    }
+
+    // Kept out of `body`: inlining this hit test exceeded the Xcode 26 Release type-checker budget.
+    private func shouldDismissAddressBarOnClick(_ event: NSEvent) -> Bool {
+        guard useNativeToolbar else { return true }
+        guard let window = event.window,
+              let contentView = window.contentView else {
+            return false
+        }
+        let hitPoint = contentView.superview?.convert(event.locationInWindow, from: nil)
+            ?? event.locationInWindow
+        var currentView = contentView.hitTest(hitPoint)
+        while let view = currentView {
+            if view.accessibilityIdentifier() == "compactTabStrip" {
+                return false
+            }
+            currentView = view.superview
+        }
+        let pointInContent = contentView.convert(event.locationInWindow, from: nil)
+        return contentView.bounds.contains(pointInContent)
     }
 
     // MARK: - Mode Switching (Unified entrance)
