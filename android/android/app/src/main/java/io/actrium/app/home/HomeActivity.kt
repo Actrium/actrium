@@ -2184,26 +2184,43 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /**
+     * Applies shared glyph size, padding, colors, and capsule background to
+     * both the address-bar badge and the page-menu security row. The glyph is
+     * sized in dp because the 14dp capsule is fixed-size artwork rather than
+     * body text.
+     */
+    private fun applySecurityCapsuleStyle(
+        badge: TextView,
+        state: TabSecurityState,
+        style: SecurityStyle,
+    ) {
+        val isFair = state == TabSecurityState.Fair
+        badge.text = style.symbol ?: "?"
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, if (isFair) 12f else 9f)
+        badge.setPadding(dp(4), if (isFair) dp(3) else 0, dp(4), 0)
+        badge.setTextColor(style.badgeText)
+        badge.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(style.badgeFill)
+        }
+    }
+
+    /**
      * Draws the resting address bar's security capsule. Editing and the start
      * page hide it; a verdict without a symbol (unknown, unavailable) leaves
      * the bar clean, like the macOS identity badge without a symbol.
      */
     private fun updateSecurityBadge() {
         val badge = binding.tvSecurityBadge
-        val style = if (isEditingAddress) null else displayedSecurityState()?.let(::securityStyle)
-        val symbol = style?.symbol
-        if (style == null || symbol == null) {
+        val state = if (isEditingAddress) null else displayedSecurityState()
+        val style = state?.let(::securityStyle)
+        if (state == null || style == null || style.symbol == null) {
             badge.visibility = View.GONE
             return
         }
-        badge.text = symbol
-        badge.setTextColor(style.badgeText)
+        applySecurityCapsuleStyle(badge, state, style)
         badge.contentDescription = style.description
-        badge.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 999f
-            setColor(style.badgeFill)
-        }
         badge.visibility = View.VISIBLE
     }
 
@@ -2828,19 +2845,11 @@ class HomeActivity : AppCompatActivity() {
             if (jump != null) setOnClickListener { jump() }
 
             addView(TextView(context).apply {
-                text = style.symbol ?: "?"
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(style.badgeText)
-                setPadding(dp(4), 0, dp(4), 0)
                 minWidth = dp(18)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 999f
-                    setColor(style.badgeFill)
-                }
+                applySecurityCapsuleStyle(this, state, style)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)))
 
             addView(TextView(context).apply {
