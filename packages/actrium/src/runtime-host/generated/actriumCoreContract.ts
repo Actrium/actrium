@@ -39,7 +39,7 @@ export const SYSTEM_APP_INFO: Record<SystemAppType, { title: string; aboutUrl: s
   globalSearch: { title: 'Search', aboutUrl: 'about:globalSearch' },
   login: { title: 'Login', aboutUrl: 'about:login' },
   debug: { title: 'Debug', aboutUrl: 'about:debug' },
-  startPage: { title: 'New Tab', aboutUrl: 'about:blank' },
+  startPage: { title: 'Start Page', aboutUrl: 'about:blank' },
   actrDiscovery: { title: 'ACTR Discovery', aboutUrl: 'about:actr-discovery' },
 };
 

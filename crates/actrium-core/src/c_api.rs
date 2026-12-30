@@ -2257,7 +2257,7 @@ mod tests {
             assert!(required > 0);
             let output = CStr::from_ptr(buffer.as_ptr()).to_str().unwrap();
             assert!(output.contains("\"activeTabIndex\":0"));
-            assert!(output.contains("\"title\":\"New Tab\""));
+            assert!(output.contains("\"title\":\"Start Page\""));
             assert!(output.contains("\"address\":\"actro://history\""));
 
             let required =
