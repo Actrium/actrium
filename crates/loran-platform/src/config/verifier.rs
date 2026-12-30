@@ -1,6 +1,6 @@
 //! Files supplying the enabled Realm Verifier policies.
 use crate::realm::{VerifierPolicyBinding, acl::InspectionPolicy};
-use actr_protocol::verifier::{CapabilityClass, LoadedPolicy, PrecheckPolicy, parse_host_manifest};
+use actr_protocol::verifier::{LoadedPolicy, PrecheckPolicy, parse_host_manifest};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -102,20 +102,10 @@ impl VerifierPolicies {
 }
 
 // Versioned alongside Loran so single-binary deployments need no extra files.
-const BUNDLED_VERSION: &str = "bundled-v2";
+const BUNDLED_VERSION: &str = "bundled-v1";
 
-fn bundled_policy(version: &str) -> Result<LoadedPolicy, String> {
-    let mut policy = PrecheckPolicy::parse(include_bytes!("../../verifier/v1/rules.json"))?;
-    // Preserve v1 for pinned Realms. Only the treatment of unavailable methods changes.
-    if version == BUNDLED_VERSION {
-        for host in &mut policy.host_catalogs {
-            for class in host.capability_classes.values_mut() {
-                if *class == CapabilityClass::UnimplementedHostCapability {
-                    *class = CapabilityClass::UnimplementedHostCapabilityPrecheck;
-                }
-            }
-        }
-    }
+fn bundled_policy() -> Result<LoadedPolicy, String> {
+    let policy = PrecheckPolicy::parse(include_bytes!("../../verifier/v1/rules.json"))?;
     let manifests = [
         include_bytes!("../../verifier/v1/keel-host.json").as_slice(),
         include_bytes!("../../verifier/v1/keel-macos-host.json"),
@@ -170,18 +160,13 @@ impl VerifierConfig {
             })
             .collect();
         // Never fall back to the bundled policy if explicit files failed to load.
-        for version in ["bundled-v1", BUNDLED_VERSION] {
-            if self.policies.contains_key(version) {
-                continue;
-            }
-            match bundled_policy(version) {
+        if !self.policies.contains_key(BUNDLED_VERSION) {
+            match bundled_policy() {
                 Ok(policy) => {
-                    versions.insert(version.into(), Arc::new(policy));
+                    versions.insert(BUNDLED_VERSION.into(), Arc::new(policy));
                 }
                 Err(error) => {
-                    crate::recording::warn!(
-                        "Verifier policy {version} could not be loaded: {error}"
-                    )
+                    crate::recording::warn!("Bundled Verifier policy could not be loaded: {error}")
                 }
             }
         }
@@ -229,7 +214,7 @@ impl VerifierRealmConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUNDLED_VERSION, bundled_policy};
+    use super::bundled_policy;
     use actr_protocol::verifier::{
         AssuranceResult, CapabilityFacts, KEEL_PROFILE, OCI_GUEST_LOG_CAPABILITY,
         RequestedCapability, SubmitActrStateEvidenceRequest, WorkloadFacts, expand_capabilities,
@@ -237,7 +222,7 @@ mod tests {
     };
 
     fn check_service_capabilities(manifest: &[u8], internal: &[&str], external: &[&str]) {
-        let policy = bundled_policy(BUNDLED_VERSION).unwrap();
+        let policy = bundled_policy().unwrap();
         let host = parse_host_manifest(manifest).unwrap();
         let evaluate = |extra: Option<&str>| {
             let evidence = SubmitActrStateEvidenceRequest {
@@ -305,7 +290,7 @@ mod tests {
 
     #[test]
     fn missing_keel_catalog_is_red_even_for_unexpanded_aliases() {
-        let policy = bundled_policy(BUNDLED_VERSION).unwrap();
+        let policy = bundled_policy().unwrap();
         for capability in ["host:tab", "host:clipboard", "host:service.call"] {
             let evidence = SubmitActrStateEvidenceRequest {
                 workload: Some(WorkloadFacts {
@@ -329,12 +314,11 @@ mod tests {
     }
 
     #[test]
-    fn windows_voice_is_a_compatibility_finding_only_in_v2() {
+    fn bundled_v1_reports_unavailable_windows_voice_methods_as_compatibility_findings() {
         let policies =
             super::VerifierConfig::default().load(std::path::Path::new("."), String::new());
-        let legacy = &policies.versions["bundled-v1"];
-        let current = &policies.versions["bundled-v2"];
-        assert_ne!(legacy.digest, current.digest);
+        assert_eq!(policies.versions.len(), 1);
+        let policy = &policies.versions["bundled-v1"];
         let host = parse_host_manifest(include_bytes!(
             "../../verifier/v1/keel-windows-reference-host.json"
         ))
@@ -356,11 +340,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(
-            legacy.evaluate(&evidence, true, true).0,
-            AssuranceResult::Uncontrolled
-        );
-        let (result, findings) = current.evaluate(&evidence, true, true);
+        let (result, findings) = policy.evaluate(&evidence, true, true);
         assert_eq!(result, AssuranceResult::PrecheckControlled);
         assert_eq!(findings.len(), 2);
         for (finding, id) in findings
@@ -375,7 +355,7 @@ mod tests {
 
     #[test]
     fn bundled_keel_front_defaults_are_no_egress() {
-        let policy = bundled_policy(BUNDLED_VERSION).unwrap();
+        let policy = bundled_policy().unwrap();
         let relaxed_defaults = [
             "host:clipboard.writeText",
             "host:local-storage.setItem",
