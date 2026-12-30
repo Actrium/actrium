@@ -139,6 +139,14 @@ struct WorkspaceMainView: View {
         return newPositions
     }
 
+    private typealias WorkspaceGridLayoutResult = (
+        positions: [CGPoint],
+        cardWidth: CGFloat,
+        cardHeight: CGFloat,
+        actriumSize: CGSize
+    )
+    private typealias WorkspaceTransform = (scale: CGFloat, offset: CGPoint)
+
     var body: some View {
         let _ = colorScheme
         // viewportSize comes from Environment (set by WorkspaceMainViewport)
@@ -148,795 +156,811 @@ struct WorkspaceMainView: View {
         }()
 
         // Safe viewport size (avoid zero/small dimensions that cause layout issues)
-        // Use a greater minimum value to avoid extreme width ratio cardHeight It's huge.
-        // When? viewportSize.width=0 I'm not sure if I'm going to be able to do this.cardAspectRatio=1/100=0.01, cardHeight=120/0.01=12000
-        // It's gonna lead to... ViewBridge It's... NSServiceViewControllerWindow Layout loop error
         let safeViewportSize = CGSize(
             width: max(viewportSize.width, 100),
             height: max(viewportSize.height, 100)
         )
 
-        // Toolbar height estimation (for grid layout calculations)
         let toolbarHeight: CGFloat = 52
-        let contentSize = safeViewportSize
-            // Titlebar removed, card ratio = Portrait ratio
-            let titleBarRatio: CGFloat = 0
-            let cardAspectRatio = safeViewportSize.width / safeViewportSize.height
-            let gridResult = gridLayout(
-                for: contentSize,
-                cardAspectRatio: cardAspectRatio,
-                cardCount: filteredTabs.count
-            )
-            let actriumSize = gridResult.actriumSize
+        let titleBarRatio: CGFloat = 0
+        let cardAspectRatio = safeViewportSize.width / safeViewportSize.height
+        let gridResult = gridLayout(
+            for: safeViewportSize,
+            cardAspectRatio: cardAspectRatio,
+            cardCount: filteredTabs.count
+        )
+        let transform = resolveWorkspaceTransform(
+            safeViewportSize: safeViewportSize,
+            titleBarRatio: titleBarRatio,
+            gridResult: gridResult
+        )
 
-            // Calculate Changes
-            // Use safeViewportSize Avoid viewportSize=0 Result scale=0.001
-            // scale=0.001 It's gonna cause... ViewBridge Window calculates extreme size
-            let transform: (scale: CGFloat, offset: CGPoint) = {
-                switch viewModel.actriumMode {
-                case .overview:
-                    return calculateOverviewTransform(
-                        actriumSize: actriumSize,
-                        viewportSize: safeViewportSize
-                    )
-                case .focus(let tabId):
-                    return calculateFocusTransform(
-                        for: tabId,
-                        gridResult: gridResult,
+        let canvas = workspaceCanvas(
+            safeViewportSize: safeViewportSize,
+            toolbarHeight: toolbarHeight,
+            titleBarRatio: titleBarRatio,
+            gridResult: gridResult,
+            transform: transform
+        )
+        let observed = attachWorkspaceLifecycle(to: canvas)
+        return attachPackageSheets(to: observed)
+    }
+
+    private func resolveWorkspaceTransform(
+        safeViewportSize: CGSize,
+        titleBarRatio: CGFloat,
+        gridResult: WorkspaceGridLayoutResult
+    ) -> WorkspaceTransform {
+        switch viewModel.actriumMode {
+        case .overview:
+            return calculateOverviewTransform(
+                actriumSize: gridResult.actriumSize,
+                viewportSize: safeViewportSize
+            )
+        case .focus(let tabId):
+            return calculateFocusTransform(
+                for: tabId,
+                gridResult: gridResult,
+                viewportSize: safeViewportSize,
+                titleBarRatio: titleBarRatio
+            )
+        }
+    }
+
+    private func workspaceCanvas(
+        safeViewportSize: CGSize,
+        toolbarHeight: CGFloat,
+        titleBarRatio: CGFloat,
+        gridResult: WorkspaceGridLayoutResult,
+        transform: WorkspaceTransform
+    ) -> some View {
+        ZStack(alignment: .topTrailing) {
+            AppColors.overviewPageBackgroundColor
+
+            tabGridLayer(
+                safeViewportSize: safeViewportSize,
+                toolbarHeight: toolbarHeight,
+                titleBarRatio: titleBarRatio,
+                gridResult: gridResult,
+                transform: transform
+            )
+
+            persistentNativeTabsLayer(safeViewportSize: safeViewportSize)
+
+            focusedWebOverlayLayer(safeViewportSize: safeViewportSize)
+
+            liveReactNativeLayer(
+                safeViewportSize: safeViewportSize,
+                gridResult: gridResult,
+                transform: transform
+            )
+
+            overviewSearchCapsuleLayer
+
+            animationOverlayLayer(
+                safeViewportSize: safeViewportSize,
+                gridResult: gridResult
+            )
+
+            actrDropOverlayLayer
+        }
+    }
+
+    private func tabGridLayer(
+        safeViewportSize: CGSize,
+        toolbarHeight: CGFloat,
+        titleBarRatio: CGFloat,
+        gridResult: WorkspaceGridLayoutResult,
+        transform: WorkspaceTransform
+    ) -> some View {
+        let actriumSize = gridResult.actriumSize
+        return TabGridView(
+            tabs: filteredTabs,
+            tabSlotPositions: filteredTabPositions,
+            positions: gridResult.positions,
+            cardWidth: gridResult.cardWidth,
+            cardHeight: gridResult.cardHeight,
+            titleBarRatio: titleBarRatio,
+            toolbarHeight: toolbarHeight,
+            currentScale: transform.scale,
+            mode: viewModel.actriumMode,
+            showNewTabButton: searchTabsText.isEmpty,
+            viewportSize: safeViewportSize,
+            bookmarkVM: bookmarkVM,
+            historyVM: historyVM,
+            onSelectTab: { tabId in
+                enterFocus(tabId: tabId)
+            },
+            onSwapPositions: { tabId1, tabId2 in
+                viewModel.swapSlotPositions(tabId1: tabId1, tabId2: tabId2)
+            },
+            onNewTab: {
+                viewModel.addNewTab()
+            },
+            onCloseTab: { tabId in
+                withAnimation {
+                    viewModel.closeTab(id: tabId)
+                }
+            },
+            onNavigate: { tabId, url in
+                viewModel.currentTabId = tabId
+                viewModel.navigateCurrentTab(to: url.absoluteString)
+                enterFocus(tabId: tabId)
+            },
+            draggingTabId: $draggingTabId,
+            dropTargetTabId: $dropTargetTabId
+        )
+        .frame(width: actriumSize.width, height: actriumSize.height)
+        .scaleEffect(max(transform.scale, 0.001), anchor: .topLeading)
+        .offset(x: transform.offset.x, y: transform.offset.y)
+        .animation(nil, value: viewModel.actriumMode)
+        .contentShape(Rectangle())
+    }
+
+    private func persistentNativeTabsLayer(safeViewportSize: CGSize) -> some View {
+        // Keep every native tab mounted; switching changes visibility
+        // and hit testing without discarding the tab's SwiftUI state.
+        ZStack(alignment: .topLeading) {
+            ForEach(viewModel.tabs) { tab in
+                if case .native(let nativeType) = tab.contentType {
+                    PersistentNativeTabLayer(
+                        tab: tab,
+                        nativeType: nativeType,
+                        isFocused: viewModel.actriumMode == .focus(tabId: tab.id),
                         viewportSize: safeViewportSize,
-                        titleBarRatio: titleBarRatio
+                        viewModel: viewModel,
+                        bookmarkVM: bookmarkVM,
+                        historyVM: historyVM,
+                        onNavigate: { url in
+                            guard viewModel.currentTabId == tab.id else { return }
+                            viewModel.navigateCurrentTab(to: url.absoluteString)
+                        }
                     )
+                    .transition(.identity)
                 }
-            }()
-
-            ZStack(alignment: .topTrailing) {
-                // Safari Style: Deep Grey Content Regional Background (not extended to toolbar)
-                // Overview canvas: a touch lighter than the chrome plate so the
-                // white cards and search capsule read raised above it.
-                AppColors.overviewPageBackgroundColor
-
-                // Actrium View - Include All Tab Card
-                // ViewBridge Always. Actrium Inside, smooth animation through snapshots
-                TabGridView(
-                    tabs: filteredTabs,
-                    tabSlotPositions: filteredTabPositions,
-                    positions: gridResult.positions,
-                    cardWidth: gridResult.cardWidth,
-                    cardHeight: gridResult.cardHeight,
-                    titleBarRatio: titleBarRatio,
-                    toolbarHeight: toolbarHeight,
-                    currentScale: transform.scale,
-                    mode: viewModel.actriumMode,
-                    showNewTabButton: searchTabsText.isEmpty,
-                    viewportSize: safeViewportSize,
-                    bookmarkVM: bookmarkVM,
-                    historyVM: historyVM,
-                    // ━━━━ Mode Switching Trigger #3: Card Click ━━━━
-                    onSelectTab: { tabId in
-                        enterFocus(tabId: tabId)
-                    },
-                    onSwapPositions: { tabId1, tabId2 in
-                        viewModel.swapSlotPositions(tabId1: tabId1, tabId2: tabId2)
-                    },
-                    onNewTab: {
-                        viewModel.addNewTab()
-                    },
-                    onCloseTab: { tabId in
-                        withAnimation {
-                            viewModel.closeTab(id: tabId)
-                        }
-                    },
-                    onNavigate: { tabId, url in
-                        // Navigate the tab to the URL from Start Page
-                        viewModel.currentTabId = tabId
-                        viewModel.navigateCurrentTab(to: url.absoluteString)
-                        enterFocus(tabId: tabId)
-                    },
-                    draggingTabId: $draggingTabId,
-                    dropTargetTabId: $dropTargetTabId
-                )
-                .frame(width: actriumSize.width, height: actriumSize.height)
-                // Prevention scale Yes 0 It leads to a strange matrix.
-                .scaleEffect(max(transform.scale, 0.001), anchor: .topLeading)
-                .offset(x: transform.offset.x, y: transform.offset.y)
-                // 🔑 Disable SwiftUI Default Animation, by ModeTransitionController Manual Control
-                .animation(nil, value: viewModel.actriumMode)
-                .contentShape(Rectangle())
-                // The address bar exit focus has been wired by global mouse events (mouseEventMonitor)
-
-                // Keep every native tab mounted; switching changes visibility
-                // and hit testing without discarding the tab's SwiftUI state.
-                ZStack(alignment: .topLeading) {
-                    ForEach(viewModel.tabs) { tab in
-                        if case .native(let nativeType) = tab.contentType {
-                            PersistentNativeTabLayer(
-                                tab: tab,
-                                nativeType: nativeType,
-                                isFocused: viewModel.actriumMode == .focus(tabId: tab.id),
-                                viewportSize: safeViewportSize,
-                                viewModel: viewModel,
-                                bookmarkVM: bookmarkVM,
-                                historyVM: historyVM,
-                                onNavigate: { url in
-                                    guard viewModel.currentTabId == tab.id else { return }
-                                    viewModel.navigateCurrentTab(to: url.absoluteString)
-                                }
-                            )
-                            .transition(.identity)
-                        }
-                    }
-                }
-                .frame(width: safeViewportSize.width, height: safeViewportSize.height)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                // Focus Under Mode Web Content Layer (By)actrium Changed)
-                // scaleEffect Yeah. NSViewRepresentable It's not working, so... Web Content needs independent rendering
-                if case .focus(let focusedTabId) = viewModel.actriumMode,
-                   let focusedTab = viewModel.tabs.first(where: { $0.id == focusedTabId }),
-                   case .web(let url) = focusedTab.contentType {
-                    ZStack(alignment: .top) {
-                        FocusedWebOverlay(
-                            tab: focusedTab,
-                            url: url,
-                            viewportSize: safeViewportSize,
-                            onNavigationFinished: { title, newURL in
-                                // Update tab title and record history
-                                if let title = title, !title.isEmpty {
-                                    viewModel.updateTabTitle(for: focusedTabId, title: title)
-                                }
-                                if let newURL = newURL {
-                                    viewModel.updateTabURL(for: focusedTabId, url: newURL)
-                                    // Record to history
-                                    if let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
-                                        historyVM.recordVisit(tab: tab)
-                                    }
-                                }
-                                viewModel.refreshTabSecurityState(for: focusedTabId)
-                                // Update snapshot for Overview mode (delayed to allow rendering)
-                                Task {
-                                    try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s delay
-                                    await WebViewHolderManager.shared.takeSnapshot(for: focusedTabId)
-                                }
-                            },
-                            onURLChanged: { newURL in
-                                // Update tab URL when page uses History.pushState/replaceState
-                                if let newURL = newURL {
-                                    NSLog("🔗 WorkspaceMainView: Updating tab \(focusedTabId) URL to: \(newURL.absoluteString)")
-                                    viewModel.updateTabURL(for: focusedTabId, url: newURL)
-                                    // Same-document changes keep the committed
-                                    // document, so its verdict still applies;
-                                    // provisional destinations the observer
-                                    // also reports stay grey until their
-                                    // navigation finishes — the refresh tells
-                                    // the two apart via the holder's
-                                    // committedURL.
-                                    viewModel.refreshTabSecurityState(for: focusedTabId)
-
-                                    // The page content changed (SPA navigation).
-                                    // Refresh the latest snapshot so the next
-                                    // mode transition animates current content.
-                                    Task { @MainActor in
-                                        try? await Task.sleep(nanoseconds: 300_000_000) // 0.3s debounce
-                                        await WebViewHolderManager.shared.takeSnapshot(for: focusedTabId)
-                                    }
-                                }
-                            },
-                            onUserInitiatedMainFrameNavigation: {
-                                viewModel.webTabDidActivateLink(focusedTabId)
-                            },
-                            onLoadingStateChanged: { loading in
-                                isWebLoading = loading
-                                viewModel.isCurrentTabLoading = loading
-                                // Safe on start, finish, and failure alike:
-                                // the refresh reads WebKit's mixed-content
-                                // verdict only when the tab's address matches
-                                // the committed document, so a provisional
-                                // destination or a failed navigation keeps
-                                // https grey until the navigation that owns
-                                // the address finishes.
-                                viewModel.refreshTabSecurityState(for: focusedTabId)
-                            },
-                            onOpenNewWindow: { newURL in
-                                // Open target="_blank" links in a new tab (don't focus address bar)
-                                let newTab = viewModel.addNewTab(focusAddressBar: false)
-                                viewModel.navigateCurrentTab(to: newURL.absoluteString)
-                                // Enter focus mode for the new tab
-                                enterFocus(tabId: newTab.id)
-                            },
-                            onThemeColorChanged: { color in
-                                viewModel.updateTabBackgroundColor(for: focusedTabId, color: color)
-                            },
-                            onProgressChanged: { progress in
-                                viewModel.loadingProgress = progress
-                            },
-                            onContentFocused: {
-                                NotificationCenter.default.post(
-                                    name: .ensureActiveTabVisibleRequested,
-                                    object: viewModel
-                                )
-                            }
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                        // Safari-style loading progress bar
-                        if viewModel.isCurrentTabLoading {
-                            GeometryReader { geo in
-                                let barWidth = geo.size.width * viewModel.loadingProgress
-                                // The leading tip of the filled bar fades out
-                                // over roughly 20pt, so the head reads as a
-                                // moving highlight instead of a hard edge.
-                                let fadeFraction = barWidth > 0
-                                    ? min(0.5, 20 / barWidth)
-                                    : 0
-                                Rectangle()
-                                    .fill(
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: Color.accentColor, location: 0),
-                                                .init(
-                                                    color: Color.accentColor,
-                                                    location: 1 - fadeFraction
-                                                ),
-                                                .init(
-                                                    color: Color.accentColor.opacity(0),
-                                                    location: 1
-                                                ),
-                                            ],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: barWidth, height: 2)
-                                    .animation(.linear(duration: 0.2), value: viewModel.loadingProgress)
-                            }
-                            .frame(height: 2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.opacity)
-                        }
-
-                        SavePasswordBannerView()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                            .padding(12)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-
-                // 🔑 Live Layer: Unified ViewBridge Content Layer (By)actrium Changed)
-                // Always replicating, whatever. Focus/Overview Mode, avoid disconnection when mode switching
-                // Note:Live The floor. actrium External, needs to be actrium Coordinate to Port of Vision
-                // 🔑 Use Fixed frame It's... ZStack Limit the coordinates, or Father ZStack It's... actriumSize It's gonna cause... .position() Error
-                ZStack(alignment: .topLeading) {
-                    ForEach(viewModel.tabs.filter { tab in
-                        if case .reactNative = tab.contentType { return true }
-                        return false
-                    }) { tab in
-                        if case .reactNative(let fingerprint) = tab.contentType {
-                            let isFocused = {
-                                if case .focus(let focusedId) = viewModel.actriumMode {
-                                    return focusedId == tab.id
-                                }
-                                return false
-                            }()
-
-                            let isOverviewMode = {
-                                if case .overview = viewModel.actriumMode {
-                                    return true
-                                }
-                                return false
-                            }()
-
-                            // Calculating Cards in actrium Position and dimensions in the coordinates system
-                            let slotPosition = filteredTabPositions[tab.id] ?? 0
-                            let actriumCardTopLeft = slotPosition < gridResult.positions.count
-                                ? gridResult.positions[slotPosition]
-                                : .zero
-                            let actriumCardSize = CGSize(
-                                width: gridResult.cardWidth,
-                                height: gridResult.cardHeight
-                            )
-
-                            // 🔑 Will actrium Coordinate to Port of Vision
-                            // Live The floor. actrium External. It needs manual application. actrium transform
-                            let viewportCardPosition = CGPoint(
-                                x: actriumCardTopLeft.x * transform.scale + transform.offset.x,
-                                y: actriumCardTopLeft.y * transform.scale + transform.offset.y
-                            )
-                            let viewportCardSize = CGSize(
-                                width: actriumCardSize.width * transform.scale,
-                                height: actriumCardSize.height * transform.scale
-                            )
-
-                            UnifiedReactNativeLayer(
-                                tab: tab,
-                                fingerprint: fingerprint,
-                                viewportSize: safeViewportSize,
-                                cardSize: viewportCardSize,
-                                cardPosition: viewportCardPosition,
-                                isFocused: isFocused,
-                                isOverviewMode: isOverviewMode,
-                                isTransitioning: modeTransitionController.phase.isTransitioning,
-                                isDragSource: draggingTabId == tab.id,
-                                isDropTarget: dropTargetTabId == tab.id,
-                                coordinator: viewBridgeCoordinatorManager.coordinator(for: tab.id),
-                                libraryData: LibraryTabData.configuration(
-                                    for: tab.systemTabType,
-                                    history: historyVM.allItems,
-                                    bookmarks: bookmarkVM.bookmarks,
-                                    historyPage: tab.historyPageIndex
-                                )
-                            )
-                        }
-                    }
-                }
-                .frame(width: safeViewportSize.width, height: safeViewportSize.height)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipped()
-
-                // Search Tabs Search Box - Only Overview Mode Display
-                // Put it on. AnimationLayer Before, let the animation cover it.
-                if case .overview = viewModel.actriumMode {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundColor(.secondary)
-                            .font(.system(size: 14))
-
-                        TextField("Search Tabs", text: $searchTabsText)
-                            .textFieldStyle(.plain)
-                            .frame(width: 150)
-                            .focused($isSearchTabsFocused)
-                            .onAppear {
-                                if shouldAutoFocusSearchTabs {
-                                    shouldAutoFocusSearchTabs = false
-                                    isSearchTabsFocused = true
-                                }
-                            }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(AppColors.overviewSearchCapsuleBackgroundColor)
-                    .clipShape(Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(Color.blue.opacity(0.75), lineWidth: 3)
-                            .opacity(isSearchTabsFocused ? 1 : 0)
-                            .animation(.easeOut(duration: 0.12), value: isSearchTabsFocused)
-                    }
-                    .padding(.top, 10)
-                    .padding(.trailing, 10)
-                }
-
-                // 🔑 Animation Layer:VirtualGrid Programme
-                // And the truth. Grid The layout is completely consistent with the virtual grid, using Tab Thumbnail
-                // Overwrite reality during animation Grid and Search Tabs, hide after finished
-                // Note: Actual change by ModeTransitionController Pass. CVDisplayLink Driver
-                // Note:actriumSize I have to. TabGridView It's... frame Unanimously (in millions of dollars)gridResult.actriumSize)
-                AnimationLayerRepresentable(
-                    controller: modeTransitionController,
-                    actriumSize: actriumSize,  // Use gridResult.actriumSizewith TabGridView Unanimously.
-                    cardSize: CGSize(width: gridResult.cardWidth, height: gridResult.cardHeight),
-                    cards: buildVirtualGridCards(
-                        tabs: filteredTabs,
-                        positions: gridResult.positions,
-                        tabSlotPositions: filteredTabPositions,
-                        cardWidth: gridResult.cardWidth,
-                        cardHeight: gridResult.cardHeight
-                    ),
-                    isVisible: modeTransitionController.phase.isTransitioning
-                )
-                .frame(width: safeViewportSize.width, height: safeViewportSize.height)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .allowsHitTesting(false)
-                // 🔑 Ensure that the animation layer is above all other content (including Live Layer NSView)
-                .zIndex(1000)
-
-                // Glass View Cover processing drag (transparent layer,hitTest Back nil ♪ Let the click through ♪
-                GlassViewOnlyRepresentable(
-                    onDropACTR: { url in
-                        Task { @MainActor in
-                            if case .overview = viewModel.actriumMode {
-                                searchTabsText = ""
-                            }
-
-                            // Check if it's a directory or .actr file
-                            var isDirectory: ObjCBool = false
-                            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-                                if isDirectory.boolValue {
-                                    viewModel.loadFromDevDirectory(url)
-                                } else {
-                                    viewModel.importACTRPackage(from: url)
-                                }
-                            }
-
-                            // ━━━━ Mode Switching Trigger #5: Import ACTR ━━━━
-                            if let newTabId = viewModel.currentTabId {
-                                enterFocus(tabId: newTabId)
-                            }
-                        }
-                    }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .toolbar {
-                // Use original NSToolbar Hide SwiftUI toolbar Contents
-                if !useNativeToolbar {
-                    // Left: Navigation button
-                    ToolbarItemGroup(placement: .navigation) {
-                    Button(action: { viewModel.goBack() }) {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(!viewModel.canGoBack)
-                    .help("Back")
-
-                    Button(action: { viewModel.goForward() }) {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(!viewModel.canGoForward)
-                    .help("Forward!")
-                }
-
-                // Middle: Address Bar ()50% viewportSize width, but limit maximum width to keep it medium)
-                ToolbarItem(placement: .principal) {
-                    // Left-button group around 100px, needs to be reserved space to stay in the center
-                    // Maximum width to centreable = viewportSize.width - 2 * The width of the larger side button
-                    let sideButtonsWidth: CGFloat = 140
-                    let maxCenterableWidth = max(200, viewportSize.width - 2 * sideButtonsWidth)
-                    // Minimum width 200Make sure the address bar is always visible
-                    let addressBarWidth = max(200, min(viewportSize.width * 0.5, maxCenterableWidth))
-
-                    if case .overview = viewModel.actriumMode {
-                        Color.clear
-                            .frame(width: addressBarWidth, height: 28)
-                    } else {
-                        let leftIconState: AddressBarLeftIconState = {
-                            // URI-carried invites join without a sheet, so the
-                            // address bar carries the only visible progress
-                            // while discovery + redemption run.
-                            if viewModel.inviteRedemptionInFlight { return .loading }
-                            guard let tab = viewModel.currentTab else { return .none }
-                            switch tab.contentType {
-                            case .reactNative: return .menu
-                            case .web: return isWebLoading ? .loading : .none
-                            case .native, .empty: return .none
-                            }
-                        }()
-
-                        let currentURLString = viewModel.currentTab?.url?.absoluteString ?? ""
-
-                        let displayTitle: String = {
-                            guard let tab = viewModel.currentTab else { return "New Tab" }
-                            if case .web = tab.contentType, let host = tab.url?.host {
-                                return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-                            }
-                            return tab.title
-                        }()
-
-                        AddressBarContainer(
-                            titleText: .constant(displayTitle),
-                            urlText: currentURLString,
-                            inputText: $addressInputText,
-                            isEditing: $isAddressBarEditing,
-                            isFirstResponder: $isAddressBarFirstResponder,
-                            isBookmarked: viewModel.currentTab.map { bookmarkVM.isBookmarked(tab: $0) } ?? false,
-                            leftIconState: leftIconState,
-                            toggleLeftPanel: {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    viewModel.toggleLeftPanelForCurrentTab()
-                                }
-                                // Send visibility change to XPC service
-                                let tabId: UUID? = {
-                                    if case .focus(let focusTabId) = viewModel.actriumMode {
-                                        return focusTabId
-                                    }
-                                    return viewModel.currentTabId
-                                }()
-                                if let tabId = tabId {
-                                    let newVisible = viewModel.isLeftPanelVisible(for: tabId)
-                                    let coordinator = viewBridgeCoordinatorManager.coordinator(for: tabId)
-                                    coordinator.sendLeftPanelVisibilityChanged(newVisible)
-                                }
-                            },
-                            showingBookmarkPopover: $showingBookmarkSheet,
-                            shouldAutoFocus: $viewModel.shouldAutoFocusAddressBar,
-                            refreshAction: { viewModel.reloadCurrentTab() },
-                            onNavigate: { input in
-                                viewModel.navigateCurrentTab(to: input, fromAddressBar: true)
-                                isAddressBarFirstResponder = false
-                            },
-                            bookmarkPopoverContent: {
-                                if let tab = viewModel.currentTab {
-                                    let existingBookmark = bookmarkVM.getBookmark(for: tab)
-                                    BookmarkEditSheet(
-                                        viewModel: bookmarkVM,
-                                        tab: existingBookmark == nil ? tab : nil,
-                                        existingBookmark: existingBookmark
-                                    )
-                                }
-                            }
-                        )
-                        .frame(width: addressBarWidth)
-                    }
-                }
-
-                // Right: Operation button
-                ToolbarItemGroup(placement: .primaryAction) {
-                    DownloadToolbarButton()
-
-                    if case .focus = viewModel.actriumMode,
-                       let currentTab = viewModel.currentTab,
-                       currentTab.url != nil {
-                        ShareToolbarButton(url: currentTab.url)
-                        QRCodeToolbarButton(url: currentTab.url)
-                    }
-
-                    Button(action: {
-                        _ = viewModel.addNewTab()
-                    }) {
-                        Image(systemName: "plus")
-                    }
-                    .help("New Tab")
-
-                    Button(action: toggleFocusOverview) {
-                        Image(systemName: "square.on.square")
-                    }
-                    .help("Tab Overview (⌘⇧\\)")
-                }
-                }  // end if !useNativeToolbar
-            }
-        // 🔑 Treatment of raw toolbar button to switch the mode request (through ModeTransitionController)
-        // Scoped by sender view model: every window subscribes to this
-        // notification, so an unscoped post would toggle all windows at once.
-        .onReceive(NotificationCenter.default.publisher(for: .toggleFocusOverviewRequested)) { notification in
-            guard let source = notification.object as? BrowserViewModel,
-                  source === viewModel else { return }
-            toggleFocusOverview()
         }
-        .onChange(of: viewModel.actriumMode) { oldValue, newValue in
-            // From Focus Switch to Overview , first screen the current page
-            if case .focus(let focusedTabId) = oldValue, case .overview = newValue {
-                if let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
-                    switch tab.contentType {
-                    case .web:
-                        // Web tab: Stepshot
-                        Task {
-                            await WebViewHolderManager.shared.takeSnapshot(for: focusedTabId)
+        .frame(width: safeViewportSize.width, height: safeViewportSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func focusedWebOverlayLayer(safeViewportSize: CGSize) -> some View {
+        if case .focus(let focusedTabId) = viewModel.actriumMode,
+           let focusedTab = viewModel.tabs.first(where: { $0.id == focusedTabId }),
+           case .web(let url) = focusedTab.contentType {
+            ZStack(alignment: .top) {
+                focusedWebContent(
+                    focusedTab: focusedTab,
+                    focusedTabId: focusedTabId,
+                    url: url,
+                    safeViewportSize: safeViewportSize
+                )
+
+                if viewModel.isCurrentTabLoading {
+                    webLoadingProgressBar
+                }
+
+                SavePasswordBannerView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func focusedWebContent(
+        focusedTab: Tab,
+        focusedTabId: UUID,
+        url: URL,
+        safeViewportSize: CGSize
+    ) -> some View {
+        FocusedWebOverlay(
+            tab: focusedTab,
+            url: url,
+            viewportSize: safeViewportSize,
+            onNavigationFinished: { title, newURL in
+                handleWebNavigationFinished(tabId: focusedTabId, title: title, newURL: newURL)
+            },
+            onURLChanged: { newURL in
+                handleWebURLChanged(tabId: focusedTabId, newURL: newURL)
+            },
+            onUserInitiatedMainFrameNavigation: {
+                viewModel.webTabDidActivateLink(focusedTabId)
+            },
+            onLoadingStateChanged: { loading in
+                isWebLoading = loading
+                viewModel.isCurrentTabLoading = loading
+                viewModel.refreshTabSecurityState(for: focusedTabId)
+            },
+            onOpenNewWindow: { newURL in
+                let newTab = viewModel.addNewTab(focusAddressBar: false)
+                viewModel.navigateCurrentTab(to: newURL.absoluteString)
+                enterFocus(tabId: newTab.id)
+            },
+            onThemeColorChanged: { color in
+                viewModel.updateTabBackgroundColor(for: focusedTabId, color: color)
+            },
+            onProgressChanged: { progress in
+                viewModel.loadingProgress = progress
+            },
+            onContentFocused: {
+                NotificationCenter.default.post(
+                    name: .ensureActiveTabVisibleRequested,
+                    object: viewModel
+                )
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func handleWebNavigationFinished(tabId: UUID, title: String?, newURL: URL?) {
+        if let title = title, !title.isEmpty {
+            viewModel.updateTabTitle(for: tabId, title: title)
+        }
+        if let newURL = newURL {
+            viewModel.updateTabURL(for: tabId, url: newURL)
+            if let tab = viewModel.tabs.first(where: { $0.id == tabId }) {
+                historyVM.recordVisit(tab: tab)
+            }
+        }
+        viewModel.refreshTabSecurityState(for: tabId)
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await WebViewHolderManager.shared.takeSnapshot(for: tabId)
+        }
+    }
+
+    private func handleWebURLChanged(tabId: UUID, newURL: URL?) {
+        guard let newURL else { return }
+        NSLog("🔗 WorkspaceMainView: Updating tab \(tabId) URL to: \(newURL.absoluteString)")
+        viewModel.updateTabURL(for: tabId, url: newURL)
+        viewModel.refreshTabSecurityState(for: tabId)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            await WebViewHolderManager.shared.takeSnapshot(for: tabId)
+        }
+    }
+
+    private var webLoadingProgressBar: some View {
+        GeometryReader { geo in
+            let barWidth = geo.size.width * viewModel.loadingProgress
+            let fadeFraction = barWidth > 0
+                ? min(0.5, 20 / barWidth)
+                : 0
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.accentColor, location: 0),
+                            .init(
+                                color: Color.accentColor,
+                                location: 1 - fadeFraction
+                            ),
+                            .init(
+                                color: Color.accentColor.opacity(0),
+                                location: 1
+                            ),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: barWidth, height: 2)
+                .animation(.linear(duration: 0.2), value: viewModel.loadingProgress)
+        }
+        .frame(height: 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
+    }
+
+    private func liveReactNativeLayer(
+        safeViewportSize: CGSize,
+        gridResult: WorkspaceGridLayoutResult,
+        transform: WorkspaceTransform
+    ) -> some View {
+        let reactNativeTabs = viewModel.tabs.filter { tab in
+            if case .reactNative = tab.contentType { return true }
+            return false
+        }
+        return ZStack(alignment: .topLeading) {
+            ForEach(reactNativeTabs) { tab in
+                reactNativeTabItem(
+                    tab: tab,
+                    safeViewportSize: safeViewportSize,
+                    gridResult: gridResult,
+                    transform: transform
+                )
+            }
+        }
+        .frame(width: safeViewportSize.width, height: safeViewportSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func reactNativeTabItem(
+        tab: Tab,
+        safeViewportSize: CGSize,
+        gridResult: WorkspaceGridLayoutResult,
+        transform: WorkspaceTransform
+    ) -> some View {
+        if case .reactNative(let fingerprint) = tab.contentType {
+            let isFocused = viewModel.actriumMode == .focus(tabId: tab.id)
+            let isOverviewMode = viewModel.actriumMode == .overview
+            let slotPosition = filteredTabPositions[tab.id] ?? 0
+            let actriumCardTopLeft = slotPosition < gridResult.positions.count
+                ? gridResult.positions[slotPosition]
+                : .zero
+            let viewportCardPosition = CGPoint(
+                x: actriumCardTopLeft.x * transform.scale + transform.offset.x,
+                y: actriumCardTopLeft.y * transform.scale + transform.offset.y
+            )
+            let viewportCardSize = CGSize(
+                width: gridResult.cardWidth * transform.scale,
+                height: gridResult.cardHeight * transform.scale
+            )
+
+            UnifiedReactNativeLayer(
+                tab: tab,
+                fingerprint: fingerprint,
+                viewportSize: safeViewportSize,
+                cardSize: viewportCardSize,
+                cardPosition: viewportCardPosition,
+                isFocused: isFocused,
+                isOverviewMode: isOverviewMode,
+                isTransitioning: modeTransitionController.phase.isTransitioning,
+                isDragSource: draggingTabId == tab.id,
+                isDropTarget: dropTargetTabId == tab.id,
+                coordinator: viewBridgeCoordinatorManager.coordinator(for: tab.id),
+                libraryData: LibraryTabData.configuration(
+                    for: tab.systemTabType,
+                    history: historyVM.allItems,
+                    bookmarks: bookmarkVM.bookmarks,
+                    historyPage: tab.historyPageIndex
+                )
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var overviewSearchCapsuleLayer: some View {
+        if case .overview = viewModel.actriumMode {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(.secondary)
+                    .font(.system(size: 14))
+
+                TextField("Search Tabs", text: $searchTabsText)
+                    .textFieldStyle(.plain)
+                    .frame(width: 150)
+                    .focused($isSearchTabsFocused)
+                    .onAppear {
+                        if shouldAutoFocusSearchTabs {
+                            shouldAutoFocusSearchTabs = false
+                            isSearchTabsFocused = true
                         }
-                    case .reactNative:
-                        // ViewBridge tab: Synchronize screenshots
-                        ViewBridgeHostViewManager.shared.takeSnapshot(for: focusedTabId)
-                    case .native, .empty:
-                        // Native SwiftUI and empty tabs don't need snapshots
-                        break
                     }
-                }
             }
-
-            // Enter Focus Mode: only schedule a capture for a native/empty Tab
-            // (e.g. a New Tab Start Page) when it has no cached snapshot yet.
-            // Switching between tabs that already have a snapshot must not
-            // touch the main thread, otherwise every switch pays for a full
-            // window re-render. The deferred capture is coalesced, so rapid
-            // switching captures only the tab the user settles on.
-            if case .focus(let focusedTabId) = newValue,
-               let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
-                switch tab.contentType {
-                case .native, .empty:
-                    scheduleNativeSnapshotCapture(for: focusedTabId)
-                case .web, .reactNative:
-                    break
-                }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(AppColors.overviewSearchCapsuleBackgroundColor)
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.blue.opacity(0.75), lineWidth: 3)
+                    .opacity(isSearchTabsFocused ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: isSearchTabsFocused)
             }
+            .padding(.top, 10)
+            .padding(.trailing, 10)
+        }
+    }
 
-            // Enter Overview The tags need automatic focus search boxes when mode is ticked
-            if case .overview = newValue {
-                shouldAutoFocusSearchTabs = true
-            } else {
-                // Leave Overview Empty search text while mode
+    private func animationOverlayLayer(
+        safeViewportSize: CGSize,
+        gridResult: WorkspaceGridLayoutResult
+    ) -> some View {
+        AnimationLayerRepresentable(
+            controller: modeTransitionController,
+            actriumSize: gridResult.actriumSize,
+            cardSize: CGSize(width: gridResult.cardWidth, height: gridResult.cardHeight),
+            cards: buildVirtualGridCards(
+                tabs: filteredTabs,
+                positions: gridResult.positions,
+                tabSlotPositions: filteredTabPositions,
+                cardWidth: gridResult.cardWidth,
+                cardHeight: gridResult.cardHeight
+            ),
+            isVisible: modeTransitionController.phase.isTransitioning
+        )
+        .frame(width: safeViewportSize.width, height: safeViewportSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .zIndex(1000)
+    }
+
+    private var actrDropOverlayLayer: some View {
+        GlassViewOnlyRepresentable(
+            onDropACTR: { url in
+                handleDropACTR(url)
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func handleDropACTR(_ url: URL) {
+        Task { @MainActor in
+            if case .overview = viewModel.actriumMode {
                 searchTabsText = ""
-                isSearchTabsFocused = false
-            }
-            // Note: isOverviewMode By ViewBridgeCoordinatorManager Subscriptions actriumMode AutoSync
-        }
-        // Bind snapshot captures to the window that hosts this workspace.
-        .background {
-            WorkspaceWindowReader { hostingWindow = $0 }
-                .allowsHitTesting(false)
-        }
-        // A native Start Page card renders its cached snapshot, which would
-        // otherwise keep showing favorites or recently visited sites the user
-        // just removed. Drop those snapshots when the library data changes so
-        // the card falls back to the live Start Page; the next focus pass
-        // re-captures it.
-        .onReceive(historyVM.$recentItems.dropFirst()) { _ in
-            invalidateNativeTabSnapshots()
-        }
-        .onReceive(bookmarkVM.$bookmarks.dropFirst()) { _ in
-            invalidateNativeTabSnapshots()
-        }
-        .onChange(of: colorScheme) { _, _ in
-            invalidateNativeTabSnapshots()
-        }
-        // shouldAutoFocusAddressBar Move processing to AddressBarContainer It's... onAppear Medium
-        // This will only be triggered when the address bar is actually rendered, without delay.
-        .onAppear {
-            // Setup native titlebar toggle callback
-            // 🔑 Send Notification By view Deal with it, make sure it's passed. ModeTransitionController Transition
-            TitlebarManager.shared.onToggleFocusOverview = {
-                NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
             }
 
-            // 🔑 Tie XPCBridgeService Present. ViewModel(Concentration management)
-            // XPCBridgeService Subscriptions actriumMode Change, AutoSync isOverviewMode
-            XPCBridgeService.shared.bindToViewModel(viewModel)
-            // And keep it together. ViewBridgeCoordinatorManager binding (reward compatibility, gradual migration)
-            ViewBridgeCoordinatorManager.shared.bindToViewModel(viewModel)
-
-            // ━━━━ Mode Switching Trigger #1: Keyboard Shortcuts ━━━━
-            // Cmd+Shift+\ (keyCode 42) → Organisation → toggleFocusOverview()
-            // 🔑 Important: Not directly callable toggleFocusOverview(), because closure The catch is the old one. View Status
-            // It's necessary to notify him. .onReceive Yes. SwiftUI Call in update cycle to ensure use of the latest available viewportSize
-            // See MARK: - Mode Switching (Unified entrance)
-            keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                // Local monitors see key events for every window; only the
-                // window that owns the event may handle the mode toggle.
-                guard event.window === hostingWindow else { return event }
-                // The menu can stay disabled until first opened. Handling Command-D here
-                // bypasses menu validation, so the shared action checks eligibility.
-                if hostingWindow != nil,
-                   viewModel.handleBookmarkShortcut(event, in: bookmarkVM) { return nil }
-                let cmdShift: NSEvent.ModifierFlags = [.command, .shift]
-                if event.keyCode == 42 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(cmdShift) {
-                    // Send a notification, use the same code path as the original toolbar button
-                    NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
-                    return nil
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+                if isDirectory.boolValue {
+                    viewModel.loadFromDevDirectory(url)
+                } else {
+                    viewModel.importACTRPackage(from: url)
                 }
-
-                // Cmd+F → Toggle find bar (only in Focus mode with web tab)
-                if event.keyCode == 3 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command) {
-                    if case .focus(let tabId) = viewModel.actriumMode,
-                       let tab = viewModel.tabs.first(where: { $0.id == tabId }),
-                       case .web = tab.contentType {
-                        showFindBar.toggle()
-                        if showFindBar {
-                            isFindBarFocused = true
-                        } else {
-                            findText = ""
-                            // Clear find highlights
-                            if let holder = WebViewHolderManager.shared.existingHolder(for: tabId) {
-                                holder.webView.evaluateJavaScript("window.getSelection().removeAllRanges()")
-                            }
-                        }
-                        return nil
-                    }
-                }
-
-                // Escape → Close find bar
-                if event.keyCode == 53 && showFindBar {
-                    showFindBar = false
-                    findText = ""
-                    // Clear find highlights
-                    if case .focus(let tabId) = viewModel.actriumMode {
-                        if let holder = WebViewHolderManager.shared.existingHolder(for: tabId) {
-                            holder.webView.evaluateJavaScript("window.getSelection().removeAllRanges()")
-                        }
-                    }
-                    return nil
-                }
-
-                return event
             }
 
-            // Exiting address bar edit status when clicking on the main window area
-            mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-                guard event.window === hostingWindow else { return event }
-                // Announcements LiquidGlassToolbar Unfocus (for native titlebar)
-                let shouldNotifyDismiss = shouldDismissAddressBarOnClick(event)
+            if let newTabId = viewModel.currentTabId {
+                enterFocus(tabId: newTabId)
+            }
+        }
+    }
 
-                if shouldNotifyDismiss {
-                    NotificationCenter.default.post(
-                        name: NSNotification.Name("com.actro.dismissAddressBarFocus"),
-                        object: viewModel
-                    )
-                    NotificationCenter.default.post(
-                        name: .ensureActiveTabVisibleRequested,
-                        object: viewModel
-                    )
-                }
+    private func attachWorkspaceLifecycle<Content: View>(to content: Content) -> some View {
+        content
+            .toolbar {
+                workspaceToolbarContent
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleFocusOverviewRequested)) { notification in
+                guard let source = notification.object as? BrowserViewModel,
+                      source === viewModel else { return }
+                toggleFocusOverview()
+            }
+            .onChange(of: viewModel.actriumMode) { oldValue, newValue in
+                handleActriumModeChanged(from: oldValue, to: newValue)
+            }
+            .background {
+                WorkspaceWindowReader { hostingWindow = $0 }
+                    .allowsHitTesting(false)
+            }
+            .onReceive(historyVM.$recentItems.dropFirst()) { _ in
+                invalidateNativeTabSnapshots()
+            }
+            .onReceive(bookmarkVM.$bookmarks.dropFirst()) { _ in
+                invalidateNativeTabSnapshots()
+            }
+            .onChange(of: colorScheme) { _, _ in
+                invalidateNativeTabSnapshots()
+            }
+            .onAppear(perform: handleWorkspaceAppear)
+            .onDisappear(perform: handleWorkspaceDisappear)
+            .onReceive(
+                DistributedNotificationCenter.default().publisher(for: Notification.Name("com.actro.pinchToOverview"))
+            ) { notification in
+                handleDistributedPinchToOverview(notification)
+            }
+    }
 
-                // Old logic:SwiftUI toolbar Address Bar
-                if !useNativeToolbar && isAddressBarEditing {
-                    // Delay implementation to allow the system to process the clicks first
-                    // Just set isFirstResponder=false, onChange You will exit editing mode automatically
-                    DispatchQueue.main.async {
-                        isAddressBarFirstResponder = false
-                    }
+    private func attachPackageSheets<Content: View>(to content: Content) -> some View {
+        content
+            .sheet(item: $viewModel.pendingPackageDownload) { pending in
+                PackageDownloadConfirmSheet(
+                    pending: pending,
+                    onConfirm: { viewModel.confirmPendingPackageDownload() },
+                    onCancel: { viewModel.cancelPendingPackageDownload() }
+                )
+            }
+            .sheet(item: Binding(get: { viewModel.pendingInstanceCreation }, set: { _ in })) { pending in
+                PackageInstanceConfirmSheet(
+                    pending: pending,
+                    onConfirm: { viewModel.confirmInstanceCreation(pending) },
+                    onCancel: { viewModel.cancelInstanceCreation(pending) }
+                )
+                .interactiveDismissDisabled()
+            }
+            .sheet(item: $viewModel.activePackageDownload) { active in
+                ActivePackageDownloadSheet(
+                    active: active,
+                    onCancel: { viewModel.cancelActivePackageDownload() }
+                )
+            }
+            .sheet(item: Binding(get: { viewModel.pendingInviteRedeem }, set: { _ in })) { pending in
+                InviteCodeRedeemSheet(
+                    pending: pending,
+                    onConfirm: { code in viewModel.confirmInviteRedeem(pending, code: code) },
+                    onCancel: { viewModel.cancelInviteRedeem(pending) }
+                )
+                .interactiveDismissDisabled()
+            }
+    }
+
+    @ToolbarContentBuilder
+    private var workspaceToolbarContent: some ToolbarContent {
+        if !useNativeToolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button(action: { viewModel.goBack() }) {
+                    Image(systemName: "chevron.left")
                 }
-                return event
+                .disabled(!viewModel.canGoBack)
+                .help("Back")
+
+                Button(action: { viewModel.goForward() }) {
+                    Image(systemName: "chevron.right")
+                }
+                .disabled(!viewModel.canGoForward)
+                .help("Forward!")
             }
 
-            // ━━━━ Mode Switching Trigger #4: Double finger. ━━━━
-            // - ACTR/RN Contents: By ActriumViewService End-processing and sending DistributedNotification
-            // - Web Contents: By Local magnify Event listening device processing
-            magnifyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [self] event in
-                // Only react to pinches performed in this window.
-                guard event.window === hostingWindow else { return event }
-                guard case .focus = viewModel.actriumMode else { return event }
+            ToolbarItem(placement: .principal) {
+                toolbarPrincipalAddressBar
+            }
 
-                switch event.phase {
-                case .began:
-                    cumulativeMagnification = 0
-                case .changed:
-                    cumulativeMagnification += event.magnification
-                    // Pinch-in (zoom out) threshold to enter Overview
-                    if cumulativeMagnification < -0.3 {
-                        cumulativeMagnification = 0
-                        fputs("🤏 Local magnify threshold reached → exitToOverview()\n", stderr)
-                        exitToOverview()
+            ToolbarItemGroup(placement: .primaryAction) {
+                DownloadToolbarButton()
+
+                if case .focus = viewModel.actriumMode,
+                   let currentTab = viewModel.currentTab,
+                   currentTab.url != nil {
+                    ShareToolbarButton(url: currentTab.url)
+                    QRCodeToolbarButton(url: currentTab.url)
+                }
+
+                Button(action: {
+                    _ = viewModel.addNewTab()
+                }) {
+                    Image(systemName: "plus")
+                }
+                .help("New Tab")
+
+                Button(action: toggleFocusOverview) {
+                    Image(systemName: "square.on.square")
+                }
+                .help("Tab Overview (⌘⇧\\)")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var toolbarPrincipalAddressBar: some View {
+        let sideButtonsWidth: CGFloat = 140
+        let maxCenterableWidth = max(200, viewportSize.width - 2 * sideButtonsWidth)
+        let addressBarWidth = max(200, min(viewportSize.width * 0.5, maxCenterableWidth))
+
+        if case .overview = viewModel.actriumMode {
+            Color.clear
+                .frame(width: addressBarWidth, height: 28)
+        } else {
+            AddressBarContainer(
+                titleText: .constant(resolvedToolbarDisplayTitle),
+                urlText: viewModel.currentTab?.url?.absoluteString ?? "",
+                inputText: $addressInputText,
+                isEditing: $isAddressBarEditing,
+                isFirstResponder: $isAddressBarFirstResponder,
+                isBookmarked: viewModel.currentTab.map { bookmarkVM.isBookmarked(tab: $0) } ?? false,
+                leftIconState: resolvedToolbarLeftIconState,
+                toggleLeftPanel: toggleCurrentTabLeftPanel,
+                showingBookmarkPopover: $showingBookmarkSheet,
+                shouldAutoFocus: $viewModel.shouldAutoFocusAddressBar,
+                refreshAction: { viewModel.reloadCurrentTab() },
+                onNavigate: { input in
+                    viewModel.navigateCurrentTab(to: input, fromAddressBar: true)
+                    isAddressBarFirstResponder = false
+                },
+                bookmarkPopoverContent: {
+                    if let tab = viewModel.currentTab {
+                        let existingBookmark = bookmarkVM.getBookmark(for: tab)
+                        BookmarkEditSheet(
+                            viewModel: bookmarkVM,
+                            tab: existingBookmark == nil ? tab : nil,
+                            existingBookmark: existingBookmark
+                        )
                     }
-                case .ended, .cancelled:
-                    cumulativeMagnification = 0
-                default:
+                }
+            )
+            .frame(width: addressBarWidth)
+        }
+    }
+
+    private var resolvedToolbarLeftIconState: AddressBarLeftIconState {
+        if viewModel.inviteRedemptionInFlight { return .loading }
+        guard let tab = viewModel.currentTab else { return .none }
+        switch tab.contentType {
+        case .reactNative: return .menu
+        case .web: return isWebLoading ? .loading : .none
+        case .native, .empty: return .none
+        }
+    }
+
+    private var resolvedToolbarDisplayTitle: String {
+        guard let tab = viewModel.currentTab else { return "New Tab" }
+        if case .web = tab.contentType, let host = tab.url?.host {
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        return tab.title
+    }
+
+    private func toggleCurrentTabLeftPanel() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            viewModel.toggleLeftPanelForCurrentTab()
+        }
+        let tabId: UUID? = {
+            if case .focus(let focusTabId) = viewModel.actriumMode {
+                return focusTabId
+            }
+            return viewModel.currentTabId
+        }()
+        if let tabId {
+            let newVisible = viewModel.isLeftPanelVisible(for: tabId)
+            let coordinator = viewBridgeCoordinatorManager.coordinator(for: tabId)
+            coordinator.sendLeftPanelVisibilityChanged(newVisible)
+        }
+    }
+
+    private func handleActriumModeChanged(from oldValue: ActriumMode, to newValue: ActriumMode) {
+        if case .focus(let focusedTabId) = oldValue, case .overview = newValue {
+            if let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
+                switch tab.contentType {
+                case .web:
+                    Task {
+                        await WebViewHolderManager.shared.takeSnapshot(for: focusedTabId)
+                    }
+                case .reactNative:
+                    ViewBridgeHostViewManager.shared.takeSnapshot(for: focusedTabId)
+                case .native, .empty:
                     break
                 }
-                return event
             }
         }
-        .onDisappear {
-            // Clear event listening
-            if let monitor = keyEventMonitor {
-                NSEvent.removeMonitor(monitor)
-            }
-            if let monitor = mouseEventMonitor {
-                NSEvent.removeMonitor(monitor)
-            }
-            if let monitor = magnifyEventMonitor {
-                NSEvent.removeMonitor(monitor)
+
+        if case .focus(let focusedTabId) = newValue,
+           let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
+            switch tab.contentType {
+            case .native, .empty:
+                scheduleNativeSnapshotCapture(for: focusedTabId)
+            case .web, .reactNative:
+                break
             }
         }
-        // ━━━━ Mode Switching Trigger #4: Double finger. (Distributive Notifications Interception) ━━━━
-        // See MARK: - Mode Switching (Unified entrance)
-        .onReceive(
-            DistributedNotificationCenter.default().publisher(for: Notification.Name("com.actro.pinchToOverview"))
-        ) { notification in
-            guard case .focus(let focusedTabId) = viewModel.actriumMode else { return }
-            // The renderer tags the notification with the pinched tab; only
-            // the window focusing that tab may exit to Overview.
-            guard let pinchedTabId = notification.userInfo?["tabId"] as? String,
-                  pinchedTabId == focusedTabId.uuidString else { return }
-            fputs("🤏 Received pinchToOverview → exitToOverview()\n", stderr)
-            exitToOverview()
+
+        if case .overview = newValue {
+            shouldAutoFocusSearchTabs = true
+        } else {
+            searchTabsText = ""
+            isSearchTabsFocused = false
         }
-        // ━━━━ Package direct-link download sheets (15-B B1) ━━━━
-        .sheet(item: $viewModel.pendingPackageDownload) { pending in
-            PackageDownloadConfirmSheet(
-                pending: pending,
-                onConfirm: { viewModel.confirmPendingPackageDownload() },
-                onCancel: { viewModel.cancelPendingPackageDownload() }
+    }
+
+    private func handleWorkspaceAppear() {
+        TitlebarManager.shared.onToggleFocusOverview = {
+            NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
+        }
+
+        XPCBridgeService.shared.bindToViewModel(viewModel)
+        ViewBridgeCoordinatorManager.shared.bindToViewModel(viewModel)
+
+        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            handleWorkspaceKeyDown(event)
+        }
+
+        mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            handleWorkspaceMouseDown(event)
+        }
+
+        magnifyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { event in
+            handleWorkspaceMagnify(event)
+        }
+    }
+
+    private func handleWorkspaceDisappear() {
+        if let monitor = keyEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = mouseEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = magnifyEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func handleWorkspaceKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard event.window === hostingWindow else { return event }
+        // The menu can stay disabled until first opened. Handling Command-D here
+        // bypasses menu validation, so the shared action checks eligibility.
+        if hostingWindow != nil,
+           viewModel.handleBookmarkShortcut(event, in: bookmarkVM) {
+            return nil
+        }
+
+        let cmdShift: NSEvent.ModifierFlags = [.command, .shift]
+        if event.keyCode == 42 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(cmdShift) {
+            NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
+            return nil
+        }
+
+        if event.keyCode == 3 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command) {
+            if case .focus(let tabId) = viewModel.actriumMode,
+               let tab = viewModel.tabs.first(where: { $0.id == tabId }),
+               case .web = tab.contentType {
+                showFindBar.toggle()
+                if showFindBar {
+                    isFindBarFocused = true
+                } else {
+                    findText = ""
+                    if let holder = WebViewHolderManager.shared.existingHolder(for: tabId) {
+                        holder.webView.evaluateJavaScript("window.getSelection().removeAllRanges()")
+                    }
+                }
+                return nil
+            }
+        }
+
+        if event.keyCode == 53 && showFindBar {
+            showFindBar = false
+            findText = ""
+            if case .focus(let tabId) = viewModel.actriumMode,
+               let holder = WebViewHolderManager.shared.existingHolder(for: tabId) {
+                holder.webView.evaluateJavaScript("window.getSelection().removeAllRanges()")
+            }
+            return nil
+        }
+
+        return event
+    }
+
+    private func handleWorkspaceMouseDown(_ event: NSEvent) -> NSEvent? {
+        guard event.window === hostingWindow else { return event }
+        if shouldDismissAddressBarOnClick(event) {
+            NotificationCenter.default.post(
+                name: NSNotification.Name("com.actro.dismissAddressBarFocus"),
+                object: viewModel
+            )
+            NotificationCenter.default.post(
+                name: .ensureActiveTabVisibleRequested,
+                object: viewModel
             )
         }
-        // ━━━━ Instance creation confirm sheet (15-B B6) ━━━━
-        .sheet(item: Binding(get: { viewModel.pendingInstanceCreation }, set: { _ in })) { pending in
-            PackageInstanceConfirmSheet(
-                pending: pending,
-                onConfirm: { viewModel.confirmInstanceCreation(pending) },
-                onCancel: { viewModel.cancelInstanceCreation(pending) }
-            )
-            .interactiveDismissDisabled()
+
+        if !useNativeToolbar && isAddressBarEditing {
+            DispatchQueue.main.async {
+                isAddressBarFirstResponder = false
+            }
         }
-        .sheet(item: $viewModel.activePackageDownload) { active in
-            ActivePackageDownloadSheet(
-                active: active,
-                onCancel: { viewModel.cancelActivePackageDownload() }
-            )
+        return event
+    }
+
+    private func handleWorkspaceMagnify(_ event: NSEvent) -> NSEvent? {
+        guard event.window === hostingWindow else { return event }
+        guard case .focus = viewModel.actriumMode else { return event }
+
+        switch event.phase {
+        case .began:
+            cumulativeMagnification = 0
+        case .changed:
+            cumulativeMagnification += event.magnification
+            if cumulativeMagnification < -0.3 {
+                cumulativeMagnification = 0
+                fputs("🤏 Local magnify threshold reached → exitToOverview()\n", stderr)
+                exitToOverview()
+            }
+        case .ended, .cancelled:
+            cumulativeMagnification = 0
+        default:
+            break
         }
-        // Show only the active tab's invite prompt. Other tabs keep their own requests.
-        .sheet(item: Binding(get: { viewModel.pendingInviteRedeem }, set: { _ in })) { pending in
-            InviteCodeRedeemSheet(
-                pending: pending,
-                onConfirm: { code in viewModel.confirmInviteRedeem(pending, code: code) },
-                onCancel: { viewModel.cancelInviteRedeem(pending) }
-            )
-            .interactiveDismissDisabled()
-        }
+        return event
+    }
+
+    private func handleDistributedPinchToOverview(_ notification: Notification) {
+        guard case .focus(let focusedTabId) = viewModel.actriumMode else { return }
+        guard let pinchedTabId = notification.userInfo?["tabId"] as? String,
+              pinchedTabId == focusedTabId.uuidString else { return }
+        fputs("🤏 Received pinchToOverview → exitToOverview()\n", stderr)
+        exitToOverview()
     }
 
     // Kept out of `body`: inlining this hit test exceeded the Xcode 26 Release type-checker budget.
