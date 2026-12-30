@@ -16,7 +16,7 @@ use axum::{
 };
 use rcgen::{
     CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
-    KeyUsagePurpose,
+    KeyUsagePurpose, PublicKeyData,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use sha2::{Digest, Sha256};
@@ -52,9 +52,29 @@ pub fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     Ok(values)
 }
 
+// A rotation bundle may contain both roots. Select the current signing key's
+// certificate and serialize only its public DER, never the input file.
+fn agent_issuer(ca: &Path, ca_key: &Path) -> Result<(Issuer<'static, KeyPair>, String)> {
+    let key = KeyPair::from_pem(&fs::read_to_string(ca_key)?)?;
+    let public = key.subject_public_key_info();
+    for der in certificates(ca)? {
+        let (rest, parsed) = x509_parser::parse_x509_certificate(&der)
+            .map_err(|_| anyhow::anyhow!("invalid Agent issuer certificate"))?;
+        if parsed.public_key().raw == public && parsed.validity().is_valid() {
+            ensure!(rest.is_empty() && parsed.is_ca(), "invalid Agent issuer");
+            let issuer = Issuer::from_ca_cert_der(&der, key)?;
+            let public_pem = pem::encode_config(
+                &pem::Pem::new("CERTIFICATE", der.as_ref()),
+                pem::EncodeConfig::new().set_line_ending(pem::LineEnding::LF),
+            );
+            return Ok((issuer, public_pem));
+        }
+    }
+    anyhow::bail!("no current Agent CA matches the signing key")
+}
+
 pub fn new_internal_client_identity(ca: &Path, ca_key: &Path) -> Result<(Vec<u8>, String)> {
-    let ca_key_pair = KeyPair::from_pem(&fs::read_to_string(ca_key)?)?;
-    let issuer = Issuer::from_ca_cert_pem(&fs::read_to_string(ca)?, ca_key_pair)?;
+    let (issuer, _) = agent_issuer(ca, ca_key)?;
     let client_key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params
@@ -77,9 +97,8 @@ pub fn new_client_certificate(
     ca_key: &Path,
     csr: &str,
     pool_id: Uuid,
-) -> Result<(String, String)> {
-    let key = KeyPair::from_pem(&fs::read_to_string(ca_key)?)?;
-    let issuer = Issuer::from_ca_cert_pem(&fs::read_to_string(ca)?, key)?;
+) -> Result<(asp_protocol::Enrollment, String)> {
+    let (issuer, agent_ca_pem) = agent_issuer(ca, ca_key)?;
     let mut request = CertificateSigningRequestParams::from_pem(csr)?;
     let mut params = CertificateParams::default();
     params
@@ -89,9 +108,17 @@ pub fn new_client_certificate(
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
     params.not_after = params.not_before + time::Duration::days(90);
+    params.serial_number = Some(Uuid::new_v4().as_bytes().to_vec().into());
     request.params = params;
     let certificate = request.signed_by(&issuer)?;
-    Ok((certificate.pem(), digest(certificate.der().as_ref())))
+    Ok((
+        asp_protocol::Enrollment {
+            pool_id,
+            certificate: certificate.pem(),
+            agent_ca_pem,
+        },
+        digest(certificate.der().as_ref()),
+    ))
 }
 
 // Only bytes pulled from a successful package body count as progress. HTTP/2
@@ -311,6 +338,46 @@ mod tests {
     use super::*;
     use axum::{Extension, routing::get};
     use tokio::io::{AsyncWriteExt, DuplexStream};
+
+    #[test]
+    fn enrollment_returns_only_the_matching_public_issuer_during_rotation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ca = dir.path().join("ca.pem");
+        let ca_key = dir.path().join("key.pem");
+        let make_ca = || -> Result<_> {
+            let key = KeyPair::generate()?;
+            let mut params = CertificateParams::default();
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            Ok((params.self_signed(&key)?.pem(), key.serialize_pem()))
+        };
+        let (old, _) = make_ca()?;
+        let (new, key) = make_ca()?;
+        fs::write(&ca, format!("{old}{new}{key}"))?;
+        fs::write(&ca_key, key)?;
+        let agent = KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
+        let csr = CertificateParams::default()
+            .serialize_request(&agent)?
+            .pem()?;
+        let pool = Uuid::new_v4();
+        let (issued, fingerprint) = new_client_certificate(&ca, &ca_key, &csr, pool)?;
+        assert_eq!(issued.agent_ca_pem, new);
+        assert_eq!(issued.pool_id, pool);
+        let der = CertificateDer::from_pem_slice(issued.certificate.as_bytes())?;
+        assert_eq!(digest(&der), fingerprint);
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(
+            issued.agent_ca_pem.as_bytes(),
+        )?)?;
+        rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()?
+        .verify_client_cert(&der, &[], rustls::pki_types::UnixTime::now())?;
+        fs::write(&ca, old)?;
+        assert!(new_client_certificate(&ca, &ca_key, &csr, pool).is_err());
+        Ok(())
+    }
 
     #[test]
     fn peer_identity_tracks_the_public_key_across_certificate_renewal() -> Result<()> {

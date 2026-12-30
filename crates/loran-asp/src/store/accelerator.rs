@@ -497,8 +497,8 @@ impl Store {
                 )?
             };
             ensure!(
-                approval.volume.pool_id == pool
-                    && approval.volume.agent_spki_sha256 == spki
+                approval.boot.pool_id == pool
+                    && approval.boot.agent_spki_sha256 == spki
                     && approval.deployment.archive == request.owner.release_digest
                     && approval.deployment.digest().map_err(anyhow::Error::msg)?
                         == request.deployment_digest
@@ -595,7 +595,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','certificate',1,?2,?3)",
                 params![
                     pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -946,7 +946,7 @@ mod tests {
         use actr_protocol::verifier::{
             compute::execution::Deployment as ComputeDeployment, hash_bytes,
         };
-        use asp_protocol::authorization::{DirectDeploymentApproval, FreshVolumeBinding};
+        use asp_protocol::authorization::{DirectDeploymentApproval, FreshBootBinding};
         use asp_protocol::local::Release;
         use base64::{Engine, engine::general_purpose::STANDARD};
         use ed25519_dalek::SigningKey;
@@ -969,7 +969,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','certificate',1,?2,?3)",
                 params![
                     pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -1041,6 +1041,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: true,
             },
         )?;
@@ -1084,24 +1085,21 @@ mod tests {
             hardware_profile_sha256: hex::encode(compute.hardware_profile),
         };
         compute.release = release.digest()?;
-        let volume = FreshVolumeBinding {
+        let boot = FreshBootBinding {
             pool_id,
             service_id: service.id,
             agent_spki_sha256: spki,
             host_identity_sha256: [2; 32],
             rootfs_sha256: [1; 32],
-            filesystem_uuid: Uuid::new_v4(),
-            partition_uuid: Uuid::new_v4(),
-            bytes: resources.storage_bytes,
-            free_bytes: resources.storage_bytes,
         };
         let approval = DirectDeploymentApproval {
-            volume,
+            boot,
             deployment: compute,
             release,
         };
-        store.register_fresh_test_pool(&approval.volume)?;
+        store.register_fresh_test_pool(&approval.boot)?;
         store.approve_for_test(&approval)?;
+        super::super::fresh_vm::report_ready(&store, &approval.boot)?;
         let task = store
             .poll_with_grants(
                 pool_id,
@@ -1232,6 +1230,7 @@ mod tests {
                 observations: vec![],
                 busy: true,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: false,
             },
         )?;

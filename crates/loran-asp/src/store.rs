@@ -1,6 +1,7 @@
 pub mod accelerator;
 pub(crate) mod authority;
 mod direct_deployment;
+mod fresh_vm;
 pub use direct_deployment::DirectDeploymentMetadata;
 pub mod discovery;
 mod local_release;
@@ -47,6 +48,22 @@ impl std::fmt::Display for PlacementUnavailable {
 
 impl std::error::Error for PlacementUnavailable {}
 
+#[cfg(test)]
+pub(crate) fn test_issuance(
+    pool_id: Uuid,
+    certificate: &str,
+    fingerprint: &str,
+) -> (Enrollment, String) {
+    (
+        Enrollment {
+            pool_id,
+            certificate: certificate.into(),
+            agent_ca_pem: "test issuer".into(),
+        },
+        fingerprint.into(),
+    )
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -83,6 +100,9 @@ pub struct Pool {
     pub name: String,
     pub enabled: bool,
     pub online: bool,
+    pub ready_for_tasks: bool,
+    pub fresh_asp: bool,
+    pub assigned_service_id: Option<Uuid>,
     pub capacity: Capacity,
 }
 
@@ -206,6 +226,8 @@ pub struct Operation {
     claimed: bool,
     #[serde(default)]
     cancel_deployment: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_stopped: bool,
 }
 
 type DependencyBindings = BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>;
@@ -315,6 +337,7 @@ impl Store {
         accelerator::ensure_schema(&connection)?;
         prepositioned::schema(&connection)?;
         direct_deployment::ensure_schema(&connection)?;
+        fresh_vm::ensure_schema(&connection)?;
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
@@ -409,7 +432,7 @@ impl Store {
         csr: &str,
         capacity: &Capacity,
         expected_pool: Option<Uuid>,
-        issue: impl FnOnce(Uuid) -> Result<(String, String)>,
+        issue: impl FnOnce(Uuid) -> Result<(Enrollment, String)>,
     ) -> Result<Enrollment> {
         self.tx(|tx| {
             let timestamp = now();
@@ -435,10 +458,10 @@ impl Store {
                 return Ok(serde_json::from_str(&response)?);
             }
             let id = recovery_pool.unwrap_or_else(Uuid::new_v4);
-            let (certificate, certificate_hash) = issue(id)?;
-            let enrollment = Enrollment { pool_id: id, certificate };
+            let (enrollment, certificate_hash) = issue(id)?;
+            ensure!(enrollment.pool_id == id, "issued certificate for another pool");
             if recovery_pool.is_some() {
-                tx.execute("UPDATE pools SET certificate_hash=?2 WHERE id=?1",
+                tx.execute("UPDATE pools SET certificate_hash=?2,ready_boot=NULL WHERE id=?1",
                     params![id.to_string(), certificate_hash])?;
                 tx.execute("DELETE FROM pool_certificate_renewals WHERE pool_id=?1", [id.to_string()])?;
             } else {
@@ -456,7 +479,7 @@ impl Store {
         pool: Uuid,
         current_certificate: &str,
         csr: &str,
-        issue: impl FnOnce(Uuid) -> Result<(String, String)>,
+        issue: impl FnOnce(Uuid) -> Result<(Enrollment, String)>,
     ) -> Result<Enrollment> {
         self.tx(|tx| {
             let id = pool.to_string();
@@ -465,33 +488,59 @@ impl Store {
                 params![id, current_certificate],
                 |row| row.get(0),
             )?;
-            ensure!(registered, "Agent certificate is not registered for this resource pool");
-            let pending = tx.query_row(
-                "SELECT certificate FROM pool_certificate_renewals WHERE pool_id=?1 AND csr=?2",
-                params![id, csr],
-                |row| row.get::<_, String>(0),
-            ).optional()?;
-            let certificate = match pending {
-                Some(certificate) => certificate,
-                None => {
-                    let (certificate, fingerprint) = issue(pool)?;
-                    tx.execute(
-                        "INSERT INTO pool_certificate_renewals VALUES (?1,?2,?3,?4)
-                         ON CONFLICT(pool_id) DO UPDATE SET csr=excluded.csr,
-                             certificate_hash=excluded.certificate_hash, certificate=excluded.certificate",
-                        params![id, csr, fingerprint, certificate],
-                    )?;
-                    certificate
-                }
-            };
-            Ok(Enrollment { pool_id: pool, certificate })
+            ensure!(
+                registered,
+                "Agent certificate is not registered for this resource pool"
+            );
+            let pending = tx
+                .query_row(
+                    "SELECT certificate FROM pool_certificate_renewals WHERE pool_id=?1 AND csr=?2",
+                    params![id, csr],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            // Persist the entire response so a retry across CA rotation cannot
+            // combine the pending leaf with a different issuer.
+            if let Some(response) = pending {
+                let enrollment: Enrollment = serde_json::from_str(&response)?;
+                ensure!(
+                    enrollment.pool_id == pool,
+                    "pending certificate for another pool"
+                );
+                return Ok(enrollment);
+            }
+            let (enrollment, fingerprint) = issue(pool)?;
+            ensure!(
+                enrollment.pool_id == pool,
+                "issued certificate for another pool"
+            );
+            tx.execute(
+                "INSERT INTO pool_certificate_renewals VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(pool_id) DO UPDATE SET csr=excluded.csr,
+                     certificate_hash=excluded.certificate_hash, certificate=excluded.certificate",
+                params![id, csr, fingerprint, serde_json::to_string(&enrollment)?],
+            )?;
+            Ok(enrollment)
+        })
+    }
+
+    /// Confirm the TLS peer without polling, claiming work or changing the active certificate.
+    pub(crate) fn confirm_agent_identity(&self, pool: Uuid, fingerprint: &str) -> Result<()> {
+        self.tx(|tx| {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pools WHERE id=?1 AND certificate_hash=?2
+                 UNION ALL SELECT 1 FROM pool_certificate_renewals WHERE pool_id=?1 AND certificate_hash=?2)",
+                params![pool.to_string(),fingerprint], |row| row.get(0))?;
+            ensure!(known, "unregistered Agent certificate");
+            Ok(())
         })
     }
 
     pub fn pools(&self) -> Result<Vec<Pool>> {
         self.tx(|tx| {
-            let mut query = tx
-                .prepare("SELECT id,name,enabled,capacity,last_seen FROM pools ORDER BY name,id")?;
+            let mut query = tx.prepare(
+                "SELECT id,name,enabled,capacity,last_seen,fresh_asp FROM pools ORDER BY name,id",
+            )?;
             let rows = query.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -499,12 +548,23 @@ impl Store {
                     row.get::<_, bool>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, u64>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, name, enabled, capacity, last_seen) = row?;
+                let (id, name, enabled, capacity, last_seen, fresh_asp) = row?;
+                let id = id.parse()?;
+                let ready_for_tasks =
+                    enabled && recent(last_seen) && (!fresh_asp || fresh_vm::ready(tx, id, None)?);
                 Ok(Pool {
-                    id: id.parse()?,
+                    id,
+                    ready_for_tasks,
+                    fresh_asp,
+                    assigned_service_id: if fresh_asp {
+                        fresh_vm::occupant(tx, id, None)?
+                    } else {
+                        None
+                    },
                     name,
                     enabled,
                     online: recent(last_seen),
@@ -793,6 +853,12 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can change placement"
             );
+            if let Some(old) = service.pool_id
+                && old != pool
+                && direct_deployment::fresh_test_pool(tx, old)?.is_some()
+            {
+                anyhow::bail!("delete the boot-bound Service before changing pools");
+            }
             if Self::check_fixed_placement_change(tx, &service, pool, resources)? {
                 return Ok(service);
             }
@@ -818,6 +884,7 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can be deleted"
             );
+            fresh_vm::release(tx, service.id)?;
             service.mark_deleted();
             service.pool_id = None;
             tx.execute(
@@ -1324,6 +1391,7 @@ impl Store {
                         operation.phase = Phase::Running;
                         operation.detail = "Retiring Realm".into();
                     } else {
+                        fresh_vm::release(tx, service.id)?;
                         service.mark_deleted();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
@@ -1357,6 +1425,12 @@ impl Store {
                 save_operation(tx, &operation)?;
                 remember(tx, key, &fingerprint, operation.id)?;
                 return Ok(operation);
+            }
+            if matches!(action, Action::Start | Action::Restart)
+                && let Some(pool) = service.pool_id
+                && fresh_vm::managed(tx, pool)?
+            {
+                fresh_vm::require_start(tx, pool, &service)?;
             }
             let operation = begin_operation(tx, &mut service, action)?;
             queue(tx, &service, &operation)?;
@@ -1445,6 +1519,7 @@ impl Store {
                 observations: observations.to_vec(),
                 busy,
                 managed_service_invite_v1: false,
+                ready_boot: None,
                 fresh_asp_deployment_v1: false,
             },
         )?;
@@ -1522,7 +1597,7 @@ impl Store {
             let id = pool.to_string();
             // Keep the current certificate usable until the Agent polls with its persisted replacement.
             if tx.execute(
-                "UPDATE pools SET certificate_hash=?2 WHERE id=?1 AND EXISTS
+                "UPDATE pools SET certificate_hash=?2,ready_boot=NULL WHERE id=?1 AND EXISTS
                      (SELECT 1 FROM pool_certificate_renewals WHERE pool_id=?1 AND certificate_hash=?2)",
                 params![id, certificate],
             )? == 1 {
@@ -1551,9 +1626,12 @@ impl Store {
                     params![id, certificate, spki_sha256.as_slice()],
                 )?;
             }
+            let ready = fresh_vm::observed_boot(tx, pool, spki_sha256, request)?;
             tx.execute(
-                "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
-                params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
+                "UPDATE pools SET capacity=?2,last_seen=?3,fresh_asp=fresh_asp OR ?4,ready_boot=?5
+                 WHERE id=?1",
+                params![id, serde_json::to_string(&request.capacity)?, now(),
+                    request.fresh_asp_deployment_v1, ready.as_ref().map(|hash| hash.as_slice())],
             )?;
             // Older Agents may include a scan taken while the start was still
             // pending. Apply the first successful start after that scan.
@@ -1792,6 +1870,7 @@ impl Store {
             if operation.cancel_deployment {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
+                fresh_vm::release(tx, service.id)?;
                 service.mark_deleted();
                 tx.execute(
                     "DELETE FROM fixed_pool_services WHERE service_id=?1",
@@ -1946,10 +2025,6 @@ fn reserve_application_services(
                 service.name
             ))
         })?;
-        ensure!(
-            Store::fixed_pool_services_allow(tx, pool, service.id)?,
-            "resource pool is dedicated to another Service"
-        );
         if held == 0 {
             if service.state != "available" || service.deployment.is_some() {
                 return Err(PlacementUnavailable(format!(
@@ -1959,6 +2034,9 @@ fn reserve_application_services(
                 .into());
             }
             check_pool(tx, pool, &service)?;
+        } else {
+            // A held placement keeps its original budget, but must still own the slot.
+            check_pool_assignment(tx, pool, service.id)?;
         }
         // Recheck even when promoting or replaying a reservation. Dispatch of an
         // already published binding must still reach per-Service reconciliation.
@@ -2026,11 +2104,24 @@ fn validate_resources(resources: Resources) -> Result<()> {
     Ok(())
 }
 
-fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
+// Return whether this placement exclusively owns the whole VM.
+fn check_pool_assignment(tx: &Transaction<'_>, pool: Uuid, service: Uuid) -> Result<bool> {
     ensure!(
-        Store::fixed_pool_services_allow(tx, pool, selected.id)?,
+        Store::fixed_pool_services_allow(tx, pool, service)?,
         "resource pool is dedicated to another Service"
     );
+    let fresh = fresh_vm::managed(tx, pool)?;
+    if fresh && fresh_vm::occupant(tx, pool, Some(service))?.is_some() {
+        return Err(PlacementUnavailable(
+            "Confidential VM already assigned to another Service".into(),
+        )
+        .into());
+    }
+    Ok(fresh)
+}
+
+fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()> {
+    let exclusive = check_pool_assignment(tx, pool, selected.id)?;
     let (enabled, capacity, last_seen): (bool, String, u64) = tx
         .query_row(
             "SELECT enabled,capacity,last_seen FROM pools WHERE id=?1",
@@ -2055,22 +2146,25 @@ fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()
             PlacementUnavailable("Resource pool has no configured StorageClass".into()).into(),
         );
     }
-    let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
-    let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
     let mut allocated = Resources::default();
-    let needs_gpu = prepositioned::standard_gpu(tx, pool, &selected.package.service.sha256)?;
-    for row in rows {
-        let mut service: Service = serde_json::from_str(&row?)?;
-        expire(&mut service);
-        if service.pool_id == Some(pool) && service.state != "deleted" {
-            if needs_gpu && prepositioned::standard_gpu(tx, pool, &service.package.service.sha256)?
-            {
-                return Err(PlacementUnavailable(
-                    "dedicated standard GPU slot already reserved".into(),
-                )
-                .into());
+    if !exclusive {
+        let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
+        let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
+        let needs_gpu = prepositioned::standard_gpu(tx, pool, &selected.package.service.sha256)?;
+        for row in rows {
+            let mut service: Service = serde_json::from_str(&row?)?;
+            expire(&mut service);
+            if service.pool_id == Some(pool) && service.state != "deleted" {
+                if needs_gpu
+                    && prepositioned::standard_gpu(tx, pool, &service.package.service.sha256)?
+                {
+                    return Err(PlacementUnavailable(
+                        "dedicated standard GPU slot already reserved".into(),
+                    )
+                    .into());
+                }
+                allocated.reserve(service.resources());
             }
-            allocated.reserve(service.resources());
         }
     }
     let available = Resources::from_capacity(&capacity).remaining(allocated);
@@ -2277,7 +2371,20 @@ fn claim_next_task(
                 authorization.is_none() && !fixed,
                 "fresh pool has legacy authorization"
             );
-            if !enabled || !direct_capable || task.service_id != binding.service_id {
+            if task.service_id != binding.service_id {
+                if !operation.claimed {
+                    failed.push((
+                        service,
+                        operation,
+                        "Confidential VM assigned to another Service".into(),
+                    ));
+                }
+                continue;
+            }
+            if !enabled || !direct_capable {
+                continue;
+            }
+            if !fresh_vm::ready(tx, pool, Some(task.service_id))? {
                 continue;
             }
             direct = match direct_deployment::approved_dispatch(tx, &service, &task) {
@@ -2513,6 +2620,8 @@ fn begin_operation_with_id(
     action: Action,
     id: Uuid,
 ) -> Result<Operation> {
+    let from_stopped =
+        service.state == "stopped" && matches!(action, Action::Start | Action::Restart);
     service.revision += 1;
     service.state = "pending".into();
     service.dependency_detail = None;
@@ -2522,6 +2631,7 @@ fn begin_operation_with_id(
         revision: service.revision,
         action,
         phase: Phase::Queued,
+        from_stopped,
         detail: String::new(),
         needs_realm: false,
         claimed: false,
@@ -2691,6 +2801,7 @@ fn check_dependencies(
 }
 
 fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> Result<()> {
+    fresh_vm::release(tx, service.id)?;
     tx.execute(
         "DELETE FROM service_credentials WHERE service_id=?1",
         [service.id.to_string()],
@@ -2715,6 +2826,8 @@ fn fail_agent_task(
     operation.detail = reason.into();
     service.state = if operation.cancel_deployment {
         "cancel_failed"
+    } else if operation.from_stopped && !operation.claimed {
+        "stopped"
     } else {
         "failed"
     }
@@ -2866,6 +2979,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
                     [service.id.to_string()],
                 )?;
                 operation.detail = "Service resources cleared".into();
+                fresh_vm::release(tx, service.id)?;
                 service.mark_deleted();
             }
             Action::Delete => {
@@ -2933,7 +3047,7 @@ mod tests {
         };
         writer.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Fixture','certificate',0,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Fixture','certificate',0,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -2965,7 +3079,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Limited pool','certificate',0,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Limited pool','certificate',0,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -3099,6 +3213,7 @@ mod tests {
             observations: vec![],
             busy: true,
             managed_service_invite_v1: false,
+            ready_boot: None,
             fresh_asp_deployment_v1: false,
         };
         assert!(store.authenticated_pool_key(pool).is_err());
@@ -3109,14 +3224,18 @@ mod tests {
         );
         store.record_poll(pool, "certificate", Some([2; 32]), &poll)?;
         assert_eq!(store.authenticated_pool_key(pool)?, [2; 32]);
-        store.renew_pool_certificate(pool, "certificate", "same key", |_| {
-            Ok(("replacement PEM".into(), "replacement".into()))
+        store.renew_pool_certificate(pool, "certificate", "same key", |id| {
+            Ok(crate::store::test_issuance(
+                id,
+                "replacement PEM",
+                "replacement",
+            ))
         })?;
         store.record_poll(pool, "replacement", Some([2; 32]), &poll)?;
         let reader = Store::open_read_only(&dir.path().join("asp.db"))?;
         assert_eq!(reader.authenticated_pool_key(pool)?, [2; 32]);
-        store.renew_pool_certificate(pool, "replacement", "another key", |_| {
-            Ok(("rotated PEM".into(), "rotated".into()))
+        store.renew_pool_certificate(pool, "replacement", "another key", |id| {
+            Ok(crate::store::test_issuance(id, "rotated PEM", "rotated"))
         })?;
         store.record_poll(pool, "rotated", Some([3; 32]), &poll)?;
         assert_eq!(reader.authenticated_pool_key(pool)?, [3; 32]);
@@ -3143,7 +3262,11 @@ mod tests {
 
         let renew = |id| {
             assert_eq!(id, pool);
-            Ok(("renewed PEM".into(), "renewed fingerprint".into()))
+            Ok(crate::store::test_issuance(
+                id,
+                "renewed PEM",
+                "renewed fingerprint",
+            ))
         };
         assert!(
             store
@@ -3156,20 +3279,38 @@ mod tests {
             panic!("retry should return the already issued certificate")
         })?;
         assert_eq!(replay.certificate, renewed.certificate);
+        assert_eq!(replay.agent_ca_pem, renewed.agent_ca_pem);
+        store.confirm_agent_identity(pool, "certificate")?;
+        store.confirm_agent_identity(pool, "renewed fingerprint")?;
+        assert!(
+            store
+                .confirm_agent_identity(Uuid::new_v4(), "renewed fingerprint")
+                .is_err()
+        );
+        assert!(store.confirm_agent_identity(pool, "unrelated").is_err());
         store.poll(pool, "certificate", &capacity, &[], &[], true)?;
         store.poll(pool, "renewed fingerprint", &capacity, &[], &[], true)?;
+        assert!(store.confirm_agent_identity(pool, "certificate").is_err());
         assert!(
             store
                 .poll_next_task(pool, "certificate", false, |_| unreachable!())
                 .is_err()
         );
 
-        store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |_| {
-            Ok(("pending PEM".into(), "pending fingerprint".into()))
+        store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |id| {
+            Ok(crate::store::test_issuance(
+                id,
+                "pending PEM",
+                "pending fingerprint",
+            ))
         })?;
         let recover = |id| {
             assert_eq!(id, pool);
-            Ok(("recovered PEM".into(), "recovered fingerprint".into()))
+            Ok(crate::store::test_issuance(
+                id,
+                "recovered PEM",
+                "recovered fingerprint",
+            ))
         };
         store.invite("New pool", "regular token")?;
         assert!(
@@ -3191,6 +3332,11 @@ mod tests {
         );
         let recovered = store.enroll("recovery token", "csr", &capacity, Some(pool), recover)?;
         assert_eq!(recovered.pool_id, pool);
+        let retry = store.enroll("recovery token", "csr", &capacity, Some(pool), |_| {
+            panic!("retry must keep the original issuer")
+        })?;
+        assert_eq!(retry.agent_ca_pem, recovered.agent_ca_pem);
+        assert_eq!(retry.certificate, recovered.certificate);
         assert!(
             store
                 .poll(pool, "pending fingerprint", &capacity, &[], &[], true)
@@ -3253,7 +3399,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -3314,7 +3460,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','test-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','test-certificate',1,?2,?3)",
                 params![
                     pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -3356,7 +3502,7 @@ mod tests {
         };
         let services = store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test pool','certificate',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             let mut ids = [Uuid::nil(); 2];
@@ -4272,7 +4418,7 @@ mod tests {
         let target_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     target_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4324,7 +4470,7 @@ mod tests {
         let second_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     second_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4427,7 +4573,7 @@ mod tests {
         let dependency_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     dependency_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -4599,7 +4745,7 @@ mod tests {
         let other_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
                 params![
                     other_pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -5371,7 +5517,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Test VM','test-certificate',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Test VM','test-certificate',1,?2,?3)",
                 params![
                     input.pool_id.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -5437,7 +5583,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Single-Slot VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Single-Slot VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -5505,7 +5651,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             Ok(())
@@ -5670,6 +5816,7 @@ mod tests {
             kubernetes: None,
         };
         let prior_op = Operation {
+            from_stopped: false,
             id: Uuid::new_v4(),
             service_id: svc.id,
             revision: 1,
@@ -5682,7 +5829,7 @@ mod tests {
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'VM','cert-hash',1,?2,?3)",
                 params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
             )?;
             tx.execute(

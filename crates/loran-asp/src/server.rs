@@ -383,11 +383,12 @@ fn router(state: Shared) -> Router {
         )
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
+        .route("/v1/agent/{id}/identity", get(confirm_agent_identity))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/v1/agent/{id}/authorizations", get(pool_authorization))
         .route(
-            "/v1/agent/{id}/fresh-volume",
-            post(fresh_volume_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
+            "/v1/agent/{id}/boot-binding",
+            post(boot_binding_for_agent).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route(
             "/v1/agent/{id}/direct-deployment",
@@ -690,6 +691,9 @@ impl Server {
                 name: pool.name,
                 online: pool.online,
                 enabled: pool.enabled,
+                fresh_asp: pool.fresh_asp,
+                assigned_service_id: pool.assigned_service_id,
+                ready_for_tasks: pool.ready_for_tasks,
                 budget: crate::protocol::Resources::from_capacity(&pool.capacity),
                 allocated: allocated.get(&pool.id).copied().unwrap_or_default(),
                 available: crate::protocol::Resources::from_capacity(&pool.capacity)
@@ -1551,26 +1555,21 @@ async fn accelerator_for_agent(
     Ok(Json(response))
 }
 
-async fn fresh_volume_for_agent(
+async fn boot_binding_for_agent(
     State(state): State<Shared>,
     RoutePath(pool): RoutePath<Uuid>,
     Extension(peer): Extension<PeerCertificate>,
     spki: Option<Extension<PeerSpkiSha256>>,
-    Json(query): Json<asp_protocol::authorization::FreshVolumeQuery>,
-) -> Api<Json<asp_protocol::authorization::FreshVolumeResponse>> {
-    let denied = || {
-        ApiError(
-            StatusCode::FORBIDDEN,
-            "No current fresh volume approval".into(),
-        )
-    };
+    Json(query): Json<asp_protocol::authorization::FreshBootQuery>,
+) -> Api<Json<asp_protocol::authorization::FreshBootResponse>> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "No current boot approval".into());
     let (Some(fingerprint), Some(Extension(spki))) = (peer.0, spki) else {
         return Err(denied());
     };
     let approval = tokio::task::spawn_blocking(move || {
         state
             .store
-            .fresh_test_volume_for_agent(pool, &fingerprint, spki.0, query)
+            .boot_binding_for_agent(pool, &fingerprint, spki.0, query)
     })
     .await
     .map_err(|_| denied())?
@@ -1932,6 +1931,22 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
     Ok(Json(enrollment))
 }
 
+// Allow a privileged host to authenticate an Agent-written issuer change
+// using the pinned ASP endpoint and the exact client certificate.
+async fn confirm_agent_identity(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+) -> Api<StatusCode> {
+    let denied = || ApiError(StatusCode::FORBIDDEN, "unregistered Agent identity".into());
+    let certificate = peer.0.ok_or_else(denied)?;
+    tokio::task::spawn_blocking(move || state.store.confirm_agent_identity(id, &certificate))
+        .await
+        .map_err(|_| denied())?
+        .map_err(|_| denied())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn renew_enrollment(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
@@ -2146,8 +2161,12 @@ mod tests {
         };
         store.invite("Test pool", "invitation")?;
         let pool = store
-            .enroll("invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;
@@ -2269,8 +2288,12 @@ mod tests {
         };
         store.invite("Test pool", "invitation")?;
         let pool = store
-            .enroll("invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;
@@ -2281,8 +2304,12 @@ mod tests {
         };
         store.invite("Second pool", "invitation-two")?;
         let second = store
-            .enroll("invitation-two", "csr-two", &capacity, None, |_| {
-                Ok(("certificate-two".into(), "fingerprint-two".into()))
+            .enroll("invitation-two", "csr-two", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate-two",
+                    "fingerprint-two",
+                ))
             })?
             .pool_id;
         store.enable_pool(second, true)?;
@@ -2421,8 +2448,12 @@ mod tests {
         };
         store.invite("Local pool", "local-invitation")?;
         let pool = store
-            .enroll("local-invitation", "csr", &capacity, None, |_| {
-                Ok(("certificate".into(), "fingerprint".into()))
+            .enroll("local-invitation", "csr", &capacity, None, |id| {
+                Ok(crate::store::test_issuance(
+                    id,
+                    "certificate",
+                    "fingerprint",
+                ))
             })?
             .pool_id;
         store.enable_pool(pool, true)?;

@@ -282,6 +282,9 @@ pub struct ManagedPool {
     pub storage_class: Option<String>,
     pub online: bool,
     pub enabled: bool,
+    pub ready_for_tasks: bool,
+    pub fresh_asp: bool,
+    pub assigned_service_id: Option<Uuid>,
     pub budget: Resources,
     pub allocated: Resources,
     pub available: Resources,
@@ -351,7 +354,7 @@ pub struct ManagedInventory {
     pub pending_applications: Vec<PendingApplicationDeployment>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Enroll {
     pub invitation: String,
     pub csr: String,
@@ -369,6 +372,9 @@ pub struct RenewEnrollment {
 pub struct Enrollment {
     pub pool_id: Uuid,
     pub certificate: String,
+    /// Public issuer of `certificate`, delivered over the authenticated ASP connection.
+    /// This never replaces the separately configured ASP HTTPS trust anchor.
+    pub agent_ca_pem: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -501,8 +507,18 @@ pub struct Report {
     pub detail: String,
 }
 
+/// A liveness observation only. ASP checks the appraised binding independently.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyBoot {
+    pub service_id: Uuid,
+    pub host_identity_sha256: [u8; 32],
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Poll {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_boot: Option<ReadyBoot>,
     pub capacity: Capacity,
     pub reports: Vec<Report>,
     #[serde(default)]

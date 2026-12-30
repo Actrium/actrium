@@ -9,6 +9,9 @@ export interface Pool {
   name: string;
   enabled: boolean;
   online: boolean;
+  fresh_asp: boolean;
+  assigned_service_id: string | null;
+  ready_for_tasks: boolean;
   capacity: {
     backend: string;
     architecture: string;

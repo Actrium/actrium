@@ -639,7 +639,7 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         };
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools VALUES (?1,'Fixture','fixture',1,?2,?3)",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) VALUES (?1,'Fixture','fixture',1,?2,?3)",
                 params![
                     pool.to_string(),
                     serde_json::to_string(&capacity)?,
@@ -1252,7 +1252,7 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         let pool_b = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools SELECT ?1,'Second','fixture-b',enabled,capacity,last_seen FROM pools WHERE id=?2",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) SELECT ?1,'Second','fixture-b',enabled,capacity,last_seen FROM pools WHERE id=?2",
                 params![pool_b.to_string(), pool_a.to_string()],
             )?;
             Ok(())
@@ -1312,7 +1312,7 @@ files = [{{ path = "worker.proto", fingerprint = "semantic:fixture" }}]
         let other_pool = Uuid::new_v4();
         store.tx(|tx| {
             tx.execute(
-                "INSERT INTO pools SELECT ?1,'Second','fixture-b',enabled,capacity,last_seen FROM pools WHERE id=?2",
+                "INSERT INTO pools (id,name,certificate_hash,enabled,capacity,last_seen) SELECT ?1,'Second','fixture-b',enabled,capacity,last_seen FROM pools WHERE id=?2",
                 params![other_pool.to_string(), pool.to_string()],
             )?;
             Ok(())

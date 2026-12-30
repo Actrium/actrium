@@ -124,6 +124,22 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
 
 For a macOS host, follow [Install the macOS Agent](#install-the-macos-agent).
 
+Enrollment and renewal return `pool_id`, `certificate` and `agent_ca_pem`.
+The last field contains only the public issuer of the Agent certificate.
+The Agent verifies the client chain, pool identity and local key before
+replacing the private enrollment record. The HTTPS root in `ca_certificate`
+is configured separately and never changes through enrollment. Provision
+that root through a trusted channel before sending the invitation.
+
+For rotation, configure `agent_ca` with both public certificates and set
+`agent_ca_key` to the new signing key. Restart the listener with the bundle.
+Retain the old root until all active Agents have renewed and polled with
+their replacement certificates. A retry with the same CSR returns the
+original certificate and issuer. A privileged VM controller can confirm
+a current or pending client certificate over mTLS with
+`GET /v1/agent/{id}/identity`. A successful check returns HTTP 204 and
+does not poll or authorize a workload.
+
 The Agent starts renewing its client certificate 14 days before expiration.
 If it has already expired, use an authenticated Loran Admin session to send
 `POST /admin/api/asp-management/pools/{id}/recovery-invitations` for the existing pool ID.
@@ -199,6 +215,56 @@ processes can be missed, and disk usage excludes files outside the runtime
 state. These limits are not OS-enforced quotas. Managed Workloads run as the
 Agent user and share its filesystem permissions. Use this pool for trusted
 Workloads. macOS Native and Actor Container profiles are not advertised.
+
+## Measured VM storage and boot authorization
+
+A Fresh VM heartbeat reports the Service and boot digest only while its
+Broker is available. The pool retains only the matching boot digest after
+checking the mTLS identity and approved Service. Busy heartbeats can still
+report readiness. A new boot or certificate requires a fresh observation.
+An online pool can still be waiting for its Broker. Existing Service
+starts and restarts return a conflict until the matching boot is ready.
+Initial preparation and independent approval remain available. An
+unclaimed start from a stopped Service can be canceled during a verified
+boot change. Claimed operations and unreleased GPU leases still block it.
+
+Each Fresh VM accepts one Service, including prepared reservations.
+Stop keeps the assignment. A successful deletion and confirmed GPU drain
+release the slot. The Agent includes its local Service ID (or null) in the
+nonce-bound mTLS boot query. The response echoes the pool, Agent key,
+OS root, boot identity, local Service ID and nonce. `waiting` preserves
+local state. `bound` supplies an independently approved binding. Only
+`released` for that same local Service confirms deletion. If A was deleted
+while offline and B is already approved, the Agent clears A first and
+queries again without a local Service ID before accepting B.
+
+The guest mounts its own data filesystem before enrollment. An injected
+`VmControl` can opt into `uses_live_storage` to supply the available bytes
+at enrollment and on each poll, including increases. A missing observation
+reports zero. Ordinary VM configurations retain their static ceiling.
+While `ready_for_tasks` is false, the Agent heartbeats without claiming work.
+ASP checks the current profile, CPU, memory and storage when placing a new
+Service. An existing Service retains its admitted deployment limits across
+Start, Restart and boot reauthorization. Lowering the reported capacity
+does not change those limits. The guest checks actual disk space locally
+when downloading, importing and unpacking the approved archive.
+
+The privileged controller reads the current Service and appraised boot via
+`POST /v1/agent/{id}/boot-binding` over mTLS. The response binds the nonce,
+OS root, boot identity, Agent public key, pool and Service. It contains no
+disk identifiers or mount permission. A lookup never changes an approval.
+
+Supply an independently appraised `FreshBootBinding` in the `boot` field of
+`DirectDeploymentApproval`. The `actrium/asp-direct-deployment/2` digest
+covers the boot, release and deployment. Administrator approval can now
+register the first boot or atomically retire the old boot of a drained pool.
+The key, OS and Service must match. Release all GPU leases and stop the
+previous placement first. A higher deployment generation is mandatory.
+Legacy volume-bound pool IDs remain reserved and require fresh enrollment.
+The separate `register_fresh_test_pool` and `rebind_fresh_test_pool`
+operations remain available to stage an appraised host before deployment,
+for example to collect the service inventory. Never use an Agent-reported
+boot identifier alone as evidence of a trusted boot.
 
 ## Install the VM Agent
 

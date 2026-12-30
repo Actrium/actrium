@@ -109,6 +109,24 @@ pub trait VmControl: Send + Sync {
         Box::pin(async { anyhow::bail!("VM provider does not support authorization delivery") })
     }
 
+    /// Opt in when the guest measures the mounted workload filesystem on
+    /// every poll. A missing observation then means zero available storage.
+    fn uses_live_storage(&self) -> bool {
+        false
+    }
+
+    /// Registration and reporting can precede the privileged VM broker.
+    /// While this returns false the Agent heartbeats without claiming work.
+    fn ready_for_tasks(&self) -> bool {
+        true
+    }
+
+    /// Identify the boot and Service served by the live Broker. Sending
+    /// capacity or a busy heartbeat alone cannot make a fresh VM ready.
+    fn ready_boot(&self) -> Option<asp_protocol::ReadyBoot> {
+        None
+    }
+
     /// A live storage ceiling. Zero keeps enrollment and control available,
     /// but this worker must not accept new package placements.
     fn storage_bytes(&self) -> Option<u64> {

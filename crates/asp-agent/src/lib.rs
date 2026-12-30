@@ -196,24 +196,29 @@ struct Deletion {
 }
 
 impl Config {
-    fn observed_storage(&self) -> u64 {
-        let ceiling = self.capacity.storage_bytes;
-        self.vm_control
-            .as_deref()
-            .and_then(VmControl::storage_bytes)
-            .map_or(ceiling, |bytes| ceiling.min(bytes))
-    }
-
     fn enrollment_capacity(&self) -> Capacity {
         let mut observed = self.capacity.clone();
-        observed.storage_bytes = self.observed_storage();
+        let Some(control) = self.vm_control.as_deref() else {
+            return observed;
+        };
+        let free = control.storage_bytes();
+        observed.storage_bytes = if control.uses_live_storage() {
+            free.unwrap_or(0)
+        } else {
+            free.map_or(observed.storage_bytes, |n| n.min(observed.storage_bytes))
+        };
         observed
     }
 
     fn check_vm_storage(&self, task: &Task) -> Result<()> {
-        if self.vm_control.is_some() {
+        // Fresh VMs check the actual download, spool and extraction space
+        // locally. Their reported capacity is for new placements only.
+        if let Some(control) = &self.vm_control
+            && !control.accepts_direct_deployments()
+        {
             ensure!(
-                (1..=self.observed_storage()).contains(&task.deployment.storage_bytes),
+                (1..=self.enrollment_capacity().storage_bytes)
+                    .contains(&task.deployment.storage_bytes),
                 "insufficient VM storage for deployment"
             );
         }
@@ -221,23 +226,27 @@ impl Config {
     }
 }
 
+fn clamp_guest_capacity(capacity: &mut Capacity) {
+    if let Ok(cpus) = std::thread::available_parallelism() {
+        capacity.cpu_millis = capacity.cpu_millis.min(cpus.get() as u64 * 1000);
+    }
+    if let Ok(stat) = fs::read_to_string("/proc/meminfo") {
+        if let Some(kib) = stat.lines().find_map(|line| {
+            line.strip_prefix("MemTotal:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        }) {
+            capacity.memory_bytes = capacity.memory_bytes.min(kib.saturating_mul(1024));
+        }
+    }
+}
+
 async fn capacity(config: &Config) -> Result<Capacity> {
     let mut capacity = config.enrollment_capacity();
     if matches!(capacity.backend, Backend::Vm | Backend::Macos) {
-        if let Ok(cpus) = std::thread::available_parallelism() {
-            capacity.cpu_millis = capacity.cpu_millis.min(cpus.get() as u64 * 1000);
-        }
-        if let Ok(stat) = fs::read_to_string("/proc/meminfo") {
-            if let Some(kib) = stat.lines().find_map(|line| {
-                line.strip_prefix("MemTotal:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u64>()
-                    .ok()
-            }) {
-                capacity.memory_bytes = capacity.memory_bytes.min(kib.saturating_mul(1024));
-            }
-        }
+        clamp_guest_capacity(&mut capacity);
         #[cfg(target_os = "macos")]
         if capacity.backend == Backend::Macos {
             let bytes = command(Path::new("/usr/sbin/sysctl"), &["-n", "hw.memsize"], None).await?;
@@ -521,6 +530,29 @@ fn pinned_vm_enrollment_needs_an_explicit_root() -> Result<()> {
     Ok(())
 }
 
+fn single_certificate(pem: &str) -> Result<rustls_pki_types::CertificateDer<'static>> {
+    use rustls_pki_types::{CertificateDer, pem::PemObject};
+    let mut lines = pem.lines();
+    ensure!(
+        pem.len() <= 16384
+            && lines.next() == Some("-----BEGIN CERTIFICATE-----")
+            && lines.next_back() == Some("-----END CERTIFICATE-----")
+            && lines.all(|line| !line.is_empty()
+                && line
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))),
+        "expected a single public certificate"
+    );
+    Ok(CertificateDer::from_pem_slice(pem.as_bytes())?)
+}
+
+fn parse_certificate(bytes: &[u8]) -> Result<x509_parser::certificate::X509Certificate<'_>> {
+    let (rest, cert) = x509_parser::parse_x509_certificate(bytes)
+        .map_err(|_| anyhow!("invalid Agent certificate"))?;
+    ensure!(rest.is_empty(), "trailing certificate data");
+    Ok(cert)
+}
+
 struct AgentSession {
     pool_id: Uuid,
     expires_at: time::OffsetDateTime,
@@ -529,12 +561,38 @@ struct AgentSession {
 
 impl AgentSession {
     fn new(config: &Config, enrollment: &Enrollment, private_key: &str) -> Result<Self> {
-        use rustls_pki_types::{CertificateDer, pem::PemObject};
+        use rcgen::PublicKeyData;
+        use rustls::{RootCertStore, pki_types::UnixTime, server::WebPkiClientVerifier};
 
-        let der = CertificateDer::from_pem_slice(enrollment.certificate.as_bytes())?;
-        let (_, certificate) = x509_parser::parse_x509_certificate(der.as_ref())
-            .map_err(|error| anyhow!("invalid Agent certificate: {error}"))?;
-        let identity = format!("{}{}", enrollment.certificate, private_key);
+        let der = single_certificate(&enrollment.certificate)?;
+        let certificate = parse_certificate(&der)?;
+        let ca = single_certificate(&enrollment.agent_ca_pem)?;
+        let issuer = parse_certificate(&ca)?;
+        ensure!(
+            issuer.is_ca() && issuer.validity().is_valid(),
+            "invalid Agent issuer"
+        );
+        let mut names = certificate.subject().iter_common_name();
+        ensure!(
+            !enrollment.pool_id.is_nil()
+                && !enrollment.pool_id.is_max()
+                && names.next().and_then(|v| v.as_str().ok())
+                    == Some(enrollment.pool_id.to_string().as_str())
+                && names.next().is_none()
+                && !certificate.is_ca()
+                && certificate.public_key().raw
+                    == rcgen::KeyPair::from_pem(private_key)?.subject_public_key_info(),
+            "Agent certificate does not match the pool and private key"
+        );
+        let mut roots = RootCertStore::empty();
+        roots.add(ca)?;
+        WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()?
+        .verify_client_cert(&der, &[], UnixTime::now())?;
+        let identity = format!("{}\n{}", enrollment.certificate.trim_end(), private_key);
         Ok(Self {
             pool_id: enrollment.pool_id,
             expires_at: certificate.validity().not_after.to_datetime(),
@@ -591,6 +649,72 @@ impl AgentSession {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn enrollment_validates_the_issuer_pool_and_key_before_atomic_rotation() -> Result<()> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    };
+    let dir = tempfile::tempdir()?;
+    let config: Config = serde_json::from_value(json!({
+        "asp_url":"https://asp.example/", "ca_certificate":dir.path().join("server-ca.pem"),
+        "state":dir.path(), "capacity":{"backend":"vm","architecture":"x86_64",
+            "cpu_millis":2000,"memory_bytes":4096,"storage_bytes":0,"profiles":[]}
+    }))?;
+    let server = rcgen::generate_simple_self_signed(vec!["asp.example".into()])?
+        .cert
+        .pem();
+    fs::write(&config.ca_certificate, &server)?;
+    let key = agent_private_key(dir.path())?;
+    let pool = Uuid::new_v4();
+    let issue = |id: Uuid| -> Result<Enrollment> {
+        let signer = KeyPair::generate()?;
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let agent_ca_pem = ca.self_signed(&signer)?.pem();
+        let mut leaf = CertificateParams::default();
+        leaf.distinguished_name
+            .push(DnType::CommonName, id.to_string());
+        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let certificate = leaf
+            .signed_by(&KeyPair::from_pem(&key)?, &Issuer::new(ca, signer))?
+            .pem();
+        Ok(Enrollment {
+            pool_id: id,
+            certificate,
+            agent_ca_pem,
+        })
+    };
+    let first = issue(pool)?;
+    let next = issue(pool)?;
+    AgentSession::persist(&config, first.clone(), &key, None)?;
+    let record = config.state.join("agent-enrollment.json");
+    let original = fs::read(&record)?;
+    let mut invalid = next.clone();
+    invalid.agent_ca_pem.clone_from(&first.agent_ca_pem);
+    assert!(AgentSession::persist(&config, invalid, &key, Some(pool)).is_err());
+    let mut wrong_pool = issue(Uuid::new_v4())?;
+    wrong_pool.pool_id = pool;
+    assert!(AgentSession::persist(&config, wrong_pool, &key, Some(pool)).is_err());
+    assert!(
+        AgentSession::persist(
+            &config,
+            next.clone(),
+            &KeyPair::generate()?.serialize_pem(),
+            Some(pool)
+        )
+        .is_err()
+    );
+    assert!(single_certificate(&format!("{}{}", next.agent_ca_pem, key)).is_err());
+    assert_eq!(fs::read(&record)?, original);
+    AgentSession::persist(&config, next.clone(), &key, Some(pool))?;
+    let saved: Enrollment = serde_json::from_slice(&fs::read(&record)?)?;
+    assert_eq!(saved.agent_ca_pem, next.agent_ca_pem);
+    assert_eq!(saved.certificate, next.certificate);
+    assert_eq!(fs::read_to_string(config.ca_certificate)?, server);
+    Ok(())
+}
+
 fn agent_private_key(state: &Path) -> Result<String> {
     let path = state.join("agent-key.pem");
     match fs::read_to_string(&path) {
@@ -638,11 +762,13 @@ async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
     let pool_id = match fs::read(config.state.join("agent-enrollment.json")) {
         Ok(bytes) => {
             let enrollment: Enrollment = serde_json::from_slice(&bytes)?;
-            let session = AgentSession::new(config, &enrollment, private_key)?;
-            if session.expires_at > time::OffsetDateTime::now_utc() {
-                return Ok(session);
+            let leaf = single_certificate(&enrollment.certificate)?;
+            if parse_certificate(&leaf)?.validity().not_after.to_datetime()
+                > time::OffsetDateTime::now_utc()
+            {
+                return AgentSession::new(config, &enrollment, private_key);
             }
-            Some(session.pool_id)
+            Some(enrollment.pool_id)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
@@ -899,13 +1025,23 @@ async fn run(config: Config) -> Result<()> {
             .vm_control
             .as_ref()
             .is_some_and(|control| control.accepts_direct_deployments());
+        let ready_boot = config.vm_control.as_ref().and_then(|c| c.ready_boot());
+        let waiting_for_broker = if fresh_asp_deployment_v1 {
+            ready_boot.is_none()
+        } else {
+            config
+                .vm_control
+                .as_ref()
+                .is_some_and(|c| !c.ready_for_tasks())
+        };
         let response = client
             .post(endpoint.clone())
             .json(&Poll {
+                ready_boot,
                 capacity: capacity.clone(),
                 reports: report.iter().cloned().collect(),
                 observations: fresh_observations(&mut observations, &mut completed_starts),
-                busy: false,
+                busy: waiting_for_broker,
                 managed_service_invite_v1: true,
                 fresh_asp_deployment_v1,
             })
@@ -956,6 +1092,11 @@ async fn run(config: Config) -> Result<()> {
         }
         if report.take().is_some() {
             fs::remove_file(&pending_path)?;
+        }
+        if waiting_for_broker {
+            ensure!(task.is_none(), "ASP dispatched work to a busy VM");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
         }
         if let Some(DeliveredTask {
             mut task,
@@ -1013,8 +1154,16 @@ async fn run(config: Config) -> Result<()> {
                     result = &mut work => break result?,
                     _ = tokio::time::sleep(Duration::from_secs(25)) => {
                         let mut current = capacity.clone();
-                        current.storage_bytes = config.observed_storage();
+                        let observed = config.enrollment_capacity();
+                        current.storage_bytes = observed.storage_bytes;
+                        current.profiles = observed.profiles;
+                        if fresh_asp_deployment_v1 {
+                            current.cpu_millis = observed.cpu_millis;
+                            current.memory_bytes = observed.memory_bytes;
+                            clamp_guest_capacity(&mut current);
+                        }
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
+                            ready_boot: config.vm_control.as_ref().and_then(|c| c.ready_boot()),
                             capacity: current, reports: Vec::new(),
                             observations: fresh_observations(&mut observations, &mut completed_starts), busy: true,
                             managed_service_invite_v1: true,
@@ -1699,7 +1848,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
             config.check_vm_storage(task)?;
             ensure!(
                 config
-                    .capacity
+                    .enrollment_capacity()
                     .profiles
                     .contains(&task.deployment.package.profile),
                 "Workload Profile no longer supported"
@@ -2984,10 +3133,61 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn measured_vm_reports_storage_before_the_broker_and_tracks_live_changes() -> Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Disk(AtomicU64);
+        impl VmControl for Disk {
+            fn uses_live_storage(&self) -> bool {
+                true
+            }
+            fn ready_for_tasks(&self) -> bool {
+                false
+            }
+            fn storage_bytes(&self) -> Option<u64> {
+                let current = self.0.load(Ordering::Relaxed);
+                (current != u64::MAX).then_some(current)
+            }
+            fn invoke(
+                &self,
+                _: VmRequest,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + '_>>
+            {
+                unreachable!()
+            }
+        }
+        let tmp = tempfile::tempdir()?;
+        let mut config: Config = serde_json::from_value(json!({
+            "state": tmp.path(), "asp_url":"https://asp.example", "ca_certificate":tmp.path().join("ca.pem"),
+            "capacity":{"backend":"vm","architecture":"x86_64","cpu_millis":1000,"memory_bytes":1024,
+                "profiles":["actr.container/1"],"storage_bytes":4096}
+        }))?;
+        let disk = Arc::new(Disk(AtomicU64::new(4096)));
+        config.vm_control = Some(disk.clone());
+        assert!(!disk.ready_for_tasks());
+        for (free, expected) in [
+            (4096, 4096),
+            (2048, 2048),
+            (8192, 8192),
+            (u64::MAX, 0),
+            (0, 0),
+        ] {
+            disk.0.store(free, Ordering::Relaxed);
+            assert_eq!(config.enrollment_capacity().storage_bytes, expected);
+            let current = capacity(&config).await?;
+            assert_eq!(current.storage_bytes, expected);
+            assert_eq!(current.profiles, ["actr.container/1"]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn vm_storage_is_observed_without_blocking_registration_or_teardown() -> Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
-        struct Disk(AtomicU64, std::sync::Mutex<Vec<VmRequest>>);
+        struct Disk(AtomicU64, std::sync::Mutex<Vec<VmRequest>>, bool);
         impl VmControl for Disk {
+            fn accepts_direct_deployments(&self) -> bool {
+                self.2
+            }
             fn storage_bytes(&self) -> Option<u64> {
                 Some(self.0.load(Ordering::Relaxed))
             }
@@ -3008,7 +3208,7 @@ mod tests {
             "capacity": {"backend":"vm", "architecture":"x86_64", "cpu_millis":1000,
                 "profiles":[], "storage_bytes":0, "memory_bytes":1024}
         }))?;
-        let disk = Arc::new(Disk(AtomicU64::new(0), Default::default()));
+        let disk = Arc::new(Disk(AtomicU64::new(0), Default::default(), false));
         config.vm_control = Some(disk.clone());
         let observed = config.enrollment_capacity();
         assert!(observed.profiles.is_empty());
@@ -3064,6 +3264,15 @@ mod tests {
                 VmRequest::Clean { service }
             ]
         );
+
+        config.vm_control = Some(Arc::new(Disk(AtomicU64::new(0), Default::default(), true)));
+        config.capacity.cpu_millis = 1;
+        config.capacity.memory_bytes = 1;
+        assert_eq!(config.enrollment_capacity().storage_bytes, 0);
+        for action in [Action::Start, Action::Restart] {
+            t.action = action;
+            config.check_vm_storage(&t)?;
+        }
         Ok(())
     }
 
@@ -4111,6 +4320,39 @@ allowed-capabilities = ["actr.receive", "fs.data.read-only"]
             format!("https://localhost:{}", address.port()),
             server,
         )
+    }
+
+    #[tokio::test]
+    async fn pinned_agent_checks_server_root_and_hostname_before_enrolling() -> Result<()> {
+        let ca = tempfile::NamedTempFile::new()?;
+        for (wrong_ca, wrong_host) in [(false, false), (true, false), (false, true)] {
+            let (certificate, origin, server) = tls_package_response(vec![], 0, false).await;
+            let anchor = if wrong_ca {
+                rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+                    .cert
+                    .pem()
+            } else {
+                certificate
+            };
+            fs::write(ca.path(), anchor)?;
+            let endpoint = if wrong_host {
+                origin.replace("localhost", "127.0.0.1")
+            } else {
+                origin
+            };
+            let result = asp_client(ca.path(), true, None)?
+                .post(format!("{endpoint}/v1/agent/enroll"))
+                .body("synthetic enrollment")
+                .send()
+                .await;
+            if wrong_ca || wrong_host {
+                assert!(result.unwrap_err().is_connect());
+            } else {
+                assert!(result?.status().is_success());
+            }
+            server.await?;
+        }
+        Ok(())
     }
 
     async fn package_server(
