@@ -51,7 +51,7 @@ impl SystemAppType {
             Self::GlobalSearch => "Search",
             Self::Login => "Login",
             Self::Debug => "Debug",
-            Self::StartPage => "New Tab",
+            Self::StartPage => "Start Page",
             Self::ActrDiscovery => "ACTR Discovery",
         }
     }

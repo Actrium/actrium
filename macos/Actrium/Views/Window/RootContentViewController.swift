@@ -1130,7 +1130,7 @@ struct MainWindowTabsView: View {
 
     /// Preferred and compressed widths for the inactive presentation.
     private func inactiveTabWidths(for tab: Tab) -> (preferred: CGFloat, minimum: CGFloat) {
-        let title = tab.title.isEmpty ? "New Tab" : tab.title
+        let title = tab.title.isEmpty ? "Start Page" : tab.title
         let titleWidth = ceil(
             (title as NSString).size(
                 withAttributes: [.font: NSFont.systemFont(ofSize: 12.5)]
@@ -1436,7 +1436,7 @@ struct MainWindowTabsView: View {
                     }
                     .help("Reveal Tab")
                     .accessibilityLabel(
-                        "Reveal \(tab.title.isEmpty ? "New Tab" : tab.title)"
+                        "Reveal \(tab.title.isEmpty ? "Start Page" : tab.title)"
                     )
                     .accessibilityAddTraits(.isButton)
             }
@@ -1973,7 +1973,7 @@ struct MainWindowTabsView: View {
         HStack(spacing: 7) {
             tabIdentityIcon(for: tab, expanded: false)
 
-            Text(tab.title.isEmpty ? "New Tab" : tab.title)
+            Text(tab.title.isEmpty ? "Start Page" : tab.title)
                 .font(.system(size: 12.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1991,7 +1991,7 @@ struct MainWindowTabsView: View {
             viewModel.switchToTab(id: tab.id)
         }
         .contextMenu { tabContextMenu(for: tab) }
-        .accessibilityLabel(tab.title.isEmpty ? "New Tab" : tab.title)
+        .accessibilityLabel(tab.title.isEmpty ? "Start Page" : tab.title)
     }
 
     private func activeTab(_ tab: Tab, showsGlassReflection: Bool = true) -> some View {
@@ -2031,7 +2031,7 @@ struct MainWindowTabsView: View {
             hoveredTabID = isInside ? tab.id : nil
         }
         .contextMenu { tabContextMenu(for: tab) }
-        .accessibilityLabel(tab.title.isEmpty ? "New Tab" : tab.title)
+        .accessibilityLabel(tab.title.isEmpty ? "Start Page" : tab.title)
         .accessibilityAddTraits(.isSelected)
     }
 
@@ -2263,7 +2263,7 @@ struct MainWindowTabsView: View {
             tabSurface(for: tab, isActive: true, isEditing: true)
         }
         .contentShape(tabShape(for: tab))
-        .accessibilityLabel("Address for \(tab.title.isEmpty ? "New Tab" : tab.title)")
+        .accessibilityLabel("Address for \(tab.title.isEmpty ? "Start Page" : tab.title)")
         .accessibilityAddTraits(.isSelected)
     }
 

@@ -76,7 +76,7 @@ extension CardStyle {
 
     /// Title text view - use this in SwiftUI views for visual consistency
     @ViewBuilder
-    static func titleText(_ title: String, placeholder: String = "New Tab") -> some View {
+    static func titleText(_ title: String, placeholder: String = "Start Page") -> some View {
         Text(title.isEmpty ? placeholder : title)
             .font(.system(size: titleFontSize, weight: titleFontWeight))
             .foregroundStyle(Color.primary.opacity(titleOpacity))
@@ -87,7 +87,7 @@ extension CardStyle {
     @ViewBuilder
     static func floatingTitleBar(
         title: String,
-        placeholder: String = "New Tab",
+        placeholder: String = "Start Page",
         onClose: @escaping () -> Void
     ) -> some View {
         HStack(spacing: titleBarItemSpacing) {

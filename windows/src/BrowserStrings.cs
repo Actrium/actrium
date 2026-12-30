@@ -29,7 +29,7 @@ internal static class BrowserStrings
             ["error.webViewProfile"] = "Actrium cannot open the WebView2 data folder. Check folder access and close other instances using it.",
             ["error.webViewEngine"] = "Actrium could not start the WebView2 browser engine. Check the runtime and data folder.",
             ["tab.retry"] = "Try again",
-            ["tab.defaultTitle"] = "New Tab",
+            ["tab.defaultTitle"] = "Start Page",
             ["tab.list"] = "Tabs",
 
             ["tab.loadingTitleFormat"] = "{0} ...",

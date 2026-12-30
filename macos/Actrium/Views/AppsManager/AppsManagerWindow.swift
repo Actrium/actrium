@@ -178,7 +178,7 @@ struct AppsManagerView: View {
         // Add all tabs (Apps), preferring the legacy record when one exists.
         for tab in viewModel.tabs {
             let tabId = tab.id
-            let name = tab.title.isEmpty ? "New Tab" : tab.title
+            let name = tab.title.isEmpty ? "Start Page" : tab.title
 
             if let processInfo = diagnosticsStore.processInfo(for: tabId) {
                 let metrics = processInfo.pid.flatMap {

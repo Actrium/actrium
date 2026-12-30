@@ -21,7 +21,7 @@ final class ToolbarManager: ObservableObject {
     // State
     private var canGoBack: Bool = false
     private var canGoForward: Bool = false
-    private var displayTitle: String = "New Tab"
+    private var displayTitle: String = "Start Page"
     private var isOverviewMode: Bool = false
     private var isBookmarked: Bool = false
     private var hasPendingSave: Bool = false
@@ -126,7 +126,7 @@ final class ToolbarManager: ObservableObject {
         }()
 
         displayTitle = {
-            guard let tab = viewModel.currentTab else { return "New Tab" }
+            guard let tab = viewModel.currentTab else { return "Start Page" }
             if case .web = tab.contentType, let host = tab.url?.host {
                 return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
             }
@@ -180,7 +180,7 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate {
     var canGoBack: Bool = false
     var canGoForward: Bool = false
     var isBookmarked: Bool = false
-    var displayTitle: String = "New Tab"
+    var displayTitle: String = "Start Page"
     var currentURL: String = ""
     var isOverviewMode: Bool = false
     var viewportWidth: CGFloat = 800

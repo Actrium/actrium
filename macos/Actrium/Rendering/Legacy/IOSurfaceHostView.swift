@@ -654,7 +654,7 @@ struct MultiProcessTabView: View {
                 NSLog("🔵 [DEBUG] MultiProcessTabView: Creating config with leftPanelDefaultVisible=\(tab.leftPanelDefaultVisible), rightPanelDefaultVisible=\(tab.rightPanelDefaultVisible)")
                 let config = TabXPCConfig(
                     tabId: processTabId.uuidString,
-                    title: tab.title.isEmpty ? "New Tab" : tab.title,
+                    title: tab.title.isEmpty ? "Start Page" : tab.title,
                     url: tab.url?.absoluteString,
                     htmlContent: tab.htmlContent,
                     unifiedScript: tab.unifiedScript,

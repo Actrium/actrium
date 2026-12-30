@@ -6,7 +6,9 @@ internal static class BrowserPdfPolicy
 
     public static string GetSuggestedFileName(string? title, string? address)
     {
-        var candidate = !string.IsNullOrWhiteSpace(title) && !string.Equals(title.Trim(), "New Tab", StringComparison.OrdinalIgnoreCase)
+        var candidate = !string.IsNullOrWhiteSpace(title)
+            && !string.Equals(title.Trim(), "Start Page", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(title.Trim(), "New Tab", StringComparison.OrdinalIgnoreCase)
             ? title
             : BrowserDownloadPolicy.GetSuggestedFileName(null, address);
         var sanitized = BrowserDownloadPolicy.SanitizeFileName(candidate);

@@ -245,7 +245,7 @@ internal sealed class BrowserSessionStore
     // above instead.
     internal static BrowserSessionTabSnapshot? NormalizeTab(BrowserSessionTabSnapshot tab)
     {
-        var title = string.IsNullOrWhiteSpace(tab.Title) ? "New Tab" : tab.Title.Trim();
+        var title = string.IsNullOrWhiteSpace(tab.Title) ? "Start Page" : tab.Title.Trim();
         var tabId = tab.Id;
         if (ActrAddressInput.TryGetRestoreAddress(tab.Address, out var actrAddress))
             return new BrowserSessionTabSnapshot(title, actrAddress, tabId);

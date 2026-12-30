@@ -39,7 +39,7 @@ enum SystemTabType: String, Codable {
         case .history: return "History"
         case .bookmarks: return "Favorites"
         case .debug: return "Debug"
-        case .startPage: return "New Tab"
+        case .startPage: return "Start Page"
         case .actrDiscovery: return "ACTR Discovery"
         }
     }

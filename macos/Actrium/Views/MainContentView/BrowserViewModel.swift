@@ -362,7 +362,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     func addNewTab(focusAddressBar: Bool = true, select: Bool = true) -> Tab {
         logger.debug("🆕 Start New Tab...")
         let newTab = Tab(
-            title: "New Tab",
+            title: "Start Page",
             systemTabType: .startPage,
             backgroundColor: AppColors.nativeTabBackgroundHex
         )

@@ -9,7 +9,7 @@ enum class SystemPage(
     val title: String,
     val appType: String,
 ) {
-    StartPage("about:blank", "New Tab", "startPage"),
+    StartPage("about:blank", "Start Page", "startPage"),
     History("about:history", "History", "history"),
     Bookmarks("about:bookmarks", "Favorites", "bookmarks"),
     Debug("about:debug", "Debug", "debug"),

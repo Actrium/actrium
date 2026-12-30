@@ -2,7 +2,7 @@ namespace Actrium.Windows;
 
 internal static class BrowserStartPagePolicy
 {
-    public const string Title = "New Tab";
+    public const string Title = "Start Page";
 
     public static BrowserStartPageContent Create(
         IReadOnlyList<BrowserBookmarkItemSnapshot> bookmarks,
