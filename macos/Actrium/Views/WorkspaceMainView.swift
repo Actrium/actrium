@@ -939,6 +939,7 @@ struct WorkspaceMainView: View {
         }
     }
 
+    // Kept out of `body`: inlining this hit test exceeded the Xcode 26 Release type-checker budget.
     private func shouldDismissAddressBarOnClick(_ event: NSEvent) -> Bool {
         guard useNativeToolbar else { return true }
         guard let window = event.window,
