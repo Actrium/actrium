@@ -501,10 +501,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       const url = tab.serviceCallUrl;
       return runActivity(() => callHttpService(url, request));
     };
-    if (requiresModule('host:fs') && Platform.OS !== 'macos' && Platform.OS !== 'windows') {
-      failMissingFeature('Workspace text editing is unavailable.');
-      return;
-    }
     const localStorage = bindNativeLocalStorage(
       storageBridge, tab.id, tab.localStorageDocumentId
     );
