@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppState, type AppStateStatus, NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  effectiveHealth, useAssurance,
-  type AssuranceBridge, type AssuranceScope,
+  effectiveHealth, sameScope, useAssurance,
+  type AssuranceBridge, type AssuranceReview, type AssuranceScope,
 } from './discovery-assurance';
 import {
   discoveredPackages, summarizeDiscovery,
@@ -20,6 +20,7 @@ export type RealmDiscoveryBridge = {
 } & AssuranceBridge;
 
 export type DiscoveryProgressEvent = { requestId: number; update: DiscoveryProgress }
+  | { assurance: AssuranceReview }
   | { topologyChanged: string }
   | { sourceChanged: string }
   | { reentered: string };
@@ -29,10 +30,11 @@ type DiscoveryProgress =
   | { kind: 'connected'; connection: DiscoveryConnection }
   | { kind: 'instances'; instances: InstanceLookup };
 type GraphContent = {
-  source?: ApplicationTab;
+  scope?: AssuranceScope;
   kind: 'graph';
   snapshot: DiscoverySnapshot;
   discovering: boolean;
+  renewal?: AssuranceReview;
   error?: string;
 };
 type Content =
@@ -121,6 +123,15 @@ function useDiscoveryContent({ tabId, source, onSelect, onInitialSource, bridge:
     let bindingId = source?.bindingId;
     const onProgress = (event: DiscoveryProgressEvent) => {
       if (!active) return;
+      if ('assurance' in event) {
+        setState(current => {
+          if (current.status !== 'ready' || current.content.kind !== 'graph') return current;
+          const graph = current.content;
+          if (!graph.scope || !sameScope(event.assurance.source, graph.scope)) return current;
+          return { status: 'ready', content: { ...graph, renewal: event.assurance } };
+        });
+        return;
+      }
       if ('requestId' in event) {
         if (source && event.requestId === requestId) {
           setState(current => applyDiscoveryProgress(current, event.update));
@@ -151,7 +162,11 @@ function useDiscoveryContent({ tabId, source, onSelect, onInitialSource, bridge:
       if (!current) return onSelect(null);
       bindingId = current.bindingId;
       const snapshot = await service.discover!(tabId, current.tabId, current.bindingId, requestId);
-      if (active) setState({ status: 'ready', content: { kind: 'graph', source: current, snapshot, discovering: false } });
+      const { discoveryId } = snapshot;
+      const scope = discoveryId
+        ? { tabId, sourceTabId: current.tabId, sourceBindingId: current.bindingId, discoveryId }
+        : undefined;
+      if (active) setState({ status: 'ready', content: { kind: 'graph', scope, snapshot, discovering: false } });
     }).catch((error: unknown) => {
       if (active) setState(current => discoveryFailed(current, error));
     });
@@ -196,24 +211,21 @@ type DiscoveryProps = {
 };
 
 function useGraph(props: DiscoveryProps) {
-  const { tabId, bridge } = props;
   const { state, reload } = useDiscoveryContent(props);
   const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
   const loading = state.status === 'loading' || graph?.discovering === true;
   const error = state.status === 'error' ? state.message : graph?.error;
-  const source = graph?.source;
-  const discoveryId = loading || error ? undefined : graph?.snapshot.discoveryId;
-  const scope = useMemo<AssuranceScope | undefined>(() => source && discoveryId
-    ? { tabId, sourceTabId: source.tabId, sourceBindingId: source.bindingId, discoveryId }
-    : undefined, [tabId, source, discoveryId]);
-  const assurance = useAssurance(scope, bridge);
+  const scope = graph?.scope;
+  const assurance = useAssurance(scope, props.bridge, graph?.renewal);
   const review = assurance.review;
   const application = effectiveHealth(review?.application, assurance.now);
   const applicationReason = application.unavailableCode ?? assurance.error;
   const graphInvalidated = applicationReason === 'discovery_service_changed' || applicationReason === 'STATE_CHANGED';
-  const snapshot = graphInvalidated && graph
-    ? { ...graph.snapshot, connection: undefined, instances: [] }
-    : graph?.snapshot;
+  const snapshot = useMemo(() => {
+    if (!graph) return;
+    if (graphInvalidated) return { ...graph.snapshot, connection: undefined, instances: [] };
+    return review?.instances ? { ...graph.snapshot, instances: review.instances } : graph.snapshot;
+  }, [graph, graphInvalidated, review?.instances]);
   const packages = useMemo(() => snapshot ? discoveredPackages(snapshot) : [], [snapshot]);
   const summary = summarizeDiscovery(packages, graphInvalidated ? [] : review?.rows ?? [], assurance.now, loading || assurance.checking);
   return { state, reload, loading, error, scope, assurance, application, applicationReason,
@@ -239,7 +251,10 @@ function DiscoveryView(props: DiscoveryProps) {
   };
   const row = currentNode(panel?.selection);
   const expired = !!panel?.digest && panel.digest !== row?.stateDigestHex;
-  const invalid = expired || (graphInvalidated && panel?.selection.kind !== 'Overview');
+  const selection = panel?.selection;
+  const removed = (selection?.kind === 'Node' || selection?.kind === 'Candidate')
+    && !!selection.id && !summary.instanceHealth.has(selection.id);
+  const invalid = expired || removed || (graphInvalidated && selection?.kind !== 'Overview');
   useEffect(() => {
     if (invalid) setPanel(undefined);
   }, [invalid]);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { InstanceLookup } from './discovery-graph';
 
 export type AssuranceScope = {
   tabId: string;
@@ -22,6 +23,7 @@ export type AssuranceReview = {
   reviewId: string;
   application: Health | null;
   rows: NodeHealth[];
+  instances?: InstanceLookup[];
 };
 
 export type AssuranceEvidence = {
@@ -124,13 +126,19 @@ export function assuranceError(error: unknown): string {
   return typeof code === 'string' && Object.hasOwn(assuranceReasons, code) ? code : 'VERIFIER_UNAVAILABLE';
 }
 
-export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<AssuranceBridge> | undefined) {
+export function useAssurance(
+  scope: AssuranceScope | undefined, bridge: Partial<AssuranceBridge> | undefined, renewal?: AssuranceReview,
+) {
   const [review, setReview] = useState<AssuranceReview | null>(null);
   const [error, setError] = useState<string | undefined>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    setReview(null);
+    setReview(renewal ?? null);
     setError(undefined);
+    if (renewal) {
+      setNow(Date.now());
+      return;
+    }
     if (!scope || !bridge?.getApplicationAssurance) return;
 
     let active = true;
@@ -146,7 +154,7 @@ export function useAssurance(scope: AssuranceScope | undefined, bridge: Partial<
       if (active) setError(assuranceError(failure));
     });
     return () => { active = false; };
-  }, [scope, bridge]);
+  }, [scope, bridge, renewal]);
 
   const current = scope && review && sameScope(review.source, scope) ? review : null;
   useEffect(() => {

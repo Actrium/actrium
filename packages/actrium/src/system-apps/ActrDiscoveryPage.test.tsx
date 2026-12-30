@@ -567,6 +567,78 @@ function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]):
   };
 }
 
+test('a shared red renewal replaces the signed deadline without polling or rediscovering', async () => {
+  jest.useFakeTimers();
+  downstream = ['search'];
+  let current!: AssuranceScope;
+  await show(async scope => {
+    current = scope;
+    return graphReview(scope, [['search', 'UNCONTROLLED']]);
+  });
+  await press('First app');
+  expect(appColor()).toBe(red);
+  await tap('node-search');
+  await act(async () => { jest.advanceTimersByTime(4_000); });
+  const renewed = graphReview(current, [['search', 'UNCONTROLLED']]);
+  await act(async () => progress({ assurance: renewed }));
+  await act(async () => { jest.advanceTimersByTime(2_000); });
+  expect(node('search')).toBe(red);
+  expect(appColor()).toBe(red);
+  expect(texts()).toContain('Actr details');
+  await act(async () => { jest.advanceTimersByTime(3_000); });
+  expect(node('search')).toBeUndefined();
+  expect(appColor()).toBeUndefined();
+  expect(texts()).not.toContain('Actr details');
+  expect(queryCount).toBe(1);
+});
+
+test('only the current graph accepts shared results and active binding changes', async () => {
+  downstream = ['search'];
+  let current!: AssuranceScope;
+  await show(async scope => {
+    current = scope;
+    return graphReview(scope, [['search', 'PRECHECK_CONTROLLED']]);
+  });
+  await press('First app');
+  const old = current;
+  await press('Refresh');
+  await act(async () => progress({ assurance: graphReview(old, [['search', 'UNCONTROLLED']]) }));
+  expect(appColor()).toBe(light);
+  const update = graphReview(current, [['other', 'UNCONTROLLED']]);
+  update.instances = [
+    { actrType: 'Front', actrIds: [], limitReached: false },
+    { actrType: 'Echo', actrIds: [], limitReached: false },
+    { actrType: 'Worker', actrIds: ['other'], limitReached: false },
+  ];
+  await act(async () => progress({ assurance: update }));
+  expect(button('node-search')).toBeUndefined();
+  expect(node('other')).toBe(red);
+  expect(appColor()).toBe(red);
+  expect(queryCount).toBe(2);
+});
+
+test('removing a node with no signed digest closes its inspector', async () => {
+  downstream = ['search'];
+  let current!: AssuranceScope;
+  await show(async scope => {
+    current = scope;
+    return graphReview(scope, []);
+  });
+  await press('First app');
+  await tap('node-search');
+  expect(texts()).toContain('Actr details');
+  const update = graphReview(current, []);
+  update.instances = [
+    { actrType: 'Front', actrIds: [], limitReached: false },
+    { actrType: 'Echo', actrIds: [], limitReached: false },
+    { actrType: 'Worker', actrIds: [], limitReached: false },
+  ];
+  await act(async () => progress({ assurance: update }));
+  expect(button('node-search')).toBeUndefined();
+  expect(texts()).not.toContain('Actr details');
+  expect(appColor()).toBeUndefined();
+});
+
 test('a bound downstream instance survives off → on → off without promoting missing evidence', async () => {
   downstream = ['bound-worker'];
   let notify: ((event: DiscoveryProgressEvent) => void) | undefined;
@@ -1292,6 +1364,32 @@ test('idle discovery does not poll and evidence expires at its own deadline', as
   await act(async () => { jest.advanceTimersByTime(5_000); });
   expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(false);
   expect(texts().some(text => text.includes('"evidence"'))).toBe(false);
+});
+
+test('a renewal during Raw JSON lookup keeps the in-flight evidence for the same digest', async () => {
+  let release!: () => void;
+  let current!: AssuranceScope;
+  let requests = 0;
+  detail = async input => {
+    requests++;
+    await new Promise<void>(resolve => { release = resolve; });
+    return validEvidence(input);
+  };
+  await show(async scope => {
+    current = scope;
+    return signedReview(scope);
+  });
+  await press('First app');
+  await tap('node-' + front);
+  const raw = screen!.root.findAllByType('Pressable').find(n => texts(n).includes('Raw JSON'))!;
+  await act(() => { void raw.props.onPress!(); });
+  const renewed = signedReview(current);
+  renewed.rows[0].validUntilMs = Date.now() + 60_000;
+  await act(async () => progress({ assurance: renewed }));
+  await act(async () => release());
+  expect(texts().some(text => text.includes('"workloadProfile": "keel"'))).toBe(true);
+  expect(requests).toBe(1);
+  expect(queryCount).toBe(1);
 });
 
 test('a late evidence response from a prior review cannot replace a newer request', async () => {

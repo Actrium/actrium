@@ -82,6 +82,12 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    static func updateDiscoveryAssurance(_ json: String) {
+        guard let instance, instance.hasListeners,
+              let review = try? JSONSerialization.jsonObject(with: Data(json.utf8)) else { return }
+        instance.sendEvent(withName: "realmDiscoveryProgress", body: ["assurance": review])
+    }
+
     static func topologyChanged(bindingId: String) {
         DispatchQueue.main.async {
             guard let instance, instance.hasListeners else { return }
@@ -405,6 +411,10 @@ final class RealmDiscoveryClient {
     }
 
     func receive(name: String, json: String) -> Bool {
+        if name == RealmDiscoveryRequest.assuranceEvent {
+            RealmService.updateDiscoveryAssurance(json)
+            return true
+        }
         guard name == RealmDiscoveryRequest.responseEvent else { return false }
         if let reply = try? JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(json.utf8)) {
             if case .progress = reply.payload {
