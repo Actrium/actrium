@@ -939,7 +939,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                         (
                             name.clone(),
                             if !*implemented {
-                                CapabilityClass::UnimplementedHostCapabilityPrecheck
+                                CapabilityClass::UnimplementedHostCapability
                             } else if name == "net.https" {
                                 CapabilityClass::PossibleEgress
                             } else {

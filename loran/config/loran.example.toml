@@ -229,7 +229,7 @@ renewal_token_secret = "<generate-distinct-renewal-token-secret-openssl-rand-bas
 
 # Bundled verifier policy for new Realms. Requires HTTPS Authority and Issuer.
 # [services.verifier]
-# default_policy = "bundled-v2"
+# default_policy = "bundled-v1"
 
 # Optional read-only inspection for managed apps. Requires a configured Verifier
 # and hosted ASP. Each read follows the current signed Profile and live binding.

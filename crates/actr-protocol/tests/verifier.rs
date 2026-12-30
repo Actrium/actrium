@@ -366,7 +366,7 @@ fn check_package_policy(profile: &str, isolation: &str) {
                 ("net.https".into(), CapabilityClass::PossibleEgress),
                 (
                     "missing".into(),
-                    CapabilityClass::UnimplementedHostCapabilityPrecheck,
+                    CapabilityClass::UnimplementedHostCapability,
                 ),
             ]
             .into(),
