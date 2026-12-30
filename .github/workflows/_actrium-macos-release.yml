@@ -6,6 +6,7 @@ on:
       source_sha: { required: true, type: string }
       tag: { required: false, type: string, default: "" }
       publish: { required: true, type: boolean }
+      replace_assets: { required: false, type: boolean, default: true }
       internal_test: { required: false, type: boolean, default: false }
       signed_dry_run: { required: false, type: boolean, default: false }
     secrets:
@@ -23,7 +24,7 @@ permissions:
 jobs:
   package:
     name: Build and publish Actrium DMG
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 180
     permissions:
       contents: write
@@ -237,6 +238,7 @@ jobs:
       - name: Attach assets to the official Release
         if: inputs.publish && inputs.tag != ''
         env:
+          REPLACE_ASSETS: ${{ inputs.replace_assets }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -245,7 +247,9 @@ jobs:
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
           gh release view "$TAG" --json isPrerelease,isDraft --jq '.isPrerelease or .isDraft' | grep -qx false
           asset="macos/dist/$MACOS_DMG_ASSET"
-          gh release upload "$TAG" "$asset" "$asset.sha256" --clobber
+          upload_args=("$asset" "$asset.sha256")
+          if [[ "$REPLACE_ASSETS" == true ]]; then upload_args+=(--clobber); fi
+          gh release upload "$TAG" "${upload_args[@]}"
           gh release view "$TAG" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record the Release Train result

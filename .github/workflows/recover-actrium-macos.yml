@@ -1,0 +1,71 @@
+name: Recover Actrium macOS DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag (e.g. v0.18.0).
+        required: true
+        type: string
+      dry_run:
+        description: Sign, notarize and verify the DMG without attaching it to the release.
+        required: true
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: recover-actrium-macos-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_sha: ${{ steps.release.outputs.release_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve a stable release from main
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          subject=$(git show -s --format=%s "$sha")
+          [[ "$subject" =~ ^"chore(release): basic train $TAG"(\ \(#[0-9]+\))?$ ]]
+          gh release view "$TAG" --json isDraft,isPrerelease,assets |
+            jq -e --arg dmg "Actrium_${TAG}_macos-arm64.dmg" '
+              (.isDraft == false and .isPrerelease == false) and
+              all(.assets[]; .name != $dmg and .name != ($dmg + ".sha256"))' >/dev/null
+          echo "release_sha=$sha" >> "$GITHUB_OUTPUT"
+
+  recover:
+    needs: resolve
+    permissions:
+      contents: write
+    uses: ./.github/workflows/_actrium-macos-release.yml
+    with:
+      tag: ${{ inputs.tag }}
+      source_sha: ${{ needs.resolve.outputs.release_sha }}
+      publish: ${{ !inputs.dry_run }}
+      signed_dry_run: ${{ inputs.dry_run }}
+      replace_assets: false
+    secrets:
+      MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+      MACOS_HOST_PROFILE_BASE64: ${{ secrets.MACOS_HOST_PROFILE_BASE64 }}
+      MACOS_RENDERER_PROFILE_BASE64: ${{ secrets.MACOS_RENDERER_PROFILE_BASE64 }}
+      MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+      MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
