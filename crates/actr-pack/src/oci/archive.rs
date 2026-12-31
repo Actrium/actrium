@@ -105,7 +105,7 @@ impl OciArchive {
         Self::snapshot_with(source, limits, tempfile::tempfile()?)
     }
 
-    pub(crate) fn snapshot_in(
+    pub fn snapshot_in(
         source: impl Read,
         limits: OciLimits,
         directory: &Path,

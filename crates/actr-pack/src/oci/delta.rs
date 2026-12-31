@@ -91,7 +91,7 @@ impl Index {
         let mut segments = Vec::new();
         let mut offset = 0_u64;
         for blob in layers {
-            require(blob.offset >= offset, "overlapping OCI blobs")?;
+            require(blob.offset >= offset, "overlapping OCI package ranges")?;
             if offset < blob.offset {
                 segments.push(hash_segment(
                     file,
@@ -101,7 +101,7 @@ impl Index {
                 )?);
             }
             let segment = hash_segment(file, blob.offset, blob.length, &mut archive_hash)?;
-            require(segment.sha256 == blob.sha256, "OCI blob digest mismatch")?;
+            require(segment.sha256 == blob.sha256, "OCI payload digest mismatch")?;
             offset = blob
                 .offset
                 .checked_add(blob.length)
@@ -127,7 +127,7 @@ impl Index {
         Ok(index)
     }
 
-    /// Index any hosted package. Container archives expose reusable OCI blobs.
+    /// Index any hosted package. Containers expose OCI layers and large resources.
     pub fn from_package(file: &mut File) -> Result<Self, PackError> {
         let size = file.metadata()?.len();
         require(
@@ -149,20 +149,50 @@ impl Index {
     }
 }
 
-/// Find candidate OCI blobs in an existing package without reading their bodies.
+/// Find reusable ranges without reading payloads. Callers must check the bytes
+/// against the digest before accepting any candidate from a previous archive.
 pub fn layers(file: &mut File) -> Result<Vec<Segment>, PackError> {
     let archive_size = file.metadata()?.len();
     require(
         (1..=MAX_ARCHIVE_BYTES).contains(&archive_size),
         "OCI archive exceeds delta size limit",
     )?;
-    let (start, length) = {
+    let (start, length, mut resources) = {
         let mut zip = archive::open_zip(&mut *file)?;
         let (manifest, _) = read_actr_package_manifest(&mut zip)?;
         require(
             manifest.workload.profile == CONTAINER_PROFILE,
             "delta indexes require an OCI package",
         )?;
+        // Keep small files in the surrounding ranges. Isolating every config
+        // file would turn a single request into many tiny header/body pairs.
+        let mut resources = Vec::new();
+        for resource in manifest
+            .files
+            .iter()
+            .filter(|e| e.role == "resource" && e.size >= 1 << 20)
+        {
+            let entry = zip.by_name(&resource.path)?;
+            let offset = entry
+                .data_start()
+                .ok_or_else(|| invalid("missing resource offset"))?;
+            require(
+                entry.is_file()
+                    && !entry.encrypted()
+                    && entry.compression() == zip::CompressionMethod::Stored
+                    && entry.compressed_size() == resource.size
+                    && entry.size() == resource.size
+                    && offset
+                        .checked_add(resource.size)
+                        .is_some_and(|end| end <= archive_size),
+                "invalid stored resource range",
+            )?;
+            resources.push(Segment {
+                offset,
+                length: resource.size,
+                sha256: resource.sha256.to_ascii_lowercase(),
+            });
+        }
         let entry = zip.by_name(&manifest.workload.entry)?;
         require(
             entry.compression() == zip::CompressionMethod::Stored
@@ -174,6 +204,7 @@ pub fn layers(file: &mut File) -> Result<Vec<Segment>, PackError> {
                 .data_start()
                 .ok_or_else(|| invalid("missing OCI image byte offset"))?,
             entry.size(),
+            resources,
         )
     };
     require(
@@ -183,14 +214,23 @@ pub fn layers(file: &mut File) -> Result<Vec<Segment>, PackError> {
         "OCI image exceeds archive size",
     )?;
     let view = Window::new(file, start, length)?;
-    Ok(layout::blob_ranges(view, length)?
+    let mut ranges: Vec<_> = layout::blob_ranges(view, length)?
         .into_iter()
         .map(|(offset, length, sha256)| Segment {
             offset: start + offset,
             length,
             sha256,
         })
-        .collect())
+        .collect();
+    // Each isolated payload adds at most two segments, including the gap
+    // before it. Preserve the existing OCI layout when nearing the index cap.
+    let budget = ((MAX_SEGMENTS - 1) / 2).saturating_sub(ranges.len());
+    if resources.len() > budget {
+        resources.sort_by_key(|s| std::cmp::Reverse(s.length));
+        resources.truncate(budget);
+    }
+    ranges.extend(resources);
+    Ok(ranges)
 }
 
 fn hash_segment(

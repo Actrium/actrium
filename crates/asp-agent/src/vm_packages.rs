@@ -78,19 +78,33 @@ pub(super) async fn fetch(
     );
     // Never use the enrolled Agent's client certificate or ambient system roots.
     let client = asp_client(ca, true, None).map_err(|_| anyhow!("invalid package TLS settings"))?;
-    let response = client
-        .get(url)
-        .timeout(PACKAGE_DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .map_err(|_| anyhow!("package request failed"))?;
-    ensure!(
-        response.status() == StatusCode::OK,
-        "package request rejected"
-    );
-    let staged = stage_download(response, destination, limit, &service.sha256)
-        .await
-        .map_err(|_| anyhow!("package transfer failed or exceeded its byte budget"))?;
+    let staged = match crate::delta::try_download(
+        &client,
+        &url,
+        destination,
+        limit,
+        PACKAGE_DOWNLOAD_TIMEOUT,
+        &service.sha256,
+    )
+    .await
+    {
+        Ok(Some(staged)) => staged,
+        Ok(None) | Err(_) => {
+            let response = client
+                .get(url)
+                .timeout(PACKAGE_DOWNLOAD_TIMEOUT)
+                .send()
+                .await
+                .map_err(|_| anyhow!("package request failed"))?;
+            ensure!(
+                response.status() == StatusCode::OK,
+                "package request rejected"
+            );
+            stage_download(response, destination, limit, &service.sha256)
+                .await
+                .map_err(|_| anyhow!("package transfer failed or exceeded its byte budget"))?
+        }
+    };
     let file = staged.as_file();
     file.set_permissions(fs::Permissions::from_mode(0o400))?;
     file.sync_all()?;

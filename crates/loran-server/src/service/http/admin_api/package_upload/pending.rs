@@ -233,18 +233,19 @@ impl PendingSegments {
         }
     }
 
-    pub(super) fn cache(
-        &self,
-        segment: &Segment,
-        mut source: NamedTempFile,
-    ) -> Result<(), PackError> {
+    pub(super) fn cache(&self, segment: &Segment, source: NamedTempFile) -> Result<(), PackError> {
         if segment.length > self.max_bytes || self.max_segments == 0 {
             return Err(PackError::InvalidPackage(
                 "Segment exceeds the pending upload budget.".into(),
             ));
         }
-        source.as_file_mut().rewind()?;
-        copy_verified(segment, source.as_file_mut(), io::sink())?;
+        // The HTTP receiver hashes the staged stream before handing it off.
+        // Commit independently authenticates the bytes during assembly.
+        if source.as_file().metadata()?.len() != segment.length {
+            return Err(PackError::InvalidPackage(
+                "Unexpected staged length.".into(),
+            ));
+        }
         let _lock = self.lock()?;
         self.collect(Some(segment))?;
         let destination = self.store.blob_path(&segment.sha256)?;
@@ -273,7 +274,6 @@ impl PendingSegments {
         let mut added = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut missing = Vec::new();
-        let mut bytes = 0;
         for segment in &index.segments {
             if !seen.insert(segment.sha256.as_str()) {
                 continue;
@@ -287,17 +287,38 @@ impl PendingSegments {
                 .and_then(|file| copy_verified(segment, file, io::sink()))
                 .is_err()
             {
-                bytes += segment.length;
                 missing.push(segment);
             }
         }
-        self.collect_with(None, bytes, &BTreeSet::new())?;
         if !added.is_empty() {
             Publication::record(&self.directory, index, added)?;
         }
         let result = (|| {
             let staging = self.incoming_dir();
+            let mut copies = Vec::new();
+            let mut bytes = 0;
+            fs::create_dir_all(published.blobs_dir())?;
             for segment in missing {
+                // Keep the pending name until the index commits so rollback can
+                // still retry. Recheck its bytes, since the upload may predate
+                // this commit.
+                let pending = self.store.blob_path(&segment.sha256)?;
+                let destination = published.blob_path(&segment.sha256)?;
+                if pending.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && self
+                        .store
+                        .open_blob(segment)
+                        .and_then(|file| copy_verified(segment, file, io::sink()))
+                        .is_ok()
+                    && fs::hard_link(&pending, destination).is_ok()
+                {
+                    continue;
+                }
+                bytes += segment.length;
+                copies.push(segment);
+            }
+            self.collect_with(None, bytes, &seen)?;
+            for segment in copies {
                 archive.seek(SeekFrom::Start(segment.offset))?;
                 published.cache_segment_staged(
                     segment,
@@ -393,6 +414,45 @@ mod tests {
         assert!(!orphan.exists());
         assert!(published.open_blob(&segment).is_ok());
         assert!(pending.store.open_blob(&recent).is_ok());
+    }
+
+    #[test]
+    fn publication_reuses_verified_pending_file_and_repairs_damaged_pending_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = PendingSegments::new(dir.path());
+        let published = Store::new(dir.path());
+        let first = stage(&pending, b"first", 0);
+        let mut second = stage(&pending, b"second", 0);
+        second.offset = first.length;
+        let original = pending.store.open_blob(&first).unwrap();
+        fs::write(pending.store.blob_path(&second.sha256).unwrap(), b"broken").unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"firstsecond").unwrap();
+        let index = Index {
+            version: 1,
+            archive_sha256: actr_protocol::realm_membership::body_sha256(b"firstsecond"),
+            archive_size: 11,
+            segments: vec![first.clone(), second.clone()],
+        };
+        pending.publish(&published, &index, &mut file).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                original.metadata().unwrap().ino(),
+                published
+                    .open_blob(&first)
+                    .unwrap()
+                    .metadata()
+                    .unwrap()
+                    .ino()
+            );
+        }
+        drop(original);
+        assert!(pending.store.open_blob(&first).is_err());
+        let mut output = Vec::new();
+        published.assemble(&index, &mut output).unwrap();
+        assert_eq!(output, b"firstsecond");
     }
 
     #[test]

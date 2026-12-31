@@ -343,6 +343,81 @@ mod tests {
     }
 
     #[test]
+    fn resource_delta_survives_moved_offsets() {
+        use crate::oci::delta::{Index, Store, layers};
+        use std::io::{Read, Seek, SeekFrom};
+
+        let (base, key) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let limits = OciLimits::default();
+        let store = Store::new(dir.path().join("cache"));
+        let model = vec![42; 2 << 20];
+        let mut previous_offset = None;
+        for revision in [1, 2] {
+            let runtime = vec![revision; (1 << 20) + usize::from(revision)];
+            let small = b"configuration";
+            let files = [
+                resource("resources/engine/runtime.squashfs", &runtime),
+                resource("resources/model/shard", &model),
+                resource("resources/settings", small),
+            ];
+            let raw = prepare(&base, &files, limits).unwrap();
+            let sig = sign(&base, &files, &raw, &key, limits).unwrap();
+            let path = dir.path().join(format!("v{revision}.actr"));
+            let receipt = assemble(
+                &base,
+                &raw,
+                &sig,
+                |name: &str| {
+                    Ok(match name {
+                        "resources/engine/runtime.squashfs" => runtime.as_slice(),
+                        "resources/model/shard" => model.as_slice(),
+                        _ => small.as_slice(),
+                    })
+                },
+                &path,
+                limits,
+            )
+            .unwrap();
+            let mut file = File::open(&path).unwrap();
+            let index = Index::from_package(&mut file).unwrap();
+            assert_eq!(index.archive_sha256, hex::encode(receipt.sha256));
+            let candidates = layers(&mut file).unwrap();
+            let shard = candidates
+                .iter()
+                .find(|s| s.sha256 == hex::encode(files[1].sha256))
+                .unwrap();
+            assert!(index.segments.contains(shard));
+            assert!(
+                candidates
+                    .iter()
+                    .any(|s| s.sha256 == hex::encode(files[0].sha256))
+            );
+            assert!(
+                !candidates
+                    .iter()
+                    .any(|s| s.sha256 == hex::encode(files[2].sha256))
+            );
+            if let Some(offset) = previous_offset {
+                assert_ne!(shard.offset, offset);
+                assert!(store.open_blob(shard).is_ok());
+            }
+            previous_offset = Some(shard.offset);
+            for part in &index.segments {
+                if store.open_blob(part).is_err() {
+                    file.seek(SeekFrom::Start(part.offset)).unwrap();
+                    store
+                        .cache_segment(part, (&mut file).take(part.length))
+                        .unwrap();
+                }
+            }
+            let mut assembled = Vec::new();
+            store.assemble(&index, &mut assembled).unwrap();
+            assert_eq!(assembled, fs::read(&path).unwrap());
+        }
+    }
+
+    #[test]
     fn stream_signed_metadata_and_payloads_without_replacing_a_destination() {
         let (base, key) = fixture();
         let dir = tempfile::tempdir().unwrap();

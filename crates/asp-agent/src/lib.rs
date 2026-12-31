@@ -1,4 +1,5 @@
 //! ASP enrollment, deployment and reconciliation shared by VM compositions.
+mod delta;
 mod prepositioned;
 pub mod vm_control;
 mod vm_packages;
@@ -2395,6 +2396,16 @@ async fn download_with_trust(
             &owned_client
         }
     };
+    match delta::try_download(client, &url, path, limit, timeout, expected_sha256).await {
+        Ok(Some(staged)) => {
+            staged.persist(path)?;
+            return Ok(());
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::debug!(%error, "delta package download failed; falling back to full download");
+        }
+    }
     let response = client
         .get(url)
         .timeout(timeout)
