@@ -197,7 +197,11 @@ final class RendererProcessPool: ObservableObject {
     var canWriteReference: ((UUID, Int) -> Bool)? {
         didSet { localStorage.canWriteReference = canWriteReference }
     }
-    var fileImportWindow: ((UUID, Int) -> NSWindow?)?
+    var fileImportWindow: ((UUID, Int) -> NSWindow?)? {
+        didSet {
+            localStorage.canAccessOriginal = { [weak self] tab, key in self?.fileImportWindow?(tab, key) != nil }
+        }
+    }
     var fileExportWindow: ((UUID, Int) -> NSWindow?)?
     var fingerprintWorkerMap: [String: String] = [:]
     var systemWorkerId: String?

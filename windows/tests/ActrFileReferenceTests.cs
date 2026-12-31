@@ -2,6 +2,24 @@ using Actrium.Windows;
 
 internal static class ActrFileReferenceTests
 {
+    private static void VerifyRestoration(string root)
+    {
+        var path = Path.Combine(root, "restore.txt");
+        File.WriteAllText(path, "original");
+        using var first = new ActrFileReferences();
+        var id = first.Select([path]).Single().FileId;
+        var grant = first.OriginalGrant(id);
+        first.Dispose();
+        using var next = new ActrFileReferences();
+        var restored = next.Restore(id, grant);
+        Check(restored.FileId == id && restored.Version != id && restored.Size == 8);
+        next.Release(id);
+        File.Move(path, path + ".old");
+        File.WriteAllText(path, "replaced");
+        Reject<IOException>(() => next.Restore(id, grant));
+        Reject<FileNotFoundException>(() => next.Acquire(id));
+    }
+
     internal static async Task RunAsync()
     {
         var id = Guid.NewGuid();
@@ -28,6 +46,7 @@ internal static class ActrFileReferenceTests
                 Check(ActrFileReferences.AllowsExternalPreview(name));
             foreach (var name in new[] { "setup.msi", "run.exe", "doc.pdf.bat", "run.ps1", "link.lnk", "a.html", "unknown" })
                 Check(!ActrFileReferences.AllowsExternalPreview(name));
+            if (OperatingSystem.IsWindows()) VerifyRestoration(root.FullName);
             await VerifyTextPreviewAsync(root.FullName);
             var path = Path.Combine(root.FullName, "attachment.txt");
             const int size = 16 * 1024 * 1024;

@@ -75,6 +75,62 @@ internal sealed class ActrFileReferences : IDisposable
         return selected.Select(file => file.Info).ToArray();
     }
 
+    private sealed record Grant(string Path, ulong Volume, Guid File, long Created);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInfo
+    {
+        public ulong Volume;
+        public Guid File;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileId(SafeFileHandle handle, int informationClass, out FileIdInfo info, uint size);
+
+    private static Grant Identify(SelectedFile file)
+    {
+        const int fileIdInfo = 18;
+        if (file.Kind != Source.Picker || !GetFileId(file.Handle, fileIdInfo, out var info,
+                (uint)Marshal.SizeOf<FileIdInfo>()) || info.File == Guid.Empty)
+            throw new IOException("Cannot identify the selected original.");
+        return new Grant(file.OriginalPath, info.Volume, info.File, File.GetCreationTimeUtc(file.Handle).Ticks);
+    }
+
+    internal string OriginalGrant(Guid id)
+    {
+        lock (gate)
+        {
+            if (!files.TryGetValue(id, out var file)) throw new IOException("The original is unavailable.");
+            return JsonSerializer.Serialize(Identify(file));
+        }
+    }
+
+    internal Metadata Restore(Guid id, string value)
+    {
+        var grant = JsonSerializer.Deserialize<Grant>(value) ?? throw new IOException("Invalid original grant.");
+        var selected = Open(grant.Path, Source.Picker, id);
+        try
+        {
+            if (Identify(selected) != grant) throw new IOException("The original was replaced. Select it again.");
+            lock (gate)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (files.TryGetValue(id, out var live))
+                {
+                    if (Identify(live) != grant) throw new IOException("The original changed.");
+                    return live.Info;
+                }
+                if (files.Count >= MaximumFiles) throw new IOException("Too many selected files.");
+                files.Add(id, selected);
+                var info = selected.Info;
+                selected = null;
+                return info;
+            }
+        }
+        finally { selected?.Handle.Dispose(); }
+    }
+
     public Lease Acquire(Guid id)
     {
         lock (gate)

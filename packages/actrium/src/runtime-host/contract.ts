@@ -139,7 +139,7 @@ export const FILE_READ_CHUNK_BYTES = 256 * 1024;
 
 export type FileImportFile = { name: string; base64: string; thumbnailBase64?: string };
 export type CachedFileImport = {
-  fileId: string; name: string; size: number; type?: string; thumbnailBase64?: string; canPreview?: boolean;
+  fileId: string; name: string; size: number; type?: string; thumbnailBase64?: string; canPreview?: boolean; persistent?: boolean;
 };
 export type CachedFileInput = { fileId: string; reference?: boolean };
 export type FileReadInput = { fileId: string; offset: number; version?: string };
@@ -148,6 +148,7 @@ export type FileImportPickInput = {
   accept?: string[];
   multiple?: boolean;
   cache?: boolean;
+  persist?: boolean;
   reference?: boolean;
 };
 export type FileImportPickOutput = { files: (FileImportFile | CachedFileImport)[] };
@@ -178,7 +179,7 @@ function parseExport(value: unknown): FileExportSaveInput {
   return { action, transfer, offset, base64 };
 }
 
-type StoredFile = { fileId: string; version?: string; name: string; size: number; type: string };
+type StoredFile = { persistent?: boolean; fileId: string; version?: string; name: string; size: number; type: string };
 type TextWrite = ({ name: string } | { fileId: string }) & { content: string };
 type TextEdit = { fileId: string; newString: string } & (
   | { oldString: string; replaceAll?: boolean }
@@ -257,7 +258,7 @@ function parseStorageWrite(value: unknown): StorageWrite {
 export function parseStoredFile(value: unknown): StoredFile {
   const file = parsePickedFile(value, 'stored file');
   if (!('fileId' in file)) throw new Error('Expected stored file metadata.');
-  return { ...fileVersion(value), fileId: file.fileId, type: file.type ?? '', name: file.name, size: file.size };
+  return { ...(file.persistent ? { persistent: true } : {}), ...fileVersion(value), fileId: file.fileId, type: file.type ?? '', name: file.name, size: file.size };
 }
 
 export type FileExportSaveOutput = { saved: boolean };
@@ -322,6 +323,7 @@ function parsePickedFile(value: unknown, label: string): FileImportFile | Cached
     const canPreview = optionalBoolean(file.canPreview, `${label}.canPreview`);
     return {
       name, fileId: parseCachedFileId(file.fileId), ...preview,
+      ...(file.persistent === true ? { persistent: true } : {}),
       size: requireNumber(file.size, `${label}.size`, { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }),
       ...(file.type === undefined ? {} : { type: requireString(file.type, `${label}.type`, true) }),
       ...(canPreview === undefined ? {} : { canPreview }),
@@ -959,6 +961,9 @@ export const contract = defineKeelContract({
         schema: {
           parseInput: (value) => {
             const input = asObject(value, 'file-import.pick input');
+            if (input.persist === true && (input.reference !== true || input.source === 'photos')) {
+              throw new Error('Only selected originals can be retained.');
+            }
             if (input.cache === true && input.reference === true) throw new Error('Select one file representation.');
             return {
               source: input.source === undefined ? undefined : requireEnum(
@@ -975,6 +980,7 @@ export const contract = defineKeelContract({
                 input.multiple,
                 'file-import.pick input.multiple'
               ),
+              ...(input.persist === undefined ? {} : { persist: optionalBoolean(input.persist, 'file-import.pick input.persist') }),
               ...(input.cache === undefined ? {} : { cache: optionalBoolean(input.cache, 'file-import.pick input.cache') }),
               ...(input.reference === undefined ? {} : { reference: optionalBoolean(input.reference, 'file-import.pick input.reference') }),
             };

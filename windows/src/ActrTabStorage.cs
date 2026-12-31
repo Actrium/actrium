@@ -23,6 +23,7 @@ internal sealed class ActrTabStorage : IDisposable
         this.permissions = permissions;
     }
 
+    internal Func<Guid, string, string?, CancellationToken, Task<string>>? Original { get; set; }
     internal Func<Guid, string, CancellationToken, Task<string>>? EditReference { get; set; }
 #endif
 
@@ -116,13 +117,15 @@ internal sealed class ActrTabStorage : IDisposable
         var allowed = operation switch
         {
             "fileSave" => action is "write" or "abort" or "finish",
-            "fileGet" => action is "get" or "open",
-            "fileRemove" => action == "remove",
+            "fileGet" => action is "get" or "open" or "retain" or "refresh" or "restore",
+            "fileRemove" => action is "remove" or "forget",
             _ => action == operation
         };
         if (!allowed) throw new InvalidDataException("Invalid file operation.");
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
         cancellation.ThrowIfCancellationRequested();
+        if (action is "retain" or "refresh" or "restore" or "forget")
+            return OriginalAsync(action, command.RootElement.GetProperty("fileId").GetGuid(), cancellation);
         if (module == "host:fs" && command.RootElement.TryGetProperty("reference", out var reference) && reference.GetBoolean())
         {
             if (!permissions.Contains("host:file-reference.write") && !permissions.Contains("host:file-reference"))
@@ -136,6 +139,32 @@ internal sealed class ActrTabStorage : IDisposable
         if (module == "host:fs") return MutateStoredAsync(request, cancellation);
         Guid? openId = action == "open" ? command.RootElement.GetProperty("fileId").GetGuid() : null;
         return Task.FromResult(PerformStored(openId, request, cancellation));
+    }
+
+    private async Task<string> OriginalAsync(string action, Guid id, CancellationToken cancellation)
+    {
+        var handle = Original ?? throw new InvalidOperationException("Original file storage unavailable.");
+        var scope = "original-grants:" + origin;
+        var key = id.ToString("D");
+        string? previous;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var store = storage ??= OpenDatabase(storageDirectory);
+            previous = store.GetItem(scope, key);
+            if (action == "forget") store.RemoveItem(scope, key);
+        }
+        if (previous is null && action is "refresh" or "restore")
+            throw new IOException("Select the original file again.");
+        var result = await handle(id, action, previous, cancellation).ConfigureAwait(false);
+        if (action is "restore" or "forget") return JsonSerializer.Serialize(result);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            cancellation.ThrowIfCancellationRequested();
+            storage!.ReplaceItems(scope, key, previous, Array.Empty<string>(), new[] { new GuestLocalStorageItem(key, result) });
+        }
+        return JsonSerializer.Serialize("null");
     }
 
     private async Task<string> MutateStoredAsync(string request, CancellationToken cancellation)

@@ -21,6 +21,7 @@ final class RendererLocalStorage {
     }
 
     static let referenceWrite = "host:file-reference.write"
+    var canAccessOriginal: ((UUID, Int) -> Bool)?
     var canWriteReference: ((UUID, Int) -> Bool)?
     weak var fileImport: RendererFileImport?
     private var documents: [UUID: Document] = [:]
@@ -122,12 +123,8 @@ final class RendererLocalStorage {
             if let reference {
                 return try await editReference(reference, callID: call.id, document: document, tab: tabId, deadline: deadline)
             }
-            if call.operation == .fileGet, let input = call.value,
-               let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String],
-               request["action"] == "open", let id = request["fileId"] {
-                let alias = try await openFile(id, document: document, tab: tabId, deadline: deadline)
-                let result = try JSONEncoder().encode(alias)
-                return GuestLocalStorageReply(id: call.id, value: String(decoding: result, as: UTF8.self))
+            if let reply = try await fileCommand(call, document: document, tab: tabId, deadline: deadline) {
+                return reply
             }
             // Accepted database operations may finish after revocation.
             // Reject subsequent calls and prevent replies from reaching a replaced document.
@@ -159,6 +156,71 @@ final class RendererLocalStorage {
             AppLogger.database.error("Guest local storage database failure (code \((error as NSError).code)).")
             return GuestLocalStorageReply(id: call.id, error: "The local storage database operation failed.")
         }
+    }
+
+    private func fileCommand(
+        _ call: GuestLocalStorageCall, document: Document, tab: UUID, deadline: UInt64
+    ) async throws -> GuestLocalStorageReply? {
+        guard call.operation == .fileGet || call.operation == .fileRemove, let input = call.value,
+              let request = try JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String],
+              let action = request["action"], let raw = request["fileId"] else { return nil }
+        if action == "open" {
+            let alias = try await openFile(raw, document: document, tab: tab, deadline: deadline)
+            let result = try JSONEncoder().encode(alias)
+            return GuestLocalStorageReply(id: call.id, value: String(decoding: result, as: UTF8.self))
+        }
+        guard ["retain", "refresh", "restore", "forget"].contains(action) else { return nil }
+        guard let id = UUID(uuidString: raw) else {
+            return GuestLocalStorageReply(id: call.id, error: "Invalid original file ID.")
+        }
+        do {
+            return try await original(action, id: id, call: call, document: document, tab: tab, deadline: deadline)
+        } catch let error as RendererLocalFile.Failure {
+            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
+        } catch let error as RendererFileImport.PreviewFailure {
+            return GuestLocalStorageReply(id: call.id, error: error.localizedDescription)
+        } catch let error as CocoaError {
+            // Bookmark resolution errors may include a private path.
+            return GuestLocalStorageReply(id: call.id, error: "The original file is unavailable (code \(error.code.rawValue)). Select it again.")
+        }
+    }
+
+    private func original(
+        _ action: String, id: UUID, call: GuestLocalStorageCall, document: Document, tab: UUID, deadline: UInt64
+    ) async throws -> GuestLocalStorageReply {
+        let allowed = { self.documents[tab]?.id == document.id && self.canAccessOriginal?(tab, document.reloadKey) == true }
+        guard let fileImport, action == "forget" || allowed() else { throw RendererFileImport.PreviewFailure.revoked }
+        let selected = action == "retain" || action == "refresh"
+            ? try fileImport.file(id, tabId: tab, reloadKey: document.reloadKey) : nil
+        let grant = try await databaseAccess.run(deadline: deadline) { store -> String? in
+            guard try store.authorizedSignedOrigin(origin: document.principal, publisherIdentity: document.publisherIdentity) == document.origin
+            else { throw RendererFileImport.PreviewFailure.revoked }
+            // This namespace is never supplied by the Guest and is separate from its local storage.
+            let scope = "original-grants:" + document.origin
+            let key = id.uuidString
+            if action == "forget" {
+                try store.removeItem(origin: scope, key: key)
+            } else if let selected {
+                let previous = try store.getItem(origin: scope, key: key)
+                guard action != "refresh" || previous != nil else { throw RendererLocalFile.Failure.unavailable }
+                try store.replaceItems(origin: scope, key: key, expected: previous, remove: [],
+                                       set: [GuestLocalStorageItem(key: key, value: try selected.originalGrant())])
+            } else {
+                guard let value = try store.getItem(origin: scope, key: key) else { throw RendererLocalFile.Failure.unavailable }
+                return value
+            }
+            return nil
+        }
+        guard documents[tab]?.id == document.id else { throw RendererFileImport.PreviewFailure.revoked }
+        if action == "forget" { fileImport.forgetOriginal(id, tabId: tab, reloadKey: document.reloadKey) }
+        guard let grant else { return GuestLocalStorageReply(id: call.id, value: "null") }
+        guard allowed() else { throw RendererFileImport.PreviewFailure.revoked }
+        let file = try await fileImport.restoreOriginal(grant, id: id, tabId: tab, reloadKey: document.reloadKey, authorized: allowed)
+        let meta = file.reference
+        let data = try JSONSerialization.data(withJSONObject: [
+            "fileId": id.uuidString, "version": file.version.uuidString, "name": meta.name, "size": meta.size, "type": meta.type
+        ])
+        return GuestLocalStorageReply(id: call.id, value: String(decoding: data, as: UTF8.self))
     }
 
     private func editReference(

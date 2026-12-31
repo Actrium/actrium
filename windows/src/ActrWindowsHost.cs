@@ -236,6 +236,25 @@ internal sealed class ActrWindowsHost(
     }
 
 #if ACTRIUM_CORE_BINDINGS
+    internal async Task<string> OriginalAsync(Guid id, string action, string? grant, CancellationToken cancellation)
+    {
+        if (action == "forget")
+        {
+            FileReferences.Release(id);
+            return "null";
+        }
+        await OnUiAsync(() =>
+        {
+            RequireActiveGrant("host:file-import.pick");
+            return Task.FromResult<object?>(null);
+        }, cancellation).ConfigureAwait(false);
+        if (action != "restore") return FileReferences.OriginalGrant(id);
+        var file = FileReferences.Restore(id, grant ?? throw new IOException("Select the original file again."));
+        return JsonSerializer.Serialize(new {
+            fileId = id, version = file.Version, name = file.Name, size = file.Size, type = file.Type
+        });
+    }
+
     private void RequireOriginalWrite(CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();

@@ -136,6 +136,19 @@ export function createHostModules(options: {
   onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
   const originals = new Set<string>();
+  const retained = new Set<string>();
+  async function retain(fileId: string, action: 'retain' | 'refresh') {
+    try {
+      await storage('get', { action, fileId });
+      retained.add(fileId);
+      return true;
+    } catch (error) {
+      // An unavailable grant must not turn a successful pick or committed edit into a failed write.
+      const report = options.report ?? createReporter('', undefined, undefined);
+      report('TAB_001', 'original_reference_persistence', error);
+      return false;
+    }
+  }
   const previewNames = new Map<string, string>();
   let requestSequence = 0;
   const voiceUnavailable = (message: string): Error => {
@@ -195,6 +208,7 @@ export function createHostModules(options: {
       await options.authorizeCapability('host:file-reference.write');
       const file = parse(await options.storedFile(method, { ...input, action: method + 'Text', reference: true }));
       if (file.fileId.toLowerCase() !== id) throw new Error('Unexpected file reference.');
+      if (retained.has(id)) await retain(id, 'refresh');
       return file;
     }
     const result = await options.storedFile(method, { ...input, action: method + 'Text' });
@@ -497,7 +511,13 @@ export function createHostModules(options: {
           previewNames.set(id, file.name);
           if (input.reference && input.source !== 'photos') originals.add(id);
         }
-        return selected;
+        if (!input.persist || !input.reference || input.source === 'photos') return selected;
+        const files = [];
+        for (const file of selected.files) {
+          const persistent = 'fileId' in file && await retain(file.fileId.toLowerCase(), 'retain');
+          files.push(persistent ? { ...file, persistent: true } : file);
+        }
+        return { files };
       },
       read: async (input) => {
         await options.authorizeCapability('host:file-import.read');
@@ -531,6 +551,7 @@ export function createHostModules(options: {
         if (reference === undefined) await options.releaseCachedFile(fileId);
         else await options.releaseCachedFile(fileId, reference);
         originals.delete(fileId.toLowerCase());
+        retained.delete(fileId.toLowerCase());
         previewNames.delete(fileId.toLowerCase());
       },
     },
@@ -546,13 +567,30 @@ export function createHostModules(options: {
         stored.set(file.fileId, file);
         return file;
       },
-      get: async ({ fileId }) => {
+      get: async ({ fileId, reference }) => {
+        if (reference) {
+          await options.authorizeCapability('host:file-import.pick');
+          const file = parseStoredFile(await storage('get', { action: 'restore', fileId }));
+          const id = fileId.toLowerCase();
+          if (file.fileId.toLowerCase() !== id || !file.version) throw new Error('Invalid restored original.');
+          originals.add(id);
+          retained.add(id);
+          previewNames.set(id, file.name);
+          return { ...file, fileId, persistent: true };
+        }
         const file = parseStoredFile(await storage('get', { action: 'get', fileId }));
         if (file.fileId !== fileId) throw new Error('Unexpected stored file.');
         stored.set(fileId, file);
         return file;
       },
-      remove: async ({ fileId }) => {
+      remove: async ({ fileId, reference }) => {
+        if (reference) {
+          await storage('remove', { action: 'forget', fileId });
+          retained.delete(fileId.toLowerCase());
+          originals.delete(fileId.toLowerCase());
+          previewNames.delete(fileId.toLowerCase());
+          return;
+        }
         await releaseStored(fileId);
         await storage('remove', { action: 'remove', fileId });
       },

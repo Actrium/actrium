@@ -58,6 +58,42 @@ nonisolated final class RendererLocalFile: Sendable {
         scopedURL?.stopAccessingSecurityScopedResource()
     }
 
+    private struct OriginalGrant: Codable {
+        let bookmark: Data
+        let scoped: Bool
+        let identity: String
+    }
+
+    private func identity() throws -> String {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw Failure.unavailable }
+        let values = try selectedURL.resourceValues(forKeys: [.volumeUUIDStringKey])
+        guard let volume = values.volumeUUIDString else { throw Failure.unavailable }
+        let birth = info.st_birthtimespec
+        return "\(volume):\(info.st_ino):\(birth.tv_sec):\(birth.tv_nsec)"
+    }
+
+    func originalGrant() throws -> String {
+        guard source == .pickedFile else { throw Failure.unavailable }
+        let url = try documentURL()
+        let scoped = scopedURL != nil
+        let bookmark = try url.bookmarkData(options: scoped ? [.withSecurityScope] : [])
+        let grant = OriginalGrant(bookmark: bookmark, scoped: scoped, identity: try identity())
+        return String(decoding: try JSONEncoder().encode(grant), as: UTF8.self)
+    }
+
+    static func restore(_ value: String, id: UUID) throws -> RendererLocalFile {
+        let grant = try JSONDecoder().decode(OriginalGrant.self, from: Data(value.utf8))
+        var stale = false
+        var options: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
+        if grant.scoped { options.insert(.withSecurityScope) }
+        let url = try URL(resolvingBookmarkData: grant.bookmark, options: options,
+                          relativeTo: nil, bookmarkDataIsStale: &stale)
+        let file = try RendererLocalFile(url: url, id: id)
+        guard try file.identity() == grant.identity else { throw Failure.changed }
+        return file
+    }
+
     func read(offset: Int, count: Int) throws -> Data {
         guard (0...reference.size).contains(offset), count >= 0 else { throw Failure.invalidOffset }
         try checkUnchanged()
