@@ -27,6 +27,24 @@ pub fn document(file: &File, digest: &str) -> Result<(Value, String, String), Pa
     let payload = from_manifest(&manifest, privacy.as_ref(), &manifest_sha256, digest);
     Ok((payload, manifest.actr.publisher, manifest.signature.key_id))
 }
+
+/// Derive the unsigned v1 document directly from a verified OCI package.
+pub fn document_from_oci(
+    verified: &actr_pack::oci::VerifiedOciPackage,
+    digest: &str,
+) -> Result<(Value, String, String), PackError> {
+    use sha2::{Digest as _, Sha256};
+
+    let manifest = verified.manifest();
+    let privacy = verified.privacy_contract()?;
+    let manifest_sha256 = hex::encode(Sha256::digest(&verified.verification().manifest_raw));
+    let payload = from_manifest(manifest, privacy.as_ref(), &manifest_sha256, digest);
+    Ok((
+        payload,
+        manifest.actr.publisher.clone(),
+        manifest.signature.key_id.clone(),
+    ))
+}
 pub(crate) fn from_manifest(
     manifest: &actr_pack::ActrPackageManifest,
     privacy: Option<&actr_pack::egress::PackagePrivacyContract>,

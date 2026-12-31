@@ -262,6 +262,120 @@ impl LoranHarness {
 }
 
 #[tokio::test]
+async fn segmented_oci_publication_reuses_unchanged_resources() {
+    use actr_pack::oci::{OciLimits, delta::Index, image_fixture, pack_oci_package};
+    use ed25519_dalek::SigningKey;
+    use sha2::{Digest, Sha256};
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true, None).await;
+    let base = harness.base_url();
+    let uploads = format!("{base}/admin/api/packages");
+    let client = test_http_client();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({"password":"testpassword123"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+    let key = SigningKey::from_bytes(&[42; 32]);
+    let root = tempfile::tempdir().unwrap();
+    let weights = vec![12u8; 1024 * 1024 + 1];
+    let sha = hex::encode(Sha256::digest(&weights));
+    let mut manifest = image_fixture(
+        root.path(),
+        format!("sha256:{}", hex::encode(Sha256::digest([0; 1024]))),
+    );
+    fs::create_dir(root.path().join("resources")).unwrap();
+    fs::write(root.path().join("resources/weights"), &weights).unwrap();
+    manifest.files.push(actr_pack::PackageFileEntry {
+        path: "resources/weights".into(),
+        role: "resource".into(),
+        media_type: "application/octet-stream".into(),
+        size: weights.len() as u64,
+        sha256: sha.clone(),
+    });
+    for revision in 1..=2 {
+        manifest.actr.version = format!("1.0.{revision}");
+        let mut file = tempfile::tempfile().unwrap();
+        pack_oci_package(
+            manifest.clone(),
+            root.path(),
+            &key,
+            &mut file,
+            OciLimits::default(),
+        )
+        .unwrap();
+        let index = Index::from_package(&mut file).unwrap();
+        let part = index.segments.iter().position(|p| p.sha256 == sha).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Seek::rewind(&mut file).unwrap();
+        std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        let needed: Value = client
+            .post(format!("{uploads}/prepare"))
+            .bearer_auth(token)
+            .json(&index)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let missing = needed["segments"].as_array().unwrap();
+        assert_eq!(missing.contains(&json!(part)), revision == 1);
+        for n in missing {
+            let s = &index.segments[n.as_u64().unwrap() as usize];
+            client
+                .put(format!("{uploads}/blobs/{}", s.sha256))
+                .bearer_auth(token)
+                .body(bytes[s.offset as usize..(s.offset + s.length) as usize].to_vec())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let receipt: Value = client
+            .post(format!("{uploads}/commit"))
+            .bearer_auth(token)
+            .header(
+                "x-actr-publisher-key",
+                hex::encode(key.verifying_key().to_bytes()),
+            )
+            .json(&index)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(receipt["sha256"], index.archive_sha256);
+        let received = client
+            .get(receipt["href"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(received.as_ref(), bytes);
+    }
+    harness.shutdown();
+}
+
+#[tokio::test]
 async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
     use actr_pack::{
         ActrPackOptions, ActrPackageManifest,

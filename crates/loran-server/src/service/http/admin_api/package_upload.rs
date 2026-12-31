@@ -1,7 +1,7 @@
 //! Authenticated uploads of signed .actr archives and their reusable segments.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io::{self, Seek},
     path::PathBuf,
@@ -13,7 +13,8 @@ use actr_pack::{
     oci::{
         CONTAINER_PROFILE, OciArchive, OciLimits,
         delta::{
-            Index, MAX_ARCHIVE_BYTES, MAX_INDEX_BYTES, Segment, Store, copy_verified, valid_digest,
+            Index, MAX_ARCHIVE_BYTES, MAX_INDEX_BYTES, Segment, Store, VerifiedSegmentedArchive,
+            valid_digest,
         },
     },
     read_actr_package_file_manifest, verify_actr_package_file,
@@ -33,6 +34,7 @@ use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigning
 use platform::{config::LoranConfig, storage::db::get_database};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::{
     io::AsyncWriteExt,
@@ -132,6 +134,7 @@ impl PackageUploads {
         body: Body,
         limit: u64,
         length: Option<u64>,
+        expected_digest: Option<&str>,
     ) -> Result<(NamedTempFile, u64), ApiError> {
         if length.is_some_and(|length| length > limit) {
             return Err(error(
@@ -145,8 +148,11 @@ impl PackageUploads {
             .await
             .map_err(internal)?
             .map_err(invalid_package)?;
-        let mut file =
-            tokio::fs::File::from_std(temp.as_file().try_clone().map_err(storage_error)?);
+        let mut file = tokio::io::BufWriter::with_capacity(
+            256 * 1024,
+            tokio::fs::File::from_std(temp.as_file().try_clone().map_err(storage_error)?),
+        );
+        let mut digest = expected_digest.map(|_| Sha256::new());
         let mut body = body.into_data_stream();
         let mut received = 0_u64;
         let start = Instant::now();
@@ -166,7 +172,6 @@ impl PackageUploads {
             if chunk.is_empty() {
                 continue;
             }
-            idle_until = Instant::now() + PACKAGE_TRANSFER_IDLE_TIMEOUT;
             received = received.checked_add(chunk.len() as u64).ok_or_else(|| {
                 error(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -200,17 +205,37 @@ impl PackageUploads {
                 .await
                 .map_err(|_| upload_timeout())?
                 .map_err(storage_error)?;
+            if let Some(digest) = &mut digest {
+                digest.update(&chunk);
+            }
+            // Refresh the client idle deadline after local disk writes complete
+            // so server writeback stalls do not trigger spurious 408 timeouts.
+            idle_until = Instant::now() + PACKAGE_TRANSFER_IDLE_TIMEOUT;
         }
         timeout_at(total_until, async {
             file.flush().await?;
             if received < allocated {
-                file.set_len(received).await?;
+                file.get_ref().set_len(received).await?;
             }
             Ok::<_, io::Error>(())
         })
         .await
         .map_err(|_| upload_timeout())?
         .map_err(storage_error)?;
+        if let (Some(expected), Some(digest)) = (expected_digest, digest) {
+            if length.is_some_and(|expected_len| received != expected_len) {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Package segment is truncated.",
+                ));
+            }
+            if hex::encode(digest.finalize()) != expected {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "Package segment checksum mismatch.",
+                ));
+            }
+        }
         Ok((temp, received))
     }
 
@@ -460,11 +485,7 @@ async fn prepare(
                 .enumerate()
                 .filter_map(|(position, segment)| {
                     (seen.insert(segment.sha256.as_str())
-                        && uploads
-                            .pending
-                            .open(segment, &uploads.store)
-                            .and_then(|file| copy_verified(segment, file, io::sink()))
-                            .is_err())
+                        && uploads.pending.open(segment, &uploads.store).is_err())
                     .then_some(position)
                 })
                 .collect::<Vec<_>>(),
@@ -505,7 +526,7 @@ async fn upload_blob(
     let uploads = uploads(&state)?;
     let permit = uploads.permit()?;
     let (temp, size) = uploads
-        .stage(request.into_body(), length, Some(length))
+        .stage(request.into_body(), length, Some(length), Some(&digest))
         .await?;
     if size != length {
         return Err(error(
@@ -576,7 +597,8 @@ fn verify(
             archive_bytes: MAX_ARCHIVE_BYTES,
             ..OciLimits::default()
         };
-        let verified = OciArchive::snapshot(file, limits)?.verify(key, Some(directory))?;
+        let verified =
+            OciArchive::snapshot_in(file, limits, directory)?.verify(key, Some(directory))?;
         if hex::encode(verified.archive_digest()) != index.archive_sha256 {
             return Err(PackError::InvalidPackage(
                 "Package digest changed during verification.".into(),
@@ -670,7 +692,7 @@ async fn upload(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok());
     let (stage, _) = uploads
-        .stage(request.into_body(), MAX_ARCHIVE_BYTES, length)
+        .stage(request.into_body(), MAX_ARCHIVE_BYTES, length, None)
         .await?;
     let (file, index, permit) = spawn_blocking(move || {
         let mut file = stage.into_file();
@@ -691,6 +713,90 @@ async fn upload(
     .await
 }
 
+const MAX_PINNED_COMMIT_SEGMENTS: usize = 512;
+
+async fn publish_segmented_oci(
+    uploads: Arc<PackageUploads>,
+    catalog: Option<&PackageCatalog>,
+    verified: VerifiedSegmentedArchive,
+    manifest: ActrPackageManifest,
+    index: Index,
+    headers: HeaderMap,
+    permit: OwnedSemaphorePermit,
+) -> Result<Json<Value>, ApiError> {
+    let release = catalog.filter(|catalog| catalog.signs(&manifest.actr.publisher));
+    let key = if release.is_some() {
+        registry_key(&manifest.actr.publisher, &manifest.signature.key_id).await?
+    } else {
+        publisher_key(&manifest, &headers).await?
+    };
+    let sign_profile = release.is_some();
+    let validated = Arc::clone(&uploads);
+    let (verified, index, manifest, profile_doc) = spawn_blocking(move || {
+        let limits = OciLimits {
+            archive_bytes: MAX_ARCHIVE_BYTES,
+            ..OciLimits::default()
+        };
+        let verified_oci = verified.verify_oci(&key, limits, Some(&validated.directory))?;
+        if hex::encode(verified_oci.archive_digest()) != index.archive_sha256 {
+            return Err(PackError::InvalidPackage(
+                "Package digest changed during verification.".into(),
+            ));
+        }
+        let profile_doc = if sign_profile {
+            Some(loran_asp::package_profile::document_from_oci(
+                &verified_oci,
+                &index.archive_sha256,
+            )?)
+        } else {
+            None
+        };
+        Ok::<_, PackError>((verified, index, manifest, profile_doc))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(invalid_package)?;
+
+    let mut entry = catalog::Entry::from_manifest(&manifest, index.archive_size);
+    if let (Some(release), Some((profile, publisher, key_id))) = (release, profile_doc) {
+        uploads
+            .sign_profile_document(release, profile, publisher, key_id, &index.archive_sha256)
+            .await?;
+        entry.has_profile = true;
+    } else if !manifest.workload.config.is_empty() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This Publisher needs a release signer for its Package Profile.",
+        ));
+    }
+
+    let (index, receipt) = spawn_blocking(move || {
+        let _permit = permit;
+        catalog::register(&uploads.directory, &index.archive_sha256, &entry)?;
+        uploads
+            .pending
+            .publish_verified(&uploads.store, &index, &verified)?;
+        let receipt = uploads.receipt(&index);
+        Ok::<_, PackError>((index, receipt))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(invalid_package)?;
+    if let Err(error) = super::super::verifier::record_publication(
+        get_database().get_pool(),
+        &index.archive_sha256,
+        index.archive_size,
+        &STANDARD.encode(key.as_bytes()),
+        &manifest,
+        None,
+    )
+    .await
+    {
+        tracing::warn!(%error, digest = %index.archive_sha256, "Could not persist verified package metadata");
+    }
+    Ok(receipt)
+}
+
 async fn commit(
     State(state): State<Arc<AdminApiState>>,
     headers: HeaderMap,
@@ -702,6 +808,89 @@ async fn commit(
     let store = uploads.store.clone();
     let directory = uploads.directory.clone();
     let pending = uploads.pending.clone();
+    let unique_count = index
+        .segments
+        .iter()
+        .map(|segment| segment.sha256.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let map_commit_error = |cause: PackError| {
+        if matches!(&cause, PackError::IoError(error) if error.kind() == io::ErrorKind::NotFound) {
+            error(
+                StatusCode::CONFLICT,
+                "Upload segments are missing or expired. Retry publication.",
+            )
+        } else {
+            invalid_package(cause)
+        }
+    };
+    if unique_count <= MAX_PINNED_COMMIT_SEGMENTS {
+        let (verified, manifest, index, permit) = spawn_blocking(move || {
+            let opened = {
+                let _lock = pending.lock()?;
+                pending.recover()?;
+                let protected: BTreeSet<&str> = index
+                    .segments
+                    .iter()
+                    .map(|segment| segment.sha256.as_str())
+                    .collect();
+                pending.collect_protected(&protected)?;
+                let mut opened = HashMap::with_capacity(protected.len());
+                for segment in &index.segments {
+                    if !opened.contains_key(&segment.sha256) {
+                        opened.insert(
+                            segment.sha256.clone(),
+                            Arc::new(pending.open(segment, &store)?),
+                        );
+                    }
+                }
+                opened
+            };
+            let verified = VerifiedSegmentedArchive::verify_opened(&index, opened)?;
+            let manifest = verified.manifest()?;
+            Ok::<_, PackError>((verified, manifest, index, permit))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(map_commit_error)?;
+        if manifest.workload.profile == CONTAINER_PROFILE {
+            return publish_segmented_oci(
+                uploads,
+                state.package_catalog.as_deref(),
+                verified,
+                manifest,
+                index,
+                headers,
+                permit,
+            )
+            .await;
+        }
+        let (file, index, permit) = spawn_blocking(move || {
+            let mut file = if let Some(single) = verified.single_blob(&index.archive_sha256) {
+                single.try_clone()?
+            } else {
+                let mut temp = tempfile::tempfile_in(directory)?;
+                let mut reader = verified.reader();
+                io::copy(&mut reader, &mut temp)?;
+                temp
+            };
+            file.rewind()?;
+            Ok::<_, PackError>((file, index, permit))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(invalid_package)?;
+        return publish(
+            uploads,
+            state.package_catalog.as_deref(),
+            file,
+            index,
+            headers,
+            Some(permit),
+        )
+        .await;
+    }
+
     let (file, index, permit) = spawn_blocking(move || {
         let _lock = pending.lock()?;
         pending.recover()?;
@@ -718,16 +907,7 @@ async fn commit(
     })
     .await
     .map_err(internal)?
-    .map_err(|cause| {
-        if matches!(&cause, PackError::IoError(error) if error.kind() == io::ErrorKind::NotFound) {
-            error(
-                StatusCode::CONFLICT,
-                "Upload segments are missing or expired. Retry publication.",
-            )
-        } else {
-            invalid_package(cause)
-        }
-    })?;
+    .map_err(map_commit_error)?;
     publish(
         uploads,
         state.package_catalog.as_deref(),
@@ -776,7 +956,7 @@ mod tests {
         let result = {
             let _permit = uploads.permit().unwrap();
             assert!(uploads.permit().is_err());
-            uploads.stage(stalled, 100, Some(100)).await
+            uploads.stage(stalled, 100, Some(100), None).await
         };
 
         assert_eq!(result.unwrap_err().0, StatusCode::REQUEST_TIMEOUT);
@@ -797,11 +977,50 @@ mod tests {
             Ok::<_, io::Error>(Bytes::copy_from_slice(&[byte]))
         }));
         let _permit = uploads.permit().unwrap();
-        let (mut staged, size) = uploads.stage(body, 3, Some(3)).await.unwrap();
+        let (mut staged, size) = uploads.stage(body, 3, Some(3), None).await.unwrap();
         staged.as_file_mut().rewind().unwrap();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(staged.as_file_mut(), &mut bytes).unwrap();
         assert_eq!(size, 3);
         assert_eq!(bytes, b"abc");
+    }
+
+    #[tokio::test]
+    async fn streamed_segment_must_match_digest_before_caching() {
+        let (dir, uploads) = fixture();
+        let bytes = vec![23; 512 * 1024 + 7];
+        let len = bytes.len() as u64;
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let mut damaged = bytes.clone();
+        damaged[1] ^= 1;
+        let error = uploads
+            .stage(Body::from(damaged), len, Some(len), Some(&digest))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(error.1.0["error"], "Package segment checksum mismatch.");
+        let truncated = uploads
+            .stage(
+                Body::from(bytes[..128].to_vec()),
+                len,
+                Some(len),
+                Some(&digest),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(truncated.0, StatusCode::BAD_REQUEST);
+        assert_eq!(truncated.1.0["error"], "Package segment is truncated.");
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("pending/incoming"))
+                .unwrap()
+                .count(),
+            0
+        );
+        let (temp, size) = uploads
+            .stage(Body::from(bytes.clone()), len, Some(len), Some(&digest))
+            .await
+            .unwrap();
+        assert_eq!(size, len);
+        assert_eq!(std::fs::read(temp.path()).unwrap(), bytes);
     }
 }

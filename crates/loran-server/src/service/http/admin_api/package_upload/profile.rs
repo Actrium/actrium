@@ -29,15 +29,27 @@ impl PackageUploads {
         file: File,
         digest: &str,
     ) -> Result<(), ApiError> {
+        let digest_owned = digest.to_owned();
+        let (profile, publisher, key_id) = spawn_blocking(move || document(&file, &digest_owned))
+            .await
+            .map_err(internal)?
+            .map_err(invalid_package)?;
+        self.sign_profile_document(catalog, profile, publisher, key_id, digest)
+            .await
+    }
+
+    pub(super) async fn sign_profile_document(
+        &self,
+        catalog: &PackageCatalog,
+        mut profile: Value,
+        publisher: String,
+        key_id: String,
+        digest: &str,
+    ) -> Result<(), ApiError> {
         let path = self
             .directory
             .join("package-profiles")
             .join(format!("{digest}.json"));
-        let digest = digest.to_owned();
-        let (mut profile, publisher, key_id) = spawn_blocking(move || document(&file, &digest))
-            .await
-            .map_err(internal)?
-            .map_err(invalid_package)?;
         let signature =
             sign_release_bytes(catalog, &publisher, &key_id, jcs(&profile).as_bytes()).await?;
         profile["signature"] = json!({

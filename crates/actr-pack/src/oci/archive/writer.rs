@@ -343,6 +343,173 @@ mod tests {
     }
 
     #[test]
+    fn resource_delta_survives_moved_offsets() {
+        use crate::oci::delta::{Index, Store, layers};
+        use std::io::{Read, Seek, SeekFrom};
+
+        let (base, key) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let limits = OciLimits::default();
+        let store = Store::new(dir.path().join("cache"));
+        let model = vec![42; 2 << 20];
+        let mut previous_offset = None;
+        for revision in [1, 2] {
+            let runtime = vec![revision; (1 << 20) + usize::from(revision)];
+            let small = b"configuration";
+            let files = [
+                resource("resources/engine/runtime.squashfs", &runtime),
+                resource("resources/model/shard", &model),
+                resource("resources/settings", small),
+            ];
+            let raw = prepare(&base, &files, limits).unwrap();
+            let sig = sign(&base, &files, &raw, &key, limits).unwrap();
+            let path = dir.path().join(format!("v{revision}.actr"));
+            let receipt = assemble(
+                &base,
+                &raw,
+                &sig,
+                |name: &str| {
+                    Ok(match name {
+                        "resources/engine/runtime.squashfs" => runtime.as_slice(),
+                        "resources/model/shard" => model.as_slice(),
+                        _ => small.as_slice(),
+                    })
+                },
+                &path,
+                limits,
+            )
+            .unwrap();
+            let mut file = File::open(&path).unwrap();
+            let index = Index::from_package(&mut file).unwrap();
+            assert_eq!(index.archive_sha256, hex::encode(receipt.sha256));
+            let candidates = layers(&mut file).unwrap();
+            let shard = candidates
+                .iter()
+                .find(|s| s.sha256 == hex::encode(files[1].sha256))
+                .unwrap();
+            assert!(index.segments.contains(shard));
+            assert!(
+                candidates
+                    .iter()
+                    .any(|s| s.sha256 == hex::encode(files[0].sha256))
+            );
+            assert!(
+                !candidates
+                    .iter()
+                    .any(|s| s.sha256 == hex::encode(files[2].sha256))
+            );
+            if let Some(offset) = previous_offset {
+                assert_ne!(shard.offset, offset);
+                assert!(store.open_blob(shard).is_ok());
+            }
+            previous_offset = Some(shard.offset);
+            for part in &index.segments {
+                if store.open_blob(part).is_err() {
+                    file.seek(SeekFrom::Start(part.offset)).unwrap();
+                    store
+                        .cache_segment(part, (&mut file).take(part.length))
+                        .unwrap();
+                }
+            }
+            let mut assembled = Vec::new();
+            store.assemble(&index, &mut assembled).unwrap();
+            assert_eq!(assembled, fs::read(&path).unwrap());
+        }
+    }
+
+    #[test]
+    fn segmented_oci_verification_catches_bad_crc32_and_wrong_key() {
+        use crate::oci::delta::{Index, Store};
+        use std::io::{Read, Seek, SeekFrom};
+
+        let (base, key) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let limits = OciLimits::default();
+        let store = Store::new(dir.path().join("store"));
+        let model = vec![0x5a; 2 << 20];
+        let files = [resource("resources/model/shard.bin", &model)];
+        let raw = prepare(&base, &files, limits).unwrap();
+        let sig = sign(&base, &files, &raw, &key, limits).unwrap();
+        let path = dir.path().join("pkg.actr");
+        let receipt = assemble(
+            &base,
+            &raw,
+            &sig,
+            |_: &str| Ok(model.as_slice()),
+            &path,
+            limits,
+        )
+        .unwrap();
+
+        let mut file = File::open(&path).unwrap();
+        let index = Index::from_package(&mut file).unwrap();
+        for part in &index.segments {
+            file.seek(SeekFrom::Start(part.offset)).unwrap();
+            store
+                .cache_segment(part, (&mut file).take(part.length))
+                .unwrap();
+        }
+        let verified = Store::verify_segmented(&index, |seg| store.open_blob(seg)).unwrap();
+        assert_eq!(verified.archive_digest(), receipt.sha256);
+        assert_eq!(
+            verified.manifest().unwrap().actr_type(),
+            base.manifest().actr_type()
+        );
+        let oci = verified
+            .verify_oci(&key.verifying_key(), limits, Some(dir.path()))
+            .unwrap();
+        assert_eq!(oci.archive_digest(), receipt.sha256);
+
+        // Wrong signing key must fail.
+        let wrong_key = SigningKey::from_bytes(&[99; 32]).verifying_key();
+        assert!(verified.verify_oci(&wrong_key, limits, None).is_err());
+
+        // Custom smaller archive limit must fail.
+        let tight = OciLimits {
+            archive_bytes: index.archive_size - 1,
+            ..limits
+        };
+        assert!(
+            verified
+                .verify_oci(&key.verifying_key(), tight, None)
+                .is_err()
+        );
+
+        // Tamper ONLY the resource CRC32 in both local and central headers so
+        // header consistency still passes, then re-index so segment + archive
+        // SHA-256 match. Pre-verified resource bypass must NOT accept a bad CRC32.
+        let mut tampered = fs::read(&path).unwrap();
+        let (local_crc_off, cd_crc_off) = {
+            let mut zip = crate::oci::open_zip(Cursor::new(tampered.as_slice())).unwrap();
+            let entry = zip.by_name("resources/model/shard.bin").unwrap();
+            (
+                entry.header_start() as usize + 14,
+                entry.central_header_start() as usize + 16,
+            )
+        };
+        tampered[local_crc_off] ^= 0xff;
+        tampered[cd_crc_off] ^= 0xff;
+        let bad_path = dir.path().join("bad-crc.actr");
+        fs::write(&bad_path, &tampered).unwrap();
+        let mut bad_file = File::open(&bad_path).unwrap();
+        let bad_index = Index::from_package(&mut bad_file).unwrap();
+        let bad_store = Store::new(dir.path().join("bad-store"));
+        for part in &bad_index.segments {
+            bad_file.seek(SeekFrom::Start(part.offset)).unwrap();
+            bad_store
+                .cache_segment(part, (&mut bad_file).take(part.length))
+                .unwrap();
+        }
+        let bad_verified =
+            Store::verify_segmented(&bad_index, |seg| bad_store.open_blob(seg)).unwrap();
+        assert!(
+            bad_verified
+                .verify_oci(&key.verifying_key(), limits, None)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn stream_signed_metadata_and_payloads_without_replacing_a_destination() {
         let (base, key) = fixture();
         let dir = tempfile::tempdir().unwrap();
