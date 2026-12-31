@@ -12,7 +12,8 @@ use std::{
 use actr_pack::{
     PackError,
     oci::delta::{
-        Index, MAX_ARCHIVE_BYTES, MAX_SEGMENTS, Segment, Store, copy_verified, valid_digest,
+        Index, MAX_ARCHIVE_BYTES, MAX_SEGMENTS, Segment, Store, VerifiedSegmentedArchive,
+        copy_verified, valid_digest,
     },
 };
 use tempfile::NamedTempFile;
@@ -170,6 +171,10 @@ impl PendingSegments {
         self.collect_with(incoming, 0, &BTreeSet::new())
     }
 
+    pub(super) fn collect_protected(&self, protected: &BTreeSet<&str>) -> io::Result<()> {
+        self.collect_with(None, 0, protected)
+    }
+
     fn collect_with(
         &self,
         incoming: Option<&Segment>,
@@ -267,7 +272,27 @@ impl PendingSegments {
         &self,
         published: &Store,
         index: &Index,
-        mut archive: &mut File,
+        archive: &mut File,
+    ) -> Result<(), PackError> {
+        self.publish_from(published, index, PublishSource::Archive(archive))
+    }
+
+    /// Promote segments from a segmented verification pass without re-hashing
+    /// unchanged verified inodes or requiring an assembled archive file.
+    pub(super) fn publish_verified(
+        &self,
+        published: &Store,
+        index: &Index,
+        verified: &VerifiedSegmentedArchive,
+    ) -> Result<(), PackError> {
+        self.publish_from(published, index, PublishSource::Segmented(verified))
+    }
+
+    fn publish_from(
+        &self,
+        published: &Store,
+        index: &Index,
+        mut source: PublishSource<'_>,
     ) -> Result<(), PackError> {
         let _lock = self.lock()?;
         self.recover()?;
@@ -283,10 +308,18 @@ impl PendingSegments {
             {
                 added.insert(segment.sha256.clone());
             }
-            if existing
-                .and_then(|file| copy_verified(segment, file, io::sink()))
-                .is_err()
-            {
+            let intact = match existing {
+                Ok(file) => match &source {
+                    PublishSource::Segmented(verified)
+                        if verified.matches_blob(&segment.sha256, &file) =>
+                    {
+                        true
+                    }
+                    _ => copy_verified(segment, file, io::sink()).is_ok(),
+                },
+                Err(_) => false,
+            };
+            if !intact {
                 missing.push(segment);
             }
         }
@@ -300,18 +333,23 @@ impl PendingSegments {
             fs::create_dir_all(published.blobs_dir())?;
             for segment in missing {
                 // Keep the pending name until the index commits so rollback can
-                // still retry. Recheck its bytes, since the upload may predate
-                // this commit.
+                // still retry. Recheck its bytes unless this commit already
+                // authenticated the exact same inode.
                 let pending = self.store.blob_path(&segment.sha256)?;
                 let destination = published.blob_path(&segment.sha256)?;
-                if pending.symlink_metadata().is_ok_and(|m| m.is_file())
-                    && self
-                        .store
-                        .open_blob(segment)
-                        .and_then(|file| copy_verified(segment, file, io::sink()))
-                        .is_ok()
-                    && fs::hard_link(&pending, destination).is_ok()
-                {
+                let pending_verified = pending.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && match self.store.open_blob(segment) {
+                        Ok(file) => match &source {
+                            PublishSource::Segmented(verified)
+                                if verified.matches_blob(&segment.sha256, &file) =>
+                            {
+                                true
+                            }
+                            _ => copy_verified(segment, file, io::sink()).is_ok(),
+                        },
+                        Err(_) => false,
+                    };
+                if pending_verified && fs::hard_link(&pending, &destination).is_ok() {
                     continue;
                 }
                 bytes += segment.length;
@@ -319,12 +357,21 @@ impl PendingSegments {
             }
             self.collect_with(None, bytes, &seen)?;
             for segment in copies {
-                archive.seek(SeekFrom::Start(segment.offset))?;
-                published.cache_segment_staged(
-                    segment,
-                    (&mut archive).take(segment.length),
-                    &staging,
-                )?;
+                match &mut source {
+                    PublishSource::Archive(archive) => {
+                        archive.seek(SeekFrom::Start(segment.offset))?;
+                        published.cache_segment_staged(
+                            segment,
+                            (&mut **archive).take(segment.length),
+                            &staging,
+                        )?;
+                    }
+                    PublishSource::Segmented(verified) => {
+                        let reader =
+                            verified.open_segment_reader(&segment.sha256, segment.length)?;
+                        published.cache_segment_staged(segment, reader, &staging)?;
+                    }
+                }
             }
             published.publish_staged(index, &staging)
         })();
@@ -342,6 +389,11 @@ impl PendingSegments {
             Err(error) => Err(error),
         }
     }
+}
+
+enum PublishSource<'a> {
+    Archive(&'a mut File),
+    Segmented(&'a VerifiedSegmentedArchive),
 }
 
 fn remove(path: &Path) {
@@ -453,6 +505,49 @@ mod tests {
         let mut output = Vec::new();
         published.assemble(&index, &mut output).unwrap();
         assert_eq!(output, b"firstsecond");
+    }
+
+    #[test]
+    fn publish_verified_reuses_verified_inode_and_recovers_unlinked_pending_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = PendingSegments::new(dir.path());
+        let published = Store::new(dir.path());
+        let first = stage(&pending, b"alpha", 0);
+        let mut second = stage(&pending, b"beta", 0);
+        second.offset = first.length;
+        let index = Index {
+            version: 1,
+            archive_sha256: actr_protocol::realm_membership::body_sha256(b"alphabeta"),
+            archive_size: first.length + second.length,
+            segments: vec![first.clone(), second.clone()],
+        };
+        let original_first = pending.store.open_blob(&first).unwrap();
+        let verified =
+            VerifiedSegmentedArchive::open_and_verify(&index, |seg| pending.open(seg, &published))
+                .unwrap();
+        // Simulate concurrent eviction removing the second pending path after
+        // verification already pinned its file descriptor.
+        fs::remove_file(pending.store.blob_path(&second.sha256).unwrap()).unwrap();
+        pending
+            .publish_verified(&published, &index, &verified)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                original_first.metadata().unwrap().ino(),
+                published
+                    .open_blob(&first)
+                    .unwrap()
+                    .metadata()
+                    .unwrap()
+                    .ino()
+            );
+        }
+        drop(original_first);
+        let mut output = Vec::new();
+        published.assemble(&index, &mut output).unwrap();
+        assert_eq!(output, b"alphabeta");
     }
 
     #[test]

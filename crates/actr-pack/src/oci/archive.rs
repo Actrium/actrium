@@ -56,7 +56,9 @@ impl Default for OciLimits {
     }
 }
 
-fn read_metadata(archive: &mut ZipArchive<File>) -> Result<InspectedActrPackage, PackError> {
+fn read_metadata(
+    archive: &mut ZipArchive<impl Read + Seek>,
+) -> Result<InspectedActrPackage, PackError> {
     let (manifest, manifest_raw) = read_actr_package_manifest(archive)?;
     require(
         manifest.workload.profile == CONTAINER_PROFILE,
@@ -70,9 +72,9 @@ fn read_metadata(archive: &mut ZipArchive<File>) -> Result<InspectedActrPackage,
     })
 }
 
-fn authenticate(
-    archive: &mut ZipArchive<File>,
-    file: &mut File,
+fn authenticate<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    file: &mut R,
     metadata: InspectedActrPackage,
     key: &VerifyingKey,
 ) -> Result<VerifiedRuntimePackage, PackError> {
@@ -144,40 +146,104 @@ impl OciArchive {
 
     /// Authenticate metadata before copying any payload to a private staging directory.
     pub fn verify(
-        mut self,
+        self,
         public_key: &VerifyingKey,
         staging_parent: Option<&Path>,
     ) -> Result<VerifiedOciPackage, PackError> {
-        let verified = authenticate(&mut self.archive, &mut self.file, self.metadata, public_key)?;
-        let RuntimePackageManifest::V2(package) = &verified.manifest;
-        let staging = match staging_parent {
-            Some(parent) => tempfile::tempdir_in(parent)?,
-            None => tempfile::tempdir()?,
-        };
-
-        let mut remaining = self.limits.archive_bytes;
-        for entry in &package.files {
-            remaining = remaining
-                .checked_sub(entry.size)
-                .ok_or_else(|| invalid("OCI payload size limit exceeded"))?;
-            let source = self.archive.by_name(&entry.path)?;
-            // Only small resources can be requested through read_metadata.
-            // Authenticate the rest in place in the private ZIP snapshot.
-            if entry.role == "resource" && entry.size > MAX_MANIFEST as u64 {
-                copy_verified(source, io::sink(), entry)?;
-            } else {
-                copy_verified(source, stage_file(staging.path(), &entry.path)?, entry)?;
-            }
-        }
-        let layout = image::verify(package, staging.path(), self.limits.unpacked_layer_bytes)?;
-        Ok(VerifiedOciPackage {
-            verified,
-            staging,
-            layout,
-            digest: self.digest,
-            unpacked_limit: self.limits.unpacked_layer_bytes,
-        })
+        verify_archive(
+            self.archive,
+            self.file,
+            self.metadata,
+            self.digest,
+            self.limits,
+            public_key,
+            staging_parent,
+            &[],
+        )
     }
+}
+
+pub(crate) fn verify_segmented_oci<R: Read + Seek + Clone>(
+    mut reader: R,
+    verified_segments: &[super::delta::VerifiedSegment],
+    digest: [u8; 32],
+    limits: OciLimits,
+    public_key: &VerifyingKey,
+    staging_parent: Option<&Path>,
+) -> Result<VerifiedOciPackage, PackError> {
+    let limits = limits.capped();
+    require(
+        reader.seek(SeekFrom::End(0))? <= limits.archive_bytes,
+        "OCI file or decompressed layer exceeds its byte limit",
+    )?;
+    let mut archive = open_zip(reader.clone())?;
+    let metadata = read_metadata(&mut archive)?;
+    verify_archive(
+        archive,
+        reader,
+        metadata,
+        digest,
+        limits,
+        public_key,
+        staging_parent,
+        verified_segments,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_archive<R: Read + Seek>(
+    mut archive: ZipArchive<R>,
+    mut file: R,
+    metadata: InspectedActrPackage,
+    digest: [u8; 32],
+    limits: OciLimits,
+    public_key: &VerifyingKey,
+    staging_parent: Option<&Path>,
+    verified_segments: &[super::delta::VerifiedSegment],
+) -> Result<VerifiedOciPackage, PackError> {
+    let verified = authenticate(&mut archive, &mut file, metadata, public_key)?;
+    let RuntimePackageManifest::V2(package) = &verified.manifest;
+    let staging = match staging_parent {
+        Some(parent) => tempfile::tempdir_in(parent)?,
+        None => tempfile::tempdir()?,
+    };
+
+    let mut remaining = limits.archive_bytes;
+    for entry in &package.files {
+        remaining = remaining
+            .checked_sub(entry.size)
+            .ok_or_else(|| invalid("OCI payload size limit exceeded"))?;
+        let source = archive.by_name(&entry.path)?;
+        // Only small resources can be requested through read_metadata.
+        // Authenticate the rest in place in the private ZIP snapshot, or reuse
+        // an exact segment already verified over the same pinned file handle.
+        if entry.role == "resource" && entry.size > MAX_MANIFEST as u64 {
+            let preverified = source.data_start().is_some_and(|start| {
+                verified_segments
+                    .binary_search_by_key(&start, |segment| segment.offset)
+                    .ok()
+                    .is_some_and(|idx| {
+                        let segment = &verified_segments[idx];
+                        segment.length == entry.size
+                            && segment.crc32 == source.crc32()
+                            && segment.sha256.eq_ignore_ascii_case(&entry.sha256)
+                    })
+            });
+            if !preverified {
+                copy_verified(source, io::sink(), entry)?;
+            }
+        } else {
+            copy_verified(source, stage_file(staging.path(), &entry.path)?, entry)?;
+        }
+    }
+    let layout = image::verify(package, staging.path(), limits.unpacked_layer_bytes)?;
+    Ok(VerifiedOciPackage {
+        verified,
+        staging,
+        layout,
+        digest,
+        unpacked_limit: limits.unpacked_layer_bytes,
+    })
 }
 
 #[derive(Debug)]
@@ -432,7 +498,7 @@ fn declared_payloads(manifest: &ActrPackageManifest) -> Result<BTreeMap<&str, u6
 }
 
 fn local_header_has_zip64(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     header_start: u64,
     data_start: u64,
 ) -> Result<bool, PackError> {
@@ -463,7 +529,7 @@ fn local_header_has_zip64(
 }
 
 fn central_header_has_zip64_sizes(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     central_header_start: u64,
 ) -> Result<bool, PackError> {
     let saved = file.stream_position()?;
@@ -496,7 +562,7 @@ fn has_zip64_extra(extra: &[u8]) -> bool {
 }
 
 fn read_data_descriptor_len(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     offset: u64,
     limit: u64,
     crc32: u32,
@@ -549,9 +615,9 @@ fn read_data_descriptor_len(
     }
 }
 
-fn verify_entries(
-    archive: &mut ZipArchive<File>,
-    file: &mut File,
+fn verify_entries<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    file: &mut R,
     manifest: &ActrPackageManifest,
 ) -> Result<(), PackError> {
     let cd_start = archive.central_directory_start();

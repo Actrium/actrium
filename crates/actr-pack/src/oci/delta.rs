@@ -1,14 +1,20 @@
 //! A transport index for the exact bytes of a signed OCI archive.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{CONTAINER_PROFILE, archive, invalid, layout, require};
-use crate::{PackError, actr_package::read_actr_package_manifest, read_actr_package_file_manifest};
+use super::{CONTAINER_PROFILE, OciLimits, VerifiedOciPackage, archive, invalid, layout, require};
+use crate::{
+    ActrPackageManifest, PackError, actr_package::read_actr_package_manifest,
+    read_actr_package_file_manifest,
+};
 
 pub const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 pub const MAX_SEGMENTS: usize = 4096;
@@ -425,6 +431,303 @@ impl Store {
             "assembled archive SHA-256 mismatch",
         )
     }
+
+    /// Verify an archive directly from segment files in one sequential read pass
+    /// without writing an assembled temporary copy to disk.
+    pub fn verify_segmented(
+        index: &Index,
+        open_blob: impl FnMut(&Segment) -> Result<File, PackError>,
+    ) -> Result<VerifiedSegmentedArchive, PackError> {
+        VerifiedSegmentedArchive::open_and_verify(index, open_blob)
+    }
+}
+
+/// A segment authenticated in a single sequential pass over its backing file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedSegment {
+    pub offset: u64,
+    pub length: u64,
+    pub sha256: String,
+    pub crc32: u32,
+}
+
+#[derive(Clone)]
+pub struct SegmentedReader {
+    backing: Arc<SegmentedBacking>,
+    position: u64,
+}
+
+struct SegmentedBacking {
+    archive_size: u64,
+    segments: Vec<PinnedSegment>,
+}
+
+struct PinnedSegment {
+    offset: u64,
+    length: u64,
+    file: Arc<File>,
+}
+
+impl Read for SegmentedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.position >= self.backing.archive_size || buf.is_empty() {
+            return Ok(0);
+        }
+        let idx = self
+            .backing
+            .segments
+            .partition_point(|segment| segment.offset <= self.position)
+            .checked_sub(1)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing delta segment"))?;
+        let segment = &self.backing.segments[idx];
+        let seg_offset = self.position - segment.offset;
+        let avail = (segment.length - seg_offset).min(buf.len() as u64) as usize;
+        let read = read_file_at(&segment.file, &mut buf[..avail], seg_offset)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated delta segment",
+            ));
+        }
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for SegmentedReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let next = match position {
+            SeekFrom::Start(offset) => i128::from(offset),
+            SeekFrom::End(offset) => i128::from(self.backing.archive_size) + i128::from(offset),
+            SeekFrom::Current(offset) => i128::from(self.position) + i128::from(offset),
+        };
+        if !(0..=i128::from(self.backing.archive_size)).contains(&next) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek outside segmented archive",
+            ));
+        }
+        self.position = next as u64;
+        Ok(self.position)
+    }
+}
+
+/// Read-only cursor over one pinned segment file without mutating its OS offset.
+pub struct BlobSliceReader {
+    file: Arc<File>,
+    offset: u64,
+    length: u64,
+}
+
+impl Read for BlobSliceReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.offset >= self.length || buf.is_empty() {
+            return Ok(0);
+        }
+        let avail = (self.length - self.offset).min(buf.len() as u64) as usize;
+        let read = read_file_at(&self.file, &mut buf[..avail], self.offset)?;
+        self.offset += read as u64;
+        Ok(read)
+    }
+}
+
+/// An archive whose segment digests and whole-archive SHA-256 have been
+/// verified directly from pinned segment file descriptors.
+pub struct VerifiedSegmentedArchive {
+    reader: SegmentedReader,
+    segments: Vec<VerifiedSegment>,
+    blobs: HashMap<String, Arc<File>>,
+    digest: [u8; 32],
+}
+
+impl VerifiedSegmentedArchive {
+    /// Open every unique segment handle up front, then verify all segment
+    /// digests, CRC32s, and the whole-archive SHA-256 in a single read pass.
+    pub fn open_and_verify(
+        index: &Index,
+        mut open_blob: impl FnMut(&Segment) -> Result<File, PackError>,
+    ) -> Result<Self, PackError> {
+        index.validate(&index.archive_sha256)?;
+        let mut blobs: HashMap<String, Arc<File>> = HashMap::new();
+        for segment in &index.segments {
+            if !blobs.contains_key(&segment.sha256) {
+                let file = open_blob(segment)?;
+                let metadata = file.metadata()?;
+                require(
+                    metadata.is_file() && metadata.len() == segment.length,
+                    "delta blob size mismatch",
+                )?;
+                blobs.insert(segment.sha256.clone(), Arc::new(file));
+            }
+        }
+        Self::verify_opened(index, blobs)
+    }
+
+    /// Verify already-opened segment handles in one sequential pass.
+    pub fn verify_opened(
+        index: &Index,
+        blobs: HashMap<String, Arc<File>>,
+    ) -> Result<Self, PackError> {
+        index.validate(&index.archive_sha256)?;
+        let mut archive_hash = Sha256::new();
+        let mut pinned = Vec::with_capacity(index.segments.len());
+        let mut verified = Vec::with_capacity(index.segments.len());
+        let mut buffer = [0u8; 64 * 1024];
+        for segment in &index.segments {
+            let file = blobs
+                .get(&segment.sha256)
+                .ok_or_else(|| invalid("missing opened delta blob"))?;
+            let metadata = file.metadata()?;
+            require(
+                metadata.is_file() && metadata.len() == segment.length,
+                "delta blob size mismatch",
+            )?;
+            let mut seg_hash = Sha256::new();
+            let mut seg_crc = flate2::Crc::new();
+            let mut pos = 0_u64;
+            while pos < segment.length {
+                let len = (segment.length - pos).min(buffer.len() as u64) as usize;
+                let read = read_file_at(file, &mut buffer[..len], pos)?;
+                require(read != 0, "delta segment checksum mismatch")?;
+                seg_hash.update(&buffer[..read]);
+                seg_crc.update(&buffer[..read]);
+                archive_hash.update(&buffer[..read]);
+                pos += read as u64;
+            }
+            let mut trailing = [0u8; 1];
+            require(
+                read_file_at(file, &mut trailing, segment.length)? == 0
+                    && hex::encode(seg_hash.finalize()) == segment.sha256,
+                "delta segment checksum mismatch",
+            )?;
+            pinned.push(PinnedSegment {
+                offset: segment.offset,
+                length: segment.length,
+                file: Arc::clone(file),
+            });
+            verified.push(VerifiedSegment {
+                offset: segment.offset,
+                length: segment.length,
+                sha256: segment.sha256.clone(),
+                crc32: seg_crc.sum(),
+            });
+        }
+        let digest: [u8; 32] = archive_hash.finalize().into();
+        require(
+            hex::encode(digest) == index.archive_sha256,
+            "assembled archive SHA-256 mismatch",
+        )?;
+        let reader = SegmentedReader {
+            backing: Arc::new(SegmentedBacking {
+                archive_size: index.archive_size,
+                segments: pinned,
+            }),
+            position: 0,
+        };
+        Ok(Self {
+            reader,
+            segments: verified,
+            blobs,
+            digest,
+        })
+    }
+
+    pub fn reader(&self) -> SegmentedReader {
+        self.reader.clone()
+    }
+
+    pub fn archive_digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    pub fn manifest(&self) -> Result<ActrPackageManifest, PackError> {
+        let mut zip = archive::open_zip(self.reader.clone())?;
+        let (manifest, _) = read_actr_package_manifest(&mut zip)?;
+        Ok(manifest)
+    }
+
+    /// Verify an OCI package directly against the pinned segments without
+    /// writing an assembled archive copy or re-hashing pre-verified large
+    /// stored resources.
+    pub fn verify_oci(
+        &self,
+        public_key: &VerifyingKey,
+        limits: OciLimits,
+        staging_parent: Option<&Path>,
+    ) -> Result<VerifiedOciPackage, PackError> {
+        archive::verify_segmented_oci(
+            self.reader.clone(),
+            &self.segments,
+            self.digest,
+            limits,
+            public_key,
+            staging_parent,
+        )
+    }
+
+    /// True when `candidate` refers to the exact same file already verified by
+    /// this archive (same device, inode, size, and modification timestamp).
+    pub fn matches_blob(&self, sha256: &str, candidate: &File) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Some(verified) = self.blobs.get(sha256) else {
+                return false;
+            };
+            let (Ok(a), Ok(b)) = (verified.metadata(), candidate.metadata()) else {
+                return false;
+            };
+            a.is_file()
+                && b.is_file()
+                && a.dev() == b.dev()
+                && a.ino() == b.ino()
+                && a.len() == b.len()
+                && a.mtime() == b.mtime()
+                && a.mtime_nsec() == b.mtime_nsec()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (sha256, candidate);
+            false
+        }
+    }
+
+    /// Open a read-only slice over a pinned verified segment file.
+    pub fn open_segment_reader(
+        &self,
+        sha256: &str,
+        length: u64,
+    ) -> Result<BlobSliceReader, PackError> {
+        let file = self
+            .blobs
+            .get(sha256)
+            .ok_or_else(|| invalid("missing verified delta blob"))?;
+        Ok(BlobSliceReader {
+            file: Arc::clone(file),
+            offset: 0,
+            length,
+        })
+    }
+
+    /// Return the single pinned backing file when the entire archive is stored
+    /// in one blob.
+    pub fn single_blob(&self, sha256: &str) -> Option<&File> {
+        (self.segments.len() == 1 && self.segments[0].sha256 == sha256)
+            .then(|| self.blobs.get(sha256).map(Arc::as_ref))
+            .flatten()
+    }
+}
+
+#[cfg(unix)]
+fn read_file_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.read_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_file_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_read(buf, offset)
 }
 
 pub fn copy_verified(
